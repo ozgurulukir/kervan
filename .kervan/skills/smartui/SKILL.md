@@ -169,14 +169,17 @@ yolu, symlink ve 2 MiB üstü dosya da fail-closed; state root çözülemezse
   tablosu, dataset store, `subst`/`substInline` motoru, retry'li dataRequest).
   Mount: `gateways/web/public/index.html` + render hook `app.js`
   (`window.SmartUI.render`).
-- Server: `gateways/web/src/server.ts` (`case "data"` / `case "form"`), allowlist
-  `gateways/web/src/dataChannel.ts` (`DATA_ALLOWED_FILES`, `safeDataPath`,
-  symlink reddi, `MAX_DATA_FILE_BYTES` = 2 MiB), watcher'lar `dataWatch.ts`.
+- Server: `kervan-web/src/ws_connection.rs` + `ws_actions.rs` (`/ws` bağlantısı,
+  `data` / `form` eylemleri), allowlist `kervan-web/src/data_path.rs`
+  (`DATA_ALLOWED_FILES`, `safe_data_path`, symlink reddi; `MAX_DATA_FILE_BYTES`
+  = 2 MiB `data_channel.rs` içinde), watcher'lar `kervan-web/src/data_watch.rs`.
 - Köprüler (app.js): `smartui:send` (prompt), `smartui:rpc` (WS taşıma), gelen
   `data`/`formAck` → `smartui:data`.
-- Testler: `gateways/web/src/smartui*.test.ts` (export / feed / form / reactions / telemetry); demolar
+- Testler: `kervan-web/src/{data_channel,form_channel,smartui_*}_tests.rs` ve
+  canlı `/ws` köprüsü `kervan-web/tests/ws_bridge.rs` (data snapshot, form
+  round-trip, slash commands, trust card); demolar
   `gateways/web/public/smartui-demo.html` ve
   `gateways/web/public/smartui-live-test.html`.
 - **Değişiklik sonrası ne gerekiyor:** `gateways/web/public/*` (renderer) her
-  istekte diskten okunur → tarayıcı reload'u yeter. `gateways/web/src/*` (server,
-  data/form kanalları) değiştiyse gateway restart + rebuild gerekir.
+  istekte diskten okunur → tarayıcı reload'u yeter. `kervan-web/src/*` (server,
+  data/form kanalları) değiştiyse `kervan-web` rebuild + restart gerekir.

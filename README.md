@@ -129,7 +129,7 @@ kervan init        # set up your LLM provider (interactive wizard)
 kervan             # start chatting
 ```
 
-The installer builds the Rust core, installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-web`, etc.) in `~/.local/bin/`.
+The installer builds the Rust core and web gateway (`kervan-core`, `kervan-team`, `kervan-web`), installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-web`, etc.) in `~/.local/bin/`.
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
@@ -150,13 +150,14 @@ cd kervan
 PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-`install.ps1` builds the Rust core (`kervan-core.exe`, `kervan-team.exe`),
-installs npm workspace dependencies, builds `ts-ipc\dist\kervan.mjs`, deploys
-the TS surfaces and their dependency trees into a self-contained destination
-(#930), installs bundled skills, creates global `.cmd` launchers (`kervan`,
-`kervan-web`, `kervan-telegram`, `kervan-feishu`,
-`kervan-whatsapp`) in `%USERPROFILE%\.kervan\bin\` (and adds it to your User
-`PATH`), and — with `-InstallService` — delegates to
+`install.ps1` builds the Rust core and web gateway (`kervan-core.exe`,
+`kervan-team.exe`, `kervan-web.exe`), installs npm workspace dependencies,
+builds `ts-ipc\dist\kervan.mjs`, deploys the TS surfaces and their dependency
+trees into a self-contained destination (#930), installs bundled skills,
+creates global launchers (`kervan`, `kervan-telegram`, `kervan-feishu`,
+`kervan-whatsapp`) plus the native `kervan-web.exe` in
+`%USERPROFILE%\.kervan\bin\` (and adds it to your User `PATH`), and — with
+`-InstallService` — delegates to
 `deploy\windows\install.ps1` to register and start `KervanDaemon`. By default on
 interactive desktops (`-Mode Auto`), it installs a per-user **Scheduled Task**
 (`ScheduledTask`, #940) running under your own interactive token with no

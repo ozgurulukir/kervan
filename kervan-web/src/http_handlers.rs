@@ -9,6 +9,7 @@ use crate::http_rejection::create_http_refusal;
 use crate::rejection_log::{loggable, RejectionLog};
 use crate::security_headers::SECURITY_HEADERS;
 use crate::session_cookie::{self, percent_decode};
+use crate::session_turns::SessionTurnRegistry;
 use crate::static_serve::{self, StaticServe};
 use axum::body::Body;
 use axum::extract::connect_info::ConnectInfo;
@@ -29,6 +30,8 @@ pub struct GatewayState {
     pub static_log: Arc<RejectionLog>,
     pub static_serve: Arc<StaticServe>,
     pub now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    pub allowed_roots: Arc<Vec<std::path::PathBuf>>,
+    pub turns: Arc<SessionTurnRegistry>,
 }
 
 impl GatewayState {
@@ -82,7 +85,15 @@ impl GatewayState {
                 Arc::new(RejectionLog::with_clock(warn, now.clone(), 60_000, 64)),
             )),
             now,
+            allowed_roots: Arc::new(Vec::new()),
+            turns: Arc::new(SessionTurnRegistry::default()),
         }
+    }
+
+    /// Install the resolved workspace allowlist for WebSocket admission.
+    pub fn with_allowed_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.allowed_roots = Arc::new(roots);
+        self
     }
 }
 

@@ -13,7 +13,7 @@ use tokio::task::AbortHandle;
 
 pub const DETACHED_CAP_CODE: &str = "detached_turn_cap";
 pub const DETACHED_TURN_CAP_MS: u64 = 10 * 60_000;
-const CAP_MESSAGE: &str =
+pub const DETACHED_CAP_MESSAGE: &str =
     "The gateway stopped observing this turn (10m cap); its final state is unknown.";
 
 /// A cancellation handle: dropping or stopping it releases the IPC observer.
@@ -44,7 +44,10 @@ pub fn arm_detached_cap(
         ));
         turns.broadcast(
             &key,
-            &to_string(&StreamFrame::terminal(DETACHED_CAP_CODE, CAP_MESSAGE)),
+            &to_string(&StreamFrame::terminal(
+                DETACHED_CAP_CODE,
+                DETACHED_CAP_MESSAGE,
+            )),
         );
         turns.release_sinks(&key);
         release();

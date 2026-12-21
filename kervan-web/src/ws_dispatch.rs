@@ -29,7 +29,7 @@ pub async fn handle_rpc_action<F, Fut>(
     method: &Value,
     params: &Value,
     request: F,
-    warn: &dyn Fn(&str),
+    warn: &(dyn Fn(&str) + Sync),
 ) -> String
 where
     F: FnOnce(&str, Option<Value>) -> Fut,
@@ -74,7 +74,7 @@ pub async fn handle_mailbox_action<F, Fut>(
     method: &Value,
     params: Option<&Value>,
     request: F,
-    warn: &dyn Fn(&str),
+    warn: &(dyn Fn(&str) + Sync),
 ) -> String
 where
     F: FnOnce(&str, Option<Value>) -> Fut,

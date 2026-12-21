@@ -3,26 +3,21 @@
   "version": "2026.12.1",
   "private": true,
   "type": "module",
-  "main": "./src/server.ts",
   "exports": {
-    ".": "./src/server.ts",
     "./export": "./src/export.ts"
   },
   "scripts": {
-    "start": "tsx src/server.ts",
     "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check:js": "node scripts/check-static-js.mjs",
     "check": "npm run typecheck && npm run check:js"
   },
   "dependencies": {
-    "kervan-ipc": "*",
-    "ws": "^8.23.2"
+    "kervan-ipc": "*"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2",
     "jsdom": "^31.2.0"
   }
 }

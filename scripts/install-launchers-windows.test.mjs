@@ -172,7 +172,7 @@ function writeWorkspace(repo, { withNestedJsdom = true } = {}) {
 
   write("gateways/web/package.json", '{"name":"kervan-web","type":"module"}');
   write(
-    "gateways/web/src/server.ts",
+    "gateways/web/src/export.ts",
     'import { JSDOM } from "jsdom";\nexport {};\n',
   );
   write("gateways/web/public/index.html", "<html>fixture ui</html>");
@@ -246,7 +246,7 @@ function makeFixture() {
   // Fake release binaries: copies of node.exe are executable, so the bundled
   // skills step runs and fails loudly-but-fatally-free (`skills` is not a
   // module), which the installer treats as warn-and-continue.
-  for (const exe of ["kervan-core.exe", "kervan-team.exe"]) {
+  for (const exe of ["kervan-core.exe", "kervan-team.exe", "kervan-web.exe"]) {
     fs.mkdirSync(path.join(repo, "kervan-core", "target", "release"), {
       recursive: true,
     });
@@ -302,40 +302,6 @@ function readLauncher(fixture, name) {
   return fs.readFileSync(path.join(fixture.bin, `${name}.cmd`), "utf8");
 }
 
-/**
- * Execute kervan-web.cmd with a stub `tsx.cmd` that echoes the root variables
- * the launcher handed it — a text search cannot prove the default is wired
- * (#941 round-2).
- */
-function runWebLauncher(fixture, overrides = {}) {
-  fs.writeFileSync(
-    path.join(fixture.home, "node_modules", ".bin", "tsx.cmd"),
-    [
-      "@echo off",
-      "echo DEFAULT=%KERVAN_WEB_DEFAULT_ROOTS%",
-      "echo ALLOWED=%KERVAN_WEB_ALLOWED_ROOTS%",
-      "",
-    ].join("\r\n"),
-  );
-  const env = { ...fixtureEnv(fixture) };
-  delete env.KERVAN_WEB_DEFAULT_ROOTS;
-  delete env.KERVAN_WEB_ALLOWED_ROOTS;
-  const run = spawnSync(path.join(fixture.bin, "kervan-web.cmd"), {
-    cwd: fixture.root,
-    env: { ...env, ...overrides },
-    encoding: "utf8",
-    shell: true,
-    timeout: 60_000,
-  });
-  assert.equal(run.status, 0, `launcher failed:\n${run.stdout}\n${run.stderr}`);
-  return Object.fromEntries(
-    run.stdout
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => line.split("=")),
-  );
-}
-
 describe("install.ps1 self-contained destination (#930)", () => {
   const fixture = makeFixture();
 
@@ -357,7 +323,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
       "ts-ipc/cli/old-module.ts",
       "ts-ipc/package.json",
       "gateways/web/node_modules/jsdom/package.json",
-      "gateways/web/src/server.ts",
+      "gateways/web/src/export.ts",
       "gateways/web/public/index.html",
       "gateways/web/public/app.js",
       "gateways/telegram/src/gateway.ts",
@@ -394,6 +360,14 @@ describe("install.ps1 self-contained destination (#930)", () => {
     }
 
     // Every entry the launchers will run resolved its imports at install time.
+    assert.ok(
+      fs.existsSync(path.join(fixture.home, "bin", "kervan-web.exe")),
+      "the compiled kervan-web.exe was not installed into bin\\",
+    );
+    assert.ok(
+      !fs.existsSync(path.join(fixture.bin, "kervan-web.cmd")),
+      "a legacy kervan-web.cmd tsx launcher must not be generated",
+    );
     assert.match(run.stdout, /✓ 5 entries resolve/);
     // The WhatsApp crypto patch ran from the copied tree.
     assert.ok(fs.existsSync(path.join(fixture.home, "patch-applied.txt")));
@@ -405,7 +379,6 @@ describe("install.ps1 self-contained destination (#930)", () => {
       const repoLower = fixture.repo.toLowerCase();
       for (const name of [
         "kervan",
-        "kervan-web",
         "kervan-telegram",
         "kervan-feishu",
         "kervan-whatsapp",
@@ -420,12 +393,6 @@ describe("install.ps1 self-contained destination (#930)", () => {
           `${name}.cmd must not embed the clone path:\n${body}`,
         );
       }
-      assert.ok(
-        readLauncher(fixture, "kervan-web").includes(
-          "KERVAN_WEB_DEFAULT_ROOTS",
-        ),
-        "kervan-web.cmd must pin KERVAN_WEB_DEFAULT_ROOTS (#936)",
-      );
       // The CLI launcher prefers the destination bundle and that bundle runs.
       const run = spawnSync(path.join(fixture.bin, "kervan.cmd"), {
         cwd: fixture.root,
@@ -440,38 +407,6 @@ describe("install.ps1 self-contained destination (#930)", () => {
         `kervan.cmd failed:\n${run.stdout}\n${run.stderr}`,
       );
       assert.ok(run.stdout.includes("ok-dest-bundle"), run.stdout);
-    },
-  );
-
-  winTest(
-    "kervan-web pins the user profile as its root default, but honors overrides (#936, #941)",
-    () => {
-      // A fresh fixture keeps the stub tsx.cmd from changing the shared fixture
-      // the self-containment test below relies on.
-      const fresh = makeFixture();
-      const install = runInstaller(fresh);
-      assert.equal(install.status, 0, install.stderr);
-      const profile = path.join(fresh.root, "stub-userprofile");
-      assert.deepEqual(runWebLauncher(fresh, { USERPROFILE: profile }), {
-        DEFAULT: profile,
-        ALLOWED: "",
-      });
-      assert.equal(
-        runWebLauncher(fresh, {
-          USERPROFILE: profile,
-          KERVAN_WEB_DEFAULT_ROOTS: "C:\\operator\\roots",
-        }).DEFAULT,
-        "C:\\operator\\roots",
-        "a preset KERVAN_WEB_DEFAULT_ROOTS must survive the launcher",
-      );
-      assert.deepEqual(
-        runWebLauncher(fresh, {
-          USERPROFILE: profile,
-          KERVAN_WEB_ALLOWED_ROOTS: "C:\\explicit\\project",
-        }),
-        { DEFAULT: profile, ALLOWED: "C:\\explicit\\project" },
-        "the launcher must not overwrite KERVAN_WEB_ALLOWED_ROOTS",
-      );
     },
   );
 
@@ -507,7 +442,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
     // And the shipped files survived.
     assert.ok(
       fs.existsSync(
-        path.join(fixture.home, "gateways", "web", "src", "server.ts"),
+        path.join(fixture.home, "gateways", "web", "src", "export.ts"),
       ),
     );
   });
@@ -602,19 +537,22 @@ describe("install.ps1 self-contained destination (#930)", () => {
         // need dependency trees no fixture ships — but the chain
         // launcher -> mirrored shim is exactly what self-containment is
         // about.)
-        const web = spawnSync(path.join(fixture.bin, "kervan-web.cmd"), {
-          cwd: fixture.root,
-          env: fixtureEnv(fixture),
-          encoding: "utf8",
-          timeout: 60_000,
-          shell: true,
-        });
-        assert.equal(
-          web.status,
-          0,
-          `dest gateway launcher failed without the repo:\n${web.stdout}\n${web.stderr}`,
+        const gateway = spawnSync(
+          path.join(fixture.bin, "kervan-telegram.cmd"),
+          {
+            cwd: fixture.root,
+            env: fixtureEnv(fixture),
+            encoding: "utf8",
+            timeout: 60_000,
+            shell: true,
+          },
         );
-        assert.ok(web.stdout.includes("tsx-stub"), web.stdout);
+        assert.equal(
+          gateway.status,
+          0,
+          `dest gateway launcher failed without the repo:\n${gateway.stdout}\n${gateway.stderr}`,
+        );
+        assert.ok(gateway.stdout.includes("tsx-stub"), gateway.stdout);
       } finally {
         fs.renameSync(held, fixture.repo);
       }

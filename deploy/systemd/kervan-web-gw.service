@@ -6,7 +6,7 @@ Requires=kervan.service
 PartOf=kervan.service
 
 [Service]
-ExecStart=%h/.local/bin/kervan-web
+ExecStart=%h/.kervan/bin/kervan-web
 Restart=always
 RestartSec=3
 

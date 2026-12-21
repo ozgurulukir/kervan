@@ -65,6 +65,15 @@ if (-not $SkipBuild) {
             cargo build --release --locked --bin kervan-team --quiet
             if ($LASTEXITCODE -ne 0) { Fail "cargo build --bin kervan-team failed (exit $LASTEXITCODE)" }
         }
+        # kervan-web is a workspace sibling; build it from the root so the
+        # shared target-dir picks it up (#1229, #1235 cutover).
+        Push-Location $repoRoot
+        try {
+            cargo build --release --locked -p kervan-web --quiet
+            if ($LASTEXITCODE -ne 0) { Fail "cargo build -p kervan-web failed (exit $LASTEXITCODE)" }
+        } finally {
+            Pop-Location
+        }
     } finally {
         Pop-Location
     }
@@ -135,11 +144,13 @@ if (-not (Test-Path $wsGitignore)) {
 #    probe and the restore helper live in deploy\windows\install-common.ps1.
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
+$installedWeb  = Join-Path $installDir 'bin\kervan-web.exe'
 $serviceStoppedForLock = $false
 $taskStoppedForLock = $false
 foreach ($pair in @(
     @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
-    @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
+    @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam },
+    @{ Src = (Join-Path $releaseDir 'kervan-web.exe');  Dst = $installedWeb  }
 )) {
     if (-not (Test-Path $pair.Src)) {
         Write-Warn "Binary not found: $($pair.Src)"
@@ -232,7 +243,7 @@ if ((Test-Path $skillsSrc) -and (Test-Path $installedCore)) {
 #    the repo are absolute junctions to the clone and must never be copied).
 $workspacePkgs = @('ts-ipc', 'gateways\telegram', 'gateways\web', 'gateways\feishu', 'gateways\whatsapp')
 $depsEntries = @(
-    'ts-ipc/cli.ts', 'gateways/web/src/server.ts',
+    'ts-ipc/cli.ts', 'gateways/web/src/export.ts',
     'gateways/telegram/src/gateway.ts', 'gateways/feishu/src/gateway.ts',
     'gateways/whatsapp/src/gateway.ts'
 )
@@ -314,13 +325,17 @@ if exist "%KERVAN_HOME%\ts-ipc\dist\kervan.mjs" (
 "@)
 
 $launchers = @(
-    @{ Name = 'kervan-web';      Entry = 'gateways\web\src\server.ts'; Extra = "`nif not defined KERVAN_WEB_DEFAULT_ROOTS if defined USERPROFILE set `"KERVAN_WEB_DEFAULT_ROOTS=%USERPROFILE%`"" },
     @{ Name = 'kervan-telegram'; Entry = 'gateways\telegram\src\gateway.ts' },
     @{ Name = 'kervan-feishu';   Entry = 'gateways\feishu\src\gateway.ts' },
     @{ Name = 'kervan-whatsapp'; Entry = 'gateways\whatsapp\src\gateway.ts' }
 )
 foreach ($l in $launchers) {
     Write-CmdLauncher $l.Name ($envHeader + $l.Extra + "`ncall `"%KERVAN_HOME%\node_modules\.bin\tsx.cmd`" `"%KERVAN_HOME%\$($l.Entry)`" %*")
+}
+# #1235: the web gateway is the Rust binary in bin\, not a tsx launcher.
+$staleWebLauncher = Join-Path $binDir 'kervan-web.cmd'
+if (Test-Path $staleWebLauncher) {
+    Remove-Item $staleWebLauncher -Force
 }
 
 # 8. Add $binDir to User PATH (idempotent)
@@ -359,12 +374,11 @@ if ($serviceStoppedForLock -or $taskStoppedForLock -or $InstallService) {
 Write-Host ''
 Write-Ok 'Kervan Windows installation complete!'
 Write-Host 'Update anytime: git pull, then re-run this installer.' -ForegroundColor Cyan
-# A kervan-web gateway running during this update keeps the modules it loaded
-# at spawn (#952): the update lands on disk while the old process goes on
-# serving its in-memory half-upgrade. Process matching is fragile (the gateway
-# is a tsx/node command line), so the notice prints either way.
+# Since #1235 the web gateway is the Rust binary in bin\, not a tsx launcher.
+# A running binary keeps the code it loaded at spawn, so it must be restarted
+# to pick up an update. Detection is best-effort; the notice prints either way.
 $webGatewayProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*gateways\web\src\server.ts*' })
+    Where-Object { $_.CommandLine -like '*bin\kervan-web.exe*' })
 if ($webGatewayProcs.Count -gt 0) {
     Write-Warn "Detected a running kervan-web gateway. A gateway running during this update keeps the modules it loaded at spawn - restart it to pick up this update."
 } else {

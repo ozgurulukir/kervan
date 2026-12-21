@@ -90,10 +90,11 @@ function makeFixture({ unitExecStart = null } = {}) {
       path.join(repo, "scripts", helper),
     );
   }
-  for (const bin of ["kervan-core", "kervan-team"]) {
+  for (const bin of ["kervan-core", "kervan-team", "kervan-web"]) {
     fs.writeFileSync(
       path.join(repo, `kervan-core/target/release/${bin}`),
       `fake ${bin}\n`,
+      { mode: 0o755 },
     );
   }
   fs.writeFileSync(
@@ -209,41 +210,13 @@ function resolvedHome(launcher, override = null) {
   });
 }
 
-/**
- * Execute a launcher with a stub `tsx` that echoes the root variables it
- * inherited. A `.includes("KERVAN_WEB_DEFAULT_ROOTS")` check cannot tell a
- * wired default from a mention in a comment (#941 round-2).
- */
-function launcherRoots(fixture, name, env = {}) {
-  const stub = path.join(fixture.installDir, "node_modules", ".bin", "tsx");
-  fs.mkdirSync(path.dirname(stub), { recursive: true });
-  fs.writeFileSync(
-    stub,
-    '#!/bin/sh\nprintf "DEFAULT=%s\\nALLOWED=%s\\n" "$KERVAN_WEB_DEFAULT_ROOTS" "$KERVAN_WEB_ALLOWED_ROOTS"\n',
-    { mode: 0o755 },
-  );
-  const clean = { ...makeEnv(fixture) };
-  delete clean.KERVAN_WEB_DEFAULT_ROOTS;
-  delete clean.KERVAN_WEB_ALLOWED_ROOTS;
-  const out = execFileSync(path.join(fixture.binDir, name), [], {
-    encoding: "utf8",
-    env: { ...clean, ...env },
-  });
-  return Object.fromEntries(
-    out
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => line.split("=")),
-  );
-}
-
 describe("install.sh launchers and systemd guard", () => {
   test("launchers default to the resolved install directory, not $HOME/.kervan", () => {
     const fixture = makeFixture();
     const homeBefore = snapshot(fixture.home);
     runInstaller(fixture);
 
-    for (const name of ["kervan", "kervan-web", "kervan-telegram"]) {
+    for (const name of ["kervan", "kervan-telegram"]) {
       const launcher = path.join(fixture.binDir, name);
       assert.equal(
         resolvedHome(launcher),
@@ -260,27 +233,16 @@ describe("install.sh launchers and systemd guard", () => {
         `${name} still hardcodes $HOME/.kervan`,
       );
     }
-    // Execute the launcher, not just read it: the default must resolve to the
-    // stubbed $HOME, an operator override must win, and the explicit knob must
-    // be left to the gateway's own precedence (#936, #941).
-    assert.deepEqual(launcherRoots(fixture, "kervan-web"), {
-      DEFAULT: fixture.home,
-      ALLOWED: "",
-    });
-    assert.equal(
-      launcherRoots(fixture, "kervan-web", {
-        KERVAN_WEB_DEFAULT_ROOTS: "/operator/roots",
-      }).DEFAULT,
-      "/operator/roots",
-      "a preset KERVAN_WEB_DEFAULT_ROOTS must survive the launcher",
+    // Since #1235 the web gateway is the Rust binary installed in the
+    // destination, and the only `kervan-web` surface is its symlink.
+    const webBinary = path.join(fixture.installDir, "bin", "kervan-web");
+    const webLink = path.join(fixture.binDir, "kervan-web");
+    assert.ok(fs.existsSync(webBinary), "kervan-web binary was not installed");
+    assert.ok(
+      fs.lstatSync(webLink).isSymbolicLink(),
+      "kervan-web symlink missing",
     );
-    assert.deepEqual(
-      launcherRoots(fixture, "kervan-web", {
-        KERVAN_WEB_ALLOWED_ROOTS: "/explicit/project",
-      }),
-      { DEFAULT: fixture.home, ALLOWED: "/explicit/project" },
-      "the launcher must not overwrite KERVAN_WEB_ALLOWED_ROOTS",
-    );
+    assert.equal(fs.realpathSync(webLink), fs.realpathSync(webBinary));
 
     assert.deepEqual(
       snapshot(fixture.home),
@@ -342,9 +304,27 @@ test("mirrors a workspace's own node_modules into the destination (#743)", () =>
 
 test("refuses to finish when a launcher entry cannot resolve its imports (#743)", () => {
   const fixture = makeFixture();
-  // The repo npm would hand the web gateway its jsdom tree; the
-  // destination must not be reported as successfully installed without it.
-  fs.rmSync(path.join(fixture.repo, "gateways/web/node_modules"), {
+  // The web gateway is no longer a tsx launcher (#1235); use the Telegram
+  // launcher to prove a missing dependency still fails the install loudly.
+  const entry = path.join(fixture.repo, "gateways/telegram/src/gateway.ts");
+  fs.writeFileSync(
+    entry,
+    'import { JSDOM } from "jsdom";\nexport const bot = 0;\n',
+  );
+  const nestedJsdom = path.join(
+    fixture.repo,
+    "gateways/telegram/node_modules/jsdom",
+  );
+  fs.mkdirSync(nestedJsdom, { recursive: true });
+  fs.writeFileSync(
+    path.join(nestedJsdom, "package.json"),
+    `${JSON.stringify({ name: "jsdom", version: "26.0.0", main: "index.js" })}\n`,
+  );
+  fs.writeFileSync(
+    path.join(nestedJsdom, "index.js"),
+    "module.exports = {};\n",
+  );
+  fs.rmSync(path.join(fixture.repo, "gateways/telegram/node_modules"), {
     recursive: true,
     force: true,
   });
@@ -352,7 +332,7 @@ test("refuses to finish when a launcher entry cannot resolve its imports (#743)"
 
   assert.match(
     result.stderr,
-    /gateways\/web\/src\/server\.ts: cannot resolve 'jsdom'/,
+    /gateways\/telegram\/src\/gateway\.ts: cannot resolve 'jsdom'/,
     `the failure did not name the entry and package:\n${result.stderr}`,
   );
   assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
@@ -390,11 +370,11 @@ test("refreshes destination node_modules when package-lock.json changes (#743)",
   );
 });
 
-test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
+test("installs the Rust binaries 0755 even under umask 002 (#712)", () => {
   const fixture = makeFixture();
   runInstaller(fixture, { umask: "002" });
 
-  for (const bin of ["kervan-core", "kervan-team"]) {
+  for (const bin of ["kervan-core", "kervan-team", "kervan-web"]) {
     const installed = path.join(fixture.installDir, "bin", bin);
     const mode = fs.statSync(installed).mode & 0o777;
     // verifyCoreBinary refuses group/other-writable binaries, so a 0775

@@ -187,7 +187,7 @@ entries removed outright (`--update` does this for files back at ≤ 300).
    table, a refactor landing next week), record it:
 
    ```bash
-   node scripts/check-file-length.mjs --override gateways/web/src/server.ts \
+   node scripts/check-file-length.mjs --override gateways/telegram/src/gateway.ts \
      --reason "route table lands as data in #451 (#450)"
    ```
 

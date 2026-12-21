@@ -35,12 +35,13 @@ echo "║            Kervan Installer           ║"
 echo "╚═══════════════════════════════════════╝"
 echo ""
 
-# 1. Build Rust core
-echo "🔨 Building Rust core (release)..."
-cd "$SCRIPT_DIR/kervan-core"
-cargo build --release --locked --quiet
-cd "$SCRIPT_DIR"
-echo "✓ Rust core built"
+# 1. Build Rust core and web gateway
+echo "🔨 Building Rust core and web gateway (release)..."
+(cd "$SCRIPT_DIR" && cargo build --release --locked --quiet -p kervan-core -p kervan-web) || {
+  echo "error: cargo build --release --locked -p kervan-core -p kervan-web failed" >&2
+  exit 1
+}
+echo "✓ Rust core and web gateway built"
 
 # 2. Install workspace dependencies and build the CLI bundle.
 # The repo is a single npm workspace root: one lockfile, one hoisted
@@ -90,6 +91,11 @@ if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   ln -sf "$INSTALL_DIR/bin/kervan-team" "$BIN_DIR/kervan-team"
   echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
 fi
+WEB_BIN="$SCRIPT_DIR/kervan-core/target/release/kervan-web"
+[ -x "$WEB_BIN" ] || { echo "error: kervan-web binary missing; run: cargo build --release --locked -p kervan-web" >&2; exit 1; }
+bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
+rm -f "$BIN_DIR/kervan-web" && ln -sf "$INSTALL_DIR/bin/kervan-web" "$BIN_DIR/kervan-web"
+echo "✓ Rust binary kervan-web → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-web"
 
 # 5. Copy workspace packages (ts-ipc and gateways). The copy rules and the
 # prune that keeps the destination from accumulating files the repo no longer
@@ -124,7 +130,6 @@ node "$SCRIPT_DIR/scripts/install-prune.mjs" retired "$INSTALL_DIR"
 # "<entry subpath>|<launcher name>|<help text>" — one list drives both the
 # dependency check here and the launchers generated in step 8.
 LAUNCHERS=(
-  "gateways/web/src/server.ts|kervan-web|Web browser chat"
   "gateways/telegram/src/gateway.ts|kervan-telegram|Telegram bot gateway"
   "gateways/feishu/src/gateway.ts|kervan-feishu|Feishu bot gateway"
   "gateways/whatsapp/src/gateway.ts|kervan-whatsapp|WhatsApp gateway"
@@ -189,15 +194,14 @@ fi
 
 # 8. Launcher functions
 make_launcher() {
-  local name="$1" target_subpath="$2" help="$3" extra_env=""
-  [ "$name" = "kervan-web" ] && extra_env=$'\nexport KERVAN_WEB_DEFAULT_ROOTS="${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"'
+  local name="$1" target_subpath="$2" help="$3"
   cat > "$BIN_DIR/$name" << EOF
 #!/bin/bash
 # Kervan $name — $help
 export KERVAN_HOME="\${KERVAN_HOME:-$INSTALL_DIR}"
 export KERVAN_CORE_BIN="\$KERVAN_HOME/bin/kervan-core"
 export KERVAN_TEAM_BIN="\$KERVAN_HOME/bin/kervan-team"
-export PATH="\$KERVAN_HOME/bin:\$PATH"$extra_env
+export PATH="\$KERVAN_HOME/bin:\$PATH"
 exec "\$KERVAN_HOME/node_modules/.bin/tsx" "\$KERVAN_HOME/$target_subpath" "\$@"
 EOF
   chmod 0755 "$BIN_DIR/$name"
@@ -256,14 +260,13 @@ if [ -f "$INSTALL_DIR/bin/mcp-servers" ]; then
   echo "✓ Removed obsolete $INSTALL_DIR/bin/mcp-servers (daemon manages MCP servers now)"
 fi
 
-# A kervan-web gateway running during this update keeps the modules it loaded
-# at spawn (#952): the update lands on disk while the old process goes on
-# serving its in-memory half-upgrade. Detection is best-effort (pgrep is not
-# installed everywhere), so the notice prints either way.
-if command -v pgrep >/dev/null 2>&1 && pgrep -f "gateways/web/src/server.ts" >/dev/null 2>&1; then
-  echo "⚠️  Detected a running kervan-web gateway. A gateway running during this update keeps the modules it loaded at spawn — restart it to pick up this update."
+# Since #1235 the web gateway is the Rust binary installed through
+# install-binary.sh, not a tsx launcher. A running binary keeps the code it
+# loaded at spawn, so it must be restarted to pick up an update.
+if command -v pgrep >/dev/null 2>&1 && pgrep -f "bin/kervan-web" >/dev/null 2>&1; then
+  echo "⚠️  Detected a running kervan-web gateway — restart it to pick up this update."
 else
-  echo "ℹ️  If a kervan-web gateway was running during this update, it keeps the modules it loaded at spawn — restart it to pick up this update."
+  echo "ℹ️  If a kervan-web gateway was running during this update, restart it to pick up this update."
 fi
 
 echo ""
