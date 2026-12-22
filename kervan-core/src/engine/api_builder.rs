@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::api::protocol::CreateMessageRequest;
+use crate::discovery::frontmatter::parse_lenient;
+use crate::engine::frontmatter_strict::split_closed_frontmatter;
 use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
@@ -364,41 +366,14 @@ pub fn load_rules_with_paths(cwd: &Path, recent_file_paths: &[String]) -> Vec<St
 /// ```
 pub fn parse_rule_file(content: &str) -> RuleFile {
     let trimmed = content.trim();
-
-    // Check for YAML frontmatter
-    if trimmed.starts_with("---") {
-        // Find closing ---
-        if let Some(rest) = trimmed.get(3..) {
-            if let Some(end_idx) = rest.find("---") {
-                let frontmatter = &rest[..end_idx];
-                let body = rest[end_idx + 3..].trim();
-
-                // Parse paths from frontmatter (simple line-based parsing)
-                let paths_pattern = frontmatter.lines().find_map(|line| {
-                    let line = line.trim();
-                    if line.starts_with("paths:") || line.starts_with("paths :") {
-                        let value = line.split_once(':')?.1.trim();
-                        // Strip quotes if present
-                        let value = value.trim_matches('"').trim_matches('\'');
-                        if value.is_empty() {
-                            None
-                        } else {
-                            Some(value.to_string())
-                        }
-                    } else {
-                        None
-                    }
-                });
-
-                return RuleFile {
-                    content: body.to_string(),
-                    paths_pattern,
-                };
-            }
-        }
+    if let Some((yaml, body)) = split_closed_frontmatter(trimmed) {
+        return RuleFile {
+            content: body.trim().to_string(),
+            paths_pattern: parse_lenient(&yaml)
+                .optional_field("paths")
+                .map(str::to_string),
+        };
     }
-
-    // No frontmatter
     RuleFile {
         content: trimmed.to_string(),
         paths_pattern: None,
@@ -1422,3 +1397,7 @@ mod path_like_tests {
         assert!(!is_path_like("all done"));
     }
 }
+
+#[cfg(test)]
+#[path = "api_builder_rule_tests.rs"]
+mod rule_frontmatter_tests;

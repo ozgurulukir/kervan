@@ -6,6 +6,22 @@
 use super::pr::GitIntegrationError;
 use super::types::BranchInfo;
 use crate::utils::command::run_command_async;
+use regex::Regex;
+use std::sync::OnceLock;
+
+/// Strict `git branch -vv` upstream tracking bracket: `[remote/branch]` with
+/// optional `: ahead N`, `: behind N`, `: gone` divergence. Commit-message
+/// brackets like `[look ahead] [fix/foo]` must never match (#1288).
+static TRACKING_RE: OnceLock<Regex> = OnceLock::new();
+
+fn tracking_re() -> &'static Regex {
+    TRACKING_RE.get_or_init(|| {
+        Regex::new(
+            r"^\[[^\]\s/]+/[^\]\s]+(?::\s*(?:gone|(?:ahead|behind) \d+)(?:,\s*(?:gone|(?:ahead|behind) \d+))*)?\]",
+        )
+        .expect("valid tracking bracket regex")
+    })
+}
 
 /// Manages git branch operations.
 pub struct BranchManager;
@@ -157,56 +173,53 @@ impl BranchManager {
             }
             let trimmed = line.trim();
             let is_current = trimmed.starts_with("* ");
-            let rest = if is_current { &trimmed[2..] } else { trimmed };
+            // `+ ` marks a branch checked out in another worktree (#1288).
+            let is_worktree = trimmed.starts_with("+ ");
+            let rest = if is_current || is_worktree {
+                &trimmed[2..]
+            } else {
+                trimmed
+            };
+            // Detached HEAD is a pseudo-ref, not a branch.
+            if rest.starts_with("(HEAD detached") || rest.starts_with("(no branch") {
+                continue;
+            }
 
-            // Split: name then optional tracking info
             let parts: Vec<&str> = rest.splitn(2, ' ').collect();
             let name = parts[0].to_string();
-
-            let mut ahead: u32 = 0;
-            let mut behind: u32 = 0;
+            let mut ahead = 0;
+            let mut behind = 0;
             let mut last_commit = String::new();
             let mut last_commit_msg = String::new();
 
             if parts.len() > 1 {
                 let rest_str = parts[1].trim();
-                // Extract commit hash (first word before tracking info)
-                // Format: "hash [tracking] msg" or "hash msg"
                 let hash_end = rest_str.find(' ').unwrap_or(rest_str.len());
                 let hash_part = &rest_str[..hash_end];
-                // Only treat as hash if it looks like one (7+ hex chars)
                 if hash_part.len() >= 7 && hash_part.chars().all(|c| c.is_ascii_hexdigit()) {
                     last_commit = hash_part.to_string();
                 }
-                // Check for tracking bracket immediately following the commit hash
-                let after_hash = rest_str[hash_end..].trim_start();
-                if after_hash.starts_with('[') {
-                    if let Some(bracket_end) = after_hash.find(']') {
-                        let bracket_content = &after_hash[1..bracket_end];
-                        // Tracking info contains remote branch slash, ahead, behind, or gone
-                        if bracket_content.contains('/')
-                            || bracket_content.contains("ahead")
-                            || bracket_content.contains("behind")
-                            || bracket_content.contains("gone")
-                        {
-                            for part in bracket_content.split([',', ':']) {
-                                let part = part.trim();
-                                if let Some(num_str) = part.strip_prefix("ahead ") {
-                                    ahead = num_str.parse().unwrap_or(0);
-                                } else if let Some(num_str) = part.strip_prefix("behind ") {
-                                    behind = num_str.parse().unwrap_or(0);
-                                }
-                            }
-                            last_commit_msg =
-                                after_hash[bracket_end + 1..].trim_start().to_string();
-                        } else {
-                            // Bracket does not contain upstream tracking info (e.g. [BUG] or [WIP] in commit message)
-                            last_commit_msg = after_hash.to_string();
+                let mut after_hash = rest_str[hash_end..].trim_start();
+                // Worktree annotation `(/path/to/worktree)` follows the hash.
+                if after_hash.starts_with('(') {
+                    if let Some(end) = after_hash.find(')') {
+                        let inner = &after_hash[1..end];
+                        if inner.starts_with('/') || inner.contains(":\\") {
+                            after_hash = after_hash[end + 1..].trim_start();
                         }
-                    } else {
-                        // Unclosed bracket (e.g. commit message starting with "[weird"), never panic
-                        last_commit_msg = after_hash.to_string();
                     }
+                }
+                if let Some(m) = tracking_re().find(after_hash) {
+                    let bracket_content = &after_hash[1..m.end() - 1];
+                    for part in bracket_content.split([',', ':']) {
+                        let part = part.trim();
+                        if let Some(num_str) = part.strip_prefix("ahead ") {
+                            ahead = num_str.parse().unwrap_or(0);
+                        } else if let Some(num_str) = part.strip_prefix("behind ") {
+                            behind = num_str.parse().unwrap_or(0);
+                        }
+                    }
+                    last_commit_msg = after_hash[m.end()..].trim_start().to_string();
                 } else {
                     last_commit_msg = after_hash.to_string();
                 }
@@ -270,24 +283,13 @@ mod tests {
 ";
         let branches = BranchManager::parse_branch_vv(output);
         assert_eq!(branches.len(), 4);
-
-        let main_br = &branches[0];
-        assert!(main_br.is_current);
-        assert_eq!(main_br.name, "main");
-
-        let feature = &branches[1];
-        assert!(!feature.is_current);
-        assert_eq!(feature.ahead, 3);
-        assert_eq!(feature.behind, 0);
-
-        let bugfix = &branches[2];
-        assert_eq!(bugfix.behind, 2);
-        assert_eq!(bugfix.ahead, 0);
-
-        let local = &branches[3];
-        assert_eq!(local.ahead, 0);
-        assert_eq!(local.behind, 0);
-        assert_eq!(local.last_commit_msg, "Untracked local commit");
+        assert!(branches[0].is_current);
+        assert_eq!(branches[0].name, "main");
+        assert!(!branches[1].is_current);
+        assert_eq!((branches[1].ahead, branches[1].behind), (3, 0));
+        assert_eq!((branches[2].ahead, branches[2].behind), (0, 2));
+        assert_eq!((branches[3].ahead, branches[3].behind), (0, 0));
+        assert_eq!(branches[3].last_commit_msg, "Untracked local commit");
     }
 
     #[test]
@@ -347,56 +349,33 @@ mod tests {
 ";
         let branches = BranchManager::parse_branch_vv(output);
         assert_eq!(branches.len(), 4);
+        let expected = [
+            ("main", 1, "[WIP unclosed bracket in commit"),
+            ("feat-one", 0, "[unclosed bracket at start"),
+            ("feat-two", 0, "[BUG] fixed error"),
+            ("feat-three", 0, "normal commit with [nested] info"),
+        ];
+        for (br, (name, ahead, msg)) in branches.iter().zip(expected) {
+            assert_eq!(br.name, name);
+            assert_eq!(br.ahead, ahead);
+            assert_eq!(br.last_commit_msg, msg);
+        }
+    }
 
-        assert_eq!(branches[0].name, "main");
-        assert_eq!(branches[0].ahead, 1);
-        assert_eq!(
-            branches[0].last_commit_msg,
-            "[WIP unclosed bracket in commit"
-        );
-
-        assert_eq!(branches[1].name, "feat-one");
-        assert_eq!(branches[1].ahead, 0);
-        assert_eq!(branches[1].last_commit_msg, "[unclosed bracket at start");
-
-        assert_eq!(branches[2].name, "feat-two");
-        assert_eq!(branches[2].ahead, 0);
-        assert_eq!(branches[2].last_commit_msg, "[BUG] fixed error");
-
-        assert_eq!(branches[3].name, "feat-three");
-        assert_eq!(branches[3].ahead, 0);
-        assert_eq!(
-            branches[3].last_commit_msg,
-            "normal commit with [nested] info"
-        );
+    async fn git(path: &std::path::Path, args: &[&str]) {
+        run_command_async("git", args, Some(path)).await.unwrap();
     }
 
     #[tokio::test]
     async fn test_create_and_switch_branch_in_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path();
-
-        // Initialize git repo with initial commit
-        run_command_async("git", &["init", "-b", "main"], Some(path))
-            .await
-            .unwrap();
-        run_command_async("git", &["config", "user.name", "Tester"], Some(path))
-            .await
-            .unwrap();
-        run_command_async(
-            "git",
-            &["config", "user.email", "test@example.com"],
-            Some(path),
-        )
-        .await
-        .unwrap();
+        git(path, &["init", "-b", "main"]).await;
+        git(path, &["config", "user.name", "Tester"]).await;
+        git(path, &["config", "user.email", "test@example.com"]).await;
         std::fs::write(path.join("file.txt"), "hello").unwrap();
-        run_command_async("git", &["add", "file.txt"], Some(path))
-            .await
-            .unwrap();
-        run_command_async("git", &["commit", "-m", "[init commit"], Some(path))
-            .await
-            .unwrap();
+        git(path, &["add", "file.txt"]).await;
+        git(path, &["commit", "-m", "[init commit"]).await;
 
         // #518: list_branches survives repo whose log contains unbalanced bracket
         let branches = BranchManager::list_branches(Some(path)).await.unwrap();
@@ -414,5 +393,26 @@ mod tests {
         BranchManager::switch_branch("feature-x", Some(path))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn test_parse_branch_vv_worktree_detached_and_commit_brackets() {
+        let output = "\
+* main                 abc1234 [origin/main: ahead 2] [look ahead] [fix/foo] initial
++ feature/foo          def5678 (/tmp/wt) [origin/feature/foo: behind 1] Worktree branch
+* (HEAD detached at def5678) def5678 [look ahead] [fix/foo] initial
+  (HEAD detached from abc1234) abc1234 Detached
+";
+        let branches = BranchManager::parse_branch_vv(output);
+        assert_eq!(branches.len(), 2);
+        assert_eq!(branches[0].name, "main");
+        assert_eq!(branches[0].ahead, 2);
+        assert_eq!(
+            branches[0].last_commit_msg,
+            "[look ahead] [fix/foo] initial"
+        );
+        assert_eq!(branches[1].name, "feature/foo");
+        assert_eq!(branches[1].behind, 1);
+        assert_eq!(branches[1].last_commit_msg, "Worktree branch");
     }
 }

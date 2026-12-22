@@ -178,7 +178,7 @@ impl TaskTracker {
 
         let checkbox_re = get_checkbox_re();
 
-        for line in &lines {
+        for (idx, line) in lines.iter().enumerate() {
             if post_tasks {
                 postamble.push_str(line);
                 postamble.push('\n');
@@ -188,7 +188,11 @@ impl TaskTracker {
             if let Some(caps) = checkbox_re.captures(line) {
                 in_tasks = true;
                 let indent_str = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                let indent = indent_str.len();
+                // Tab = 4 visual spaces so tab-indented tasks nest below 2-space ones.
+                let indent: usize = indent_str
+                    .chars()
+                    .map(|c| if c == '\t' { 4 } else { 1 })
+                    .sum();
                 let status_char = caps.get(2).map(|m| m.as_str()).unwrap_or(" ");
                 let desc_raw = caps.get(3).map(|m| m.as_str()).unwrap_or("").to_string();
 
@@ -201,7 +205,7 @@ impl TaskTracker {
                 // Extract task ID (e.g. "1.1" or "2") from start of description
                 let (id, description) = Self::extract_id_and_desc(&desc_raw);
 
-                // Extract requirement_ref from description (e.g. "_需求: 1.6, 5.2_" or "(Req 3.1)")
+                // Extract requirement_ref from description (e.g. "_需求: 1.6, 5.2_")
                 let requirement_ref = Self::extract_requirement_ref(&desc_raw);
 
                 let item = TaskItem {
@@ -243,16 +247,7 @@ impl TaskTracker {
                 }
             } else if in_tasks
                 && line.trim().is_empty()
-                && !lines
-                    .iter()
-                    .skip(
-                        lines
-                            .iter()
-                            .position(|l| std::ptr::eq(*l, *line))
-                            .unwrap_or(0)
-                            + 1,
-                    )
-                    .any(|l| checkbox_re.is_match(l))
+                && !lines[idx + 1..].iter().any(|l| checkbox_re.is_match(l))
             {
                 // No more checkboxes after this blank line — start postamble
                 post_tasks = true;
@@ -734,3 +729,7 @@ impl SpecEngine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "spec_engine_tests.rs"]
+mod tests;

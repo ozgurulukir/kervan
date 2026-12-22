@@ -7,6 +7,7 @@ pub mod fallback;
 pub mod openai_client;
 pub mod protocol;
 pub mod retry;
+pub(crate) mod sse_framing;
 pub mod unified;
 
 /// True when the given environment value enables diagnostic debug logging.
