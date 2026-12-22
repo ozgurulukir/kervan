@@ -147,7 +147,7 @@ impl<'de> Deserialize<'de> for ScheduleSpec {
         let raw = Raw::deserialize(deserializer)?;
         Ok(match raw {
             Raw::DailyAt { daily_at, tz } => {
-                let (h, m) = parse_hhmm(&daily_at)
+                let (h, m) = crate::engine::time_parse::parse_hhmm(&daily_at)
                     .map_err(|e| serde::de::Error::custom(format!("invalid daily_at: {e}")))?;
                 let tz = match tz {
                     None => None,
@@ -157,7 +157,7 @@ impl<'de> Deserialize<'de> for ScheduleSpec {
                         ))
                     })?),
                 };
-                ScheduleSpec::DailyAt(h, m, tz)
+                ScheduleSpec::DailyAt(h as u8, m as u8, tz)
             }
             Raw::EveryHours { every_hours } => {
                 if every_hours == 0 {
@@ -261,22 +261,6 @@ pub struct FixtureSpec {
     /// hours).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_contract: Option<OutputContract>,
-}
-
-/// Parses `HH:MM` (UTC) into `(hour, minute)`, validating ranges.
-fn parse_hhmm(s: &str) -> Result<(u8, u8), String> {
-    let (h, m) = s
-        .split_once(':')
-        .ok_or_else(|| format!("expected HH:MM, got '{s}'"))?;
-    let hour: u8 = h.parse().map_err(|_| format!("invalid hour in '{s}'"))?;
-    let minute: u8 = m.parse().map_err(|_| format!("invalid minute in '{s}'"))?;
-    if hour > 23 {
-        return Err(format!("hour out of range 0-23 in '{s}'"));
-    }
-    if minute > 59 {
-        return Err(format!("minute out of range 0-59 in '{s}'"));
-    }
-    Ok((hour, minute))
 }
 
 /// Kebab-case id check: lowercase alphanumeric segments joined by `-`, no

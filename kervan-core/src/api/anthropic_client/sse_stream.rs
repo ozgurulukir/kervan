@@ -10,11 +10,11 @@ use std::task::{Context, Poll};
 
 use super::super::error_scrub::scrub_error_body;
 use super::super::protocol::{ApiError, ApiStreamEvent};
+use super::super::sse_framing::{
+    decode_utf8_chunk, find_sse_separator, flush_pending_bytes, join_data_lines, MAX_PENDING_BYTES,
+    MAX_SSE_FRAME_BYTES,
+};
 use crate::mesh::wire_scrubber::WireScrubber;
-
-/// Hard cap on a single SSE frame buffer. A provider that never emits a frame
-/// separator must not grow this without bound (#525).
-const MAX_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 // --- SSE Stream wrapper ---
 
@@ -73,35 +73,9 @@ impl Stream for SseStream {
             // Need more data from the byte stream
             match Pin::new(&mut this.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(chunk))) => {
-                    // Prepend any pending incomplete bytes from the previous chunk
-                    let mut bytes = std::mem::take(&mut this.pending_bytes);
-                    bytes.extend_from_slice(&chunk);
-
-                    // Try to decode as UTF-8; handle incomplete sequences at the end
-                    match std::str::from_utf8(&bytes) {
-                        Ok(text) => {
-                            this.buffer.push_str(text);
-                        }
-                        Err(e) => {
-                            let valid_up_to = e.valid_up_to();
-                            if valid_up_to > 0 {
-                                // Push the valid portion safely
-                                if let Ok(valid_text) = std::str::from_utf8(&bytes[..valid_up_to]) {
-                                    this.buffer.push_str(valid_text);
-                                }
-                            }
-                            // Check if this is an incomplete sequence at the end (recoverable)
-                            // vs a genuinely invalid byte in the middle (unrecoverable)
-                            if e.error_len().is_none() {
-                                // Incomplete sequence at end — save remaining bytes for next chunk
-                                this.pending_bytes = bytes[valid_up_to..].to_vec();
-                            } else {
-                                // Genuinely invalid UTF-8 byte — skip the bad byte and continue
-                                let bad_len = e.error_len().unwrap();
-                                this.pending_bytes = bytes[valid_up_to + bad_len..].to_vec();
-                            }
-                        }
-                    }
+                    decode_utf8_chunk(&mut this.pending_bytes, &chunk, MAX_PENDING_BYTES, |text| {
+                        this.buffer.push_str(text)
+                    });
                     if this.buffer.len() > MAX_SSE_FRAME_BYTES {
                         this.buffer.clear();
                         this.pending_bytes.clear();
@@ -129,9 +103,10 @@ impl Stream for SseStream {
                 }
                 Poll::Ready(None) => {
                     // Stream ended: a final event may be complete but lack its
-                    // trailing separator. Flush it once; the flag above stops
-                    // any later poll from re-reading the byte stream.
+                    // trailing separator. Flush any split character first, then
+                    // the trailing block once; the flag stops any later poll.
                     this.eof_reached = true;
+                    flush_pending_bytes(&mut this.pending_bytes, &mut this.buffer);
                     let leftover = std::mem::take(&mut this.buffer);
                     return Poll::Ready(flush_trailing_event(&leftover, &this.scrubber));
                 }
@@ -143,30 +118,16 @@ impl Stream for SseStream {
     }
 }
 
-/// Earliest SSE separator: `(block_len, separator_len)`. Consumers must remove
-/// the exact length found — LF framing is 2 bytes, CRLF framing is 4 — or a
-/// CRLF stream stalls with the stray `\r` stuck at the head of the buffer.
-fn find_event_separator(buffer: &str) -> Option<(usize, usize)> {
-    let lf = buffer.find("\n\n").map(|pos| (pos, 2));
-    let crlf = buffer.find("\r\n\r\n").map(|pos| (pos, 4));
-    match (lf, crlf) {
-        (Some(l), Some(c)) => Some(if l.0 <= c.0 { l } else { c }),
-        (Some(l), None) => Some(l),
-        (None, Some(c)) => Some(c),
-        (None, None) => None,
-    }
-}
-
 /// Parse the next complete SSE event from the buffer.
 /// Returns None if no complete event is available yet.
 pub(super) fn parse_next_sse_event(
     buffer: &mut String,
     scrubber: &WireScrubber,
 ) -> Option<Result<ApiStreamEvent, ApiError>> {
-    let (event_end, separator_len) = find_event_separator(buffer)?;
-    let event_block = buffer[..event_end].to_string();
-    *buffer = buffer[event_end + separator_len..].to_string();
-    parse_event_block(&event_block, scrubber)
+    let (event_end, separator_len) = find_sse_separator(buffer)?;
+    let result = parse_event_block(&buffer[..event_end], scrubber);
+    buffer.drain(..event_end + separator_len);
+    result
 }
 
 /// Parse one already-delimited event block. Shared by the normal separator
@@ -176,25 +137,11 @@ fn parse_event_block(
     event_block: &str,
     scrubber: &WireScrubber,
 ) -> Option<Result<ApiStreamEvent, ApiError>> {
-    let mut data_line: Option<&str> = None;
+    let data = join_data_lines(event_block)?;
+    parse_data(&data, scrubber)
+}
 
-    for line in event_block.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with("event:") {
-            // We skip event type lines; we rely on the "type" field in the JSON data
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("data:") {
-            let rest = rest.trim();
-            data_line = Some(rest);
-        }
-    }
-
-    let data = data_line?;
-
+fn parse_data(data: &str, scrubber: &WireScrubber) -> Option<Result<ApiStreamEvent, ApiError>> {
     // Handle the [DONE] sentinel
     if data == "[DONE]" {
         return None;
@@ -234,22 +181,14 @@ fn parse_event_block(
 /// Flush the leftover block when the byte stream ends. A data line cut
 /// mid-JSON is a fragment and is dropped; complete JSON — including provider
 /// errors — is parsed identically to separator-delimited events. `[DONE]` and
-/// blocks without a data line are swallowed by `parse_event_block`.
+/// blocks without a data line are swallowed by `parse_data`.
 fn flush_trailing_event(
     leftover: &str,
     scrubber: &WireScrubber,
 ) -> Option<Result<ApiStreamEvent, ApiError>> {
-    // Only a data line cut mid-JSON is a fragment: drop it instead of
-    // surfacing a bogus parse error. Complete JSON — including provider error
-    // objects — goes through the shared parser so EOF errors surface exactly
-    // as they do for separator-delimited events.
-    let data = leftover
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("data:"))
-        .map(str::trim)
-        .next_back()?;
-    if serde_json::from_str::<serde_json::Value>(data).is_err() {
+    let data = join_data_lines(leftover)?;
+    if serde_json::from_str::<serde_json::Value>(&data).is_err() {
         return None;
     }
-    parse_event_block(leftover, scrubber)
+    parse_data(&data, scrubber)
 }

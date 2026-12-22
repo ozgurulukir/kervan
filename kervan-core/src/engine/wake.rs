@@ -198,7 +198,10 @@ pub fn in_quiet_hours(window: &str, now: &chrono::DateTime<chrono::Utc>) -> bool
     let Some((start, end)) = window.split_once('-') else {
         return false;
     };
-    let (Some(start_min), Some(end_min)) = (parse_hhmm(start), parse_hhmm(end)) else {
+    let (Some(start_min), Some(end_min)) = (
+        super::time_parse::parse_hhmm_minutes(start),
+        super::time_parse::parse_hhmm_minutes(end),
+    ) else {
         return false;
     };
     let now_min = now.hour() * 60 + now.minute();
@@ -208,16 +211,6 @@ pub fn in_quiet_hours(window: &str, now: &chrono::DateTime<chrono::Utc>) -> bool
         // Wraps midnight: "23:00-07:00" = [23:00, 24:00) ∪ [00:00, 07:00)
         now_min >= start_min || now_min < end_min
     }
-}
-
-fn parse_hhmm(s: &str) -> Option<u32> {
-    let (h, m) = s.trim().split_once(':')?;
-    let h: u32 = h.parse().ok()?;
-    let m: u32 = m.parse().ok()?;
-    if h > 23 || m > 59 {
-        return None;
-    }
-    Some(h * 60 + m)
 }
 
 /// Seconds elapsed since an RFC 3339 timestamp (None when absent/unparsable).
@@ -954,7 +947,13 @@ fn in_quiet_hours_is_parseable(window: &str) -> bool {
     let Some((start, end)) = window.split_once('-') else {
         return false;
     };
-    matches!((parse_hhmm(start), parse_hhmm(end)), (Some(_), Some(_)))
+    matches!(
+        (
+            super::time_parse::parse_hhmm_minutes(start),
+            super::time_parse::parse_hhmm_minutes(end)
+        ),
+        (Some(_), Some(_))
+    )
 }
 
 fn summary_hash(summary: &str) -> u64 {

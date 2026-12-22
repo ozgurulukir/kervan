@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use crate::discovery::frontmatter::parse_lenient;
+use crate::engine::frontmatter_strict::split_closed_frontmatter;
 use crate::engine::memory::store::MemoryStore;
 use crate::engine::security::validate_memory_content;
 
@@ -232,32 +234,15 @@ impl DecisionExtractor {
 
     /// Parse YAML frontmatter metadata if present.
     fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, String) {
-        let trimmed = content.trim_start();
-        if !trimmed.starts_with("---") {
+        let Some((yaml, body)) = split_closed_frontmatter(content) else {
             return (None, None, content.to_string());
-        }
-
-        let after_opening = &trimmed[3..];
-        if let Some(close_idx) = after_opening.find("\n---") {
-            let fm_block = &after_opening[..close_idx];
-            let remaining = after_opening[close_idx + 4..].trim_start();
-
-            let mut title = None;
-            let mut status = None;
-
-            for line in fm_block.lines() {
-                let line = line.trim();
-                if let Some(rest) = line.strip_prefix("title:") {
-                    title = Some(rest.trim().trim_matches('"').trim_matches('\'').to_string());
-                } else if let Some(rest) = line.strip_prefix("status:") {
-                    status = Some(rest.trim().trim_matches('"').trim_matches('\'').to_string());
-                }
-            }
-
-            return (title, status, remaining.to_string());
-        }
-
-        (None, None, content.to_string())
+        };
+        let fm = parse_lenient(&yaml);
+        (
+            fm.optional_field("title").map(str::to_string),
+            fm.optional_field("status").map(str::to_string),
+            body.to_string(),
+        )
     }
 
     /// Strip fenced code blocks (``` ... ```) to prevent headers inside code snippets
@@ -791,3 +776,7 @@ Real consequences."#;
         assert_eq!(decisions[0].decision, "Real architectural decision.");
     }
 }
+
+#[cfg(test)]
+#[path = "extractor_frontmatter_tests.rs"]
+mod frontmatter_tests;

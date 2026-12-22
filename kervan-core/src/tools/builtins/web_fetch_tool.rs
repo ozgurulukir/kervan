@@ -8,7 +8,11 @@ static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
 static STYLE_RE: OnceLock<Regex> = OnceLock::new();
 static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
 static TAG_RE: OnceLock<Regex> = OnceLock::new();
+static ENTITY_RE: OnceLock<Regex> = OnceLock::new();
 static MULTI_NEWLINE_RE: OnceLock<Regex> = OnceLock::new();
+
+/// Tag attribute tail that tolerates `>` inside single/double-quoted values.
+const ATTR_TAIL: &str = r#"(?:[^>"']+|"[^"]*"|'[^']*')*"#;
 
 use crate::tools::trait_def::*;
 
@@ -228,36 +232,51 @@ fn html_to_text(html: &str) -> String {
     let mut text = html.to_string();
 
     // Remove script and style tags and their content
-    let script_re = SCRIPT_RE
-        .get_or_init(|| Regex::new(r"(?is)<script[^>]*>.*?</script>").expect("valid script regex"));
-    let style_re = STYLE_RE
-        .get_or_init(|| Regex::new(r"(?is)<style[^>]*>.*?</style>").expect("valid style regex"));
-    text = script_re.replace_all(&text, "").to_string();
-    text = style_re.replace_all(&text, "").to_string();
+    text = SCRIPT_RE
+        .get_or_init(|| Regex::new(r"(?is)<script[^>]*>.*?</script>").expect("valid script regex"))
+        .replace_all(&text, "")
+        .into_owned();
+    text = STYLE_RE
+        .get_or_init(|| Regex::new(r"(?is)<style[^>]*>.*?</style>").expect("valid style regex"))
+        .replace_all(&text, "")
+        .into_owned();
 
-    // Replace block-level tags with newlines
-    let block_re = BLOCK_RE.get_or_init(|| {
-        Regex::new(r"(?i)<(?:br|p|div|h[1-6]|li|tr)[^>]*>").expect("valid block regex")
-    });
-    text = block_re.replace_all(&text, "\n").to_string();
+    // Replace block-level tags with newlines, then strip remaining tags
+    text = BLOCK_RE
+        .get_or_init(|| {
+            Regex::new(&format!(
+                r"(?i)<(?:br|p|div|h[1-6]|li|tr)(?:\s{ATTR_TAIL})?/?>"
+            ))
+            .expect("valid block regex")
+        })
+        .replace_all(&text, "\n")
+        .into_owned();
+    text = TAG_RE
+        .get_or_init(|| Regex::new(&format!(r"<[a-zA-Z/!?]{ATTR_TAIL}>")).expect("valid tag regex"))
+        .replace_all(&text, "")
+        .into_owned();
 
-    // Remove all remaining HTML tags
-    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid tag regex"));
-    text = tag_re.replace_all(&text, "").to_string();
-
-    // Decode common HTML entities
-    text = text
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ");
+    // Single-pass entity decoding: `&amp;lt;` stays `&lt;`, never becomes `<`.
+    text = ENTITY_RE
+        .get_or_init(|| Regex::new(r"&(amp|lt|gt|quot|#39|nbsp);").expect("valid entity regex"))
+        .replace_all(&text, |caps: &regex::Captures| -> String {
+            match &caps[1] {
+                "amp" => "&".into(),
+                "lt" => "<".into(),
+                "gt" => ">".into(),
+                "quot" => "\"".into(),
+                "#39" => "'".into(),
+                "nbsp" => " ".into(),
+                _ => caps[0].to_string(),
+            }
+        })
+        .into_owned();
 
     // Compress consecutive blank lines to max 2
-    let multi_newline =
-        MULTI_NEWLINE_RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid newline regex"));
-    text = multi_newline.replace_all(&text, "\n\n").to_string();
+    text = MULTI_NEWLINE_RE
+        .get_or_init(|| Regex::new(r"\n{3,}").expect("valid newline regex"))
+        .replace_all(&text, "\n\n")
+        .into_owned();
 
     text.trim().to_string()
 }
@@ -316,69 +335,34 @@ mod tests {
     // --- URL validation tests ---
 
     #[tokio::test]
-    async fn test_validate_valid_https_url() {
+    async fn test_validate_accepts_http_and_https_urls() {
         let tool = WebFetchTool::new();
         let ctx = make_context();
-        let result = tool
-            .validate_input(&json!({"url": "https://example.com"}), &ctx)
-            .await;
-        assert!(matches!(result, ValidationResult::Ok));
+        for url in ["https://example.com", "http://example.com"] {
+            assert!(matches!(
+                tool.validate_input(&json!({"url": url}), &ctx).await,
+                ValidationResult::Ok
+            ));
+        }
     }
 
     #[tokio::test]
-    async fn test_validate_valid_http_url() {
+    async fn test_validate_rejects_invalid_urls() {
         let tool = WebFetchTool::new();
         let ctx = make_context();
-        let result = tool
-            .validate_input(&json!({"url": "http://example.com"}), &ctx)
-            .await;
-        assert!(matches!(result, ValidationResult::Ok));
-    }
-
-    #[tokio::test]
-    async fn test_validate_rejects_ftp_url() {
-        let tool = WebFetchTool::new();
-        let ctx = make_context();
-        let result = tool
-            .validate_input(&json!({"url": "ftp://example.com"}), &ctx)
-            .await;
-        assert!(matches!(result, ValidationResult::Invalid { .. }));
-    }
-
-    #[tokio::test]
-    async fn test_validate_rejects_file_url() {
-        let tool = WebFetchTool::new();
-        let ctx = make_context();
-        let result = tool
-            .validate_input(&json!({"url": "file:///etc/passwd"}), &ctx)
-            .await;
-        assert!(matches!(result, ValidationResult::Invalid { .. }));
-    }
-
-    #[tokio::test]
-    async fn test_validate_rejects_no_scheme() {
-        let tool = WebFetchTool::new();
-        let ctx = make_context();
-        let result = tool
-            .validate_input(&json!({"url": "example.com"}), &ctx)
-            .await;
-        assert!(matches!(result, ValidationResult::Invalid { .. }));
-    }
-
-    #[tokio::test]
-    async fn test_validate_rejects_missing_url() {
-        let tool = WebFetchTool::new();
-        let ctx = make_context();
-        let result = tool.validate_input(&json!({}), &ctx).await;
-        assert!(matches!(result, ValidationResult::Invalid { .. }));
-    }
-
-    #[tokio::test]
-    async fn test_validate_rejects_empty_url() {
-        let tool = WebFetchTool::new();
-        let ctx = make_context();
-        let result = tool.validate_input(&json!({"url": ""}), &ctx).await;
-        assert!(matches!(result, ValidationResult::Invalid { .. }));
+        for url in ["ftp://example.com", "file:///etc/passwd", "example.com", ""] {
+            assert!(
+                matches!(
+                    tool.validate_input(&json!({"url": url}), &ctx).await,
+                    ValidationResult::Invalid { .. }
+                ),
+                "{url}"
+            );
+        }
+        assert!(matches!(
+            tool.validate_input(&json!({}), &ctx).await,
+            ValidationResult::Invalid { .. }
+        ));
     }
 
     // --- html_to_text tests ---
@@ -483,6 +467,17 @@ mod tests {
     fn test_html_to_text_plain_text_passthrough() {
         let text = html_to_text("Just plain text");
         assert_eq!(text, "Just plain text");
+    }
+
+    #[test]
+    fn test_html_to_text_does_not_double_unescape_entities() {
+        assert_eq!(html_to_text("&amp;lt;tag&amp;gt;"), "&lt;tag&gt;");
+    }
+
+    #[test]
+    fn test_html_to_text_strips_tags_with_gt_in_quoted_attribute() {
+        let html = "<a title=\"a > b\" data-x='c > d'>Hello</a> 1 < 2 and 3 > 4";
+        assert_eq!(html_to_text(html), "Hello 1 < 2 and 3 > 4");
     }
 
     // --- fetch_and_convert URL validation ---

@@ -1,3 +1,6 @@
+use super::time_parse::parse_hhmm;
+use chrono::Datelike;
+
 /// All wall-clock schedules are evaluated in UTC (#461 finding 2).
 pub const SCHEDULE_TIMEZONE_NOTE: &str = "schedules run in UTC";
 
@@ -27,7 +30,7 @@ pub(super) fn latest_window_occurrence(
         date.and_hms_opt(hour, minute, 0)
             .map(|d| d.and_utc().timestamp() as u64)
     };
-    let today_dow = now.format("%u").to_string().parse::<u32>().unwrap_or(1) - 1;
+    let today_dow = now.weekday().num_days_from_monday();
     let today_matches = target_dow.is_none_or(|dow| dow == today_dow);
     if today_matches {
         if let Some(ts) = window_time(today) {
@@ -71,18 +74,19 @@ pub(super) fn parse_schedule(s: &str) -> Result<Schedule, String> {
         return Ok(Schedule::Interval(secs));
     }
     if let Some(time) = s.strip_prefix("daily ") {
-        let (h, m) = parse_time(time)?;
-        return Ok(Schedule::Daily { hour: h, minute: m });
+        let (hour, minute) = parse_hhmm(time)?;
+        return Ok(Schedule::Daily { hour, minute });
     }
     if let Some(stripped) = s.strip_prefix("weekly ") {
         let parts: Vec<&str> = stripped.split_whitespace().collect();
         if parts.len() != 2 {
             return Err("Expected: weekly <day> <HH:MM>".to_string());
         }
+        let (hour, minute) = parse_hhmm(parts[1])?;
         return Ok(Schedule::Weekly {
             day: parse_day(parts[0])?,
-            hour: parse_time(parts[1])?.0,
-            minute: parse_time(parts[1])?.1,
+            hour,
+            minute,
         });
     }
     Err(format!(
@@ -118,37 +122,15 @@ fn parse_duration(s: &str) -> Result<u64, String> {
         }
     }
     if !num_buf.is_empty() {
-        let n: u64 = num_buf
-            .parse()
-            .map_err(|_| format!("Invalid number: {}", s))?;
-        total = total
-            .checked_add(
-                n.checked_mul(60)
-                    .ok_or_else(|| format!("Duration is too large: {s}"))?,
-            )
-            .ok_or_else(|| format!("Duration is too large: {s}"))?;
+        return Err(format!(
+            "Missing unit for '{}' in duration '{}'; use s, m, h or d",
+            num_buf, s
+        ));
     }
     if total == 0 {
         return Err("Duration cannot be zero".to_string());
     }
     Ok(total)
-}
-
-fn parse_time(s: &str) -> Result<(u32, u32), String> {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() != 2 {
-        return Err(format!("Expected HH:MM, got: {}", s));
-    }
-    let h: u32 = parts[0]
-        .parse()
-        .map_err(|_| format!("Invalid hour: {}", parts[0]))?;
-    let m: u32 = parts[1]
-        .parse()
-        .map_err(|_| format!("Invalid minute: {}", parts[1]))?;
-    if h > 23 || m > 59 {
-        return Err(format!("Time out of range: {}:{}", h, m));
-    }
-    Ok((h, m))
 }
 
 fn parse_day(s: &str) -> Result<u32, String> {
@@ -192,5 +174,30 @@ mod tests {
         };
         assert!(window_is_due(Some("2025-12-28T00:00:00Z"), &weekly, fri));
         assert!(!window_is_due(Some("2025-12-29T08:30:00Z"), &weekly, fri));
+    }
+
+    #[test]
+    fn unitless_durations_are_rejected() {
+        for bad in ["every 10", "every 10s5", "every 1h30"] {
+            assert!(parse_schedule(bad).is_err(), "{bad} must require units");
+        }
+        assert!(parse_schedule("every 1h30m").is_ok());
+    }
+
+    #[test]
+    fn weekly_occurrence_uses_monday_based_weekday() {
+        let fri = chrono::DateTime::parse_from_rfc3339("2026-01-02T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let monday = Schedule::Weekly {
+            day: 0,
+            hour: 8,
+            minute: 0,
+        };
+        let ts = latest_window_occurrence(&monday, fri).unwrap();
+        let date = chrono::DateTime::from_timestamp(ts as i64, 0)
+            .unwrap()
+            .to_rfc3339();
+        assert_eq!(date, "2025-12-29T08:00:00+00:00");
     }
 }

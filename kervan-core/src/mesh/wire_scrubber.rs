@@ -15,7 +15,7 @@ pub const REDACTION_MARKER: &str = "[REDACTED_SECRET]";
 #[derive(Clone)]
 pub struct WireScrubber {
     aho: Option<AhoCorasick>,
-    regexes: Vec<Regex>,
+    regexes: &'static [Regex],
 }
 
 impl WireScrubber {
@@ -43,7 +43,7 @@ impl WireScrubber {
         // mutate a payload that was signed over pre-scrubbed values and
         // invalidate the attestation at the receiver (adversarial review
         // of #643).
-        let regexes = crate::mesh::extraction::compile_credential_patterns();
+        let regexes = crate::mesh::extraction::credential_regexes();
 
         Self { aho, regexes }
     }
@@ -72,7 +72,7 @@ impl WireScrubber {
         };
 
         // 2. Pattern-based pass via regexes
-        for re in &self.regexes {
+        for re in self.regexes {
             if re.is_match(&current) {
                 current = re.replace_all(&current, REDACTION_MARKER).to_string();
             }
