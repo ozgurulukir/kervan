@@ -144,11 +144,17 @@ fn query_token(query: Option<&str>, name: &str) -> Option<String> {
     })
 }
 
+/// RFC 7235/6750 auth schemes are case-insensitive.
 fn bearer(header: Option<&axum::http::HeaderValue>) -> Option<String> {
+    const SCHEME: &str = "Bearer ";
     header
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value.trim().to_owned())
+        .and_then(|value| {
+            value
+                .get(..SCHEME.len())
+                .filter(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+                .map(|_| value[SCHEME.len()..].trim().to_owned())
+        })
 }
 
 fn refusal(

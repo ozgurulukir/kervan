@@ -94,6 +94,36 @@ fn session_cookie_value(response: &Response) -> String {
         .to_owned()
 }
 
+#[test]
+fn bearer_matches_the_scheme_case_insensitively() {
+    for scheme in ["Bearer", "bearer", "BEARER", "BeArEr"] {
+        let header = axum::http::HeaderValue::from_str(&format!("{scheme}  {MASTER} "))
+            .expect("valid header");
+        assert_eq!(bearer(Some(&header)).as_deref(), Some(MASTER));
+    }
+    assert_eq!(bearer(None), None);
+    assert_eq!(
+        bearer(Some(&axum::http::HeaderValue::from_static("Basic abc"))),
+        None
+    );
+    assert_eq!(
+        bearer(Some(&axum::http::HeaderValue::from_static("Bearer"))),
+        None
+    );
+}
+
+#[tokio::test]
+async fn auth_probe_accepts_lowercase_bearer_scheme() {
+    let seam = seam(Some("127.0.0.1"), true);
+    let request = Request::builder()
+        .uri("/api/auth")
+        .header("host", "localhost")
+        .header("authorization", format!("bearer {MASTER}"))
+        .body(Body::empty())
+        .expect("build request");
+    assert_eq!(send(&seam, request).await.status(), StatusCode::NO_CONTENT);
+}
+
 #[tokio::test]
 async fn health_response_carries_security_headers() {
     let seam = seam(None, false);

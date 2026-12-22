@@ -14,9 +14,12 @@ use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
+use tokio::io::AsyncReadExt;
 
-/// Hard cap on one picked file, enforced before and after the read (the
-/// after-check closes the metadata-to-read growth race).
+/// Hard cap on one picked file. The metadata pre-check avoids reading an
+/// obviously oversized file; the read itself is bounded to `cap + 1` bytes so
+/// a writer growing the file between metadata and read is caught without
+/// loading the whole file into memory.
 pub const MAX_PICKED_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Which picker the webview asked for; drives the native dialog filters.
@@ -97,7 +100,10 @@ pub async fn read_attachment_file(path: &Path) -> Result<PickedAttachment, Strin
             "Cannot attach {name} because it exceeds the 25 MB desktop limit. To fix, pick a smaller file."
         ));
     }
-    let bytes = tokio::fs::read(path).await.map_err(|e| {
+    let file = tokio::fs::File::open(path).await.map_err(|e| {
+        format!("Cannot attach {name} because it cannot be read: {e}. To fix, pick the file again.")
+    })?;
+    let bytes = read_capped(file, MAX_PICKED_BYTES).await.map_err(|e| {
         format!("Cannot attach {name} because it cannot be read: {e}. To fix, pick the file again.")
     })?;
     if bytes.len() as u64 > MAX_PICKED_BYTES {
@@ -111,6 +117,17 @@ pub async fn read_attachment_file(path: &Path) -> Result<PickedAttachment, Strin
         base64: STANDARD.encode(bytes),
         name,
     })
+}
+
+/// Read at most `cap + 1` bytes: the extra byte signals an over-cap file
+/// without ever buffering more than the cap plus one byte.
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader: R,
+    cap: u64,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(cap + 1).read_to_end(&mut bytes).await?;
+    Ok(bytes)
 }
 
 /// Read every picked path, in picker order; the first failure aborts the
