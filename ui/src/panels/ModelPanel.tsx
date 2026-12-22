@@ -1,13 +1,9 @@
 /**
  * Model management panel (#1239 cutover, successor of the Model
  * section in legacy `app.js` §7.1).
- *
- * Presentational like the other list panels: the host routes the
- * `config.model` reply into `config` and sends `switchModel` through
- * `onSwitch`. Every field renders as a text node; the masked key is
- * shown exactly as the daemon masked it, never unmasked.
  */
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { IconCheck } from "../components/Icons";
 import { asArray, asRecord, displayOf, numOf, textOf } from "./model";
 
 export interface ModelFallback {
@@ -88,7 +84,7 @@ export function ModelPanel(props: ModelPanelProps) {
   const options = createMemo(() => modelOptionsOf(config()));
   const [picked, setPicked] = createSignal("");
   const [custom, setCustom] = createSignal("");
-  // Legacy preselect: the active tab's model when offered, else primary.
+
   const preferred = createMemo(() => {
     const current = props.currentModel;
     if (current && options().some((option) => option.value === current)) {
@@ -99,72 +95,117 @@ export function ModelPanel(props: ModelPanelProps) {
   const selected = createMemo(() => picked() || preferred());
   const isCustom = createMemo(() => selected() === CUSTOM_MODEL);
 
-  const switchModel = (): void => {
-    const value = isCustom() ? custom().trim() : selected();
+  const selectAndSwitch = (value: string): void => {
+    setPicked(value);
+    if (value !== CUSTOM_MODEL) {
+      props.onSwitch?.(value);
+    }
+  };
+
+  const applyCustom = (): void => {
+    const value = custom().trim();
     if (value) props.onSwitch?.(value);
   };
 
   return (
     <div class="model-panel">
-      <div class="model-current">
-        <b>Current Model:</b> <span>{props.currentModel || "(unknown)"}</span>
+      <div class="model-list" role="listbox" aria-label="Available models">
+        <For each={options()}>
+          {(option) => {
+            const active = () => selected() === option.value;
+            const isPrimary = () => option.value === config().primary;
+            const cleanName = () =>
+              option.value === CUSTOM_MODEL ? "Custom model…" : option.value;
+            return (
+              <button
+                type="button"
+                role="option"
+                data-value={option.value}
+                aria-selected={active()}
+                class={"model-option-row" + (active() ? " active" : "")}
+                onClick={() => selectAndSwitch(option.value)}
+              >
+                <span class="model-option-name">{cleanName()}</span>
+                <Show when={isPrimary()}>
+                  <span class="model-badge">Primary</span>
+                </Show>
+                <Show when={active()}>
+                  <span class="model-check">
+                    <IconCheck size={15} />
+                  </span>
+                </Show>
+              </button>
+            );
+          }}
+        </For>
       </div>
-      <Show
-        when={config().primary}
-        fallback={<div class="panel-empty">Loading model config…</div>}
-      >
-        <div class="model-primary">
-          <span>{"\u{1F4E6} " + config().primary}</span>{" "}
-          <span class="panel-item-id">
-            {"(" + (config().apiType || "?") + ")"}
-          </span>
-        </div>
-        <Show when={config().contextWindow > 0}>
-          <div class="panel-item-id">
-            {"Context: " +
-              displayOf(config().contextWindow) +
-              " \u00B7 compact @ " +
-              Math.round(config().thresholdRatio * 100) +
-              "%"}
-          </div>
-        </Show>
-        <Show when={config().baseUrl}>
-          <div class="panel-item-id">{config().baseUrl}</div>
-        </Show>
-        <Show when={config().keyMasked}>
-          <div class="panel-item-id">{"Key: " + config().keyMasked}</div>
-        </Show>
-      </Show>
-      <div class="model-switch-row">
-        <label>
-          Switch to:{" "}
-          <select
-            aria-label="Model"
-            value={selected()}
-            onChange={(event) => setPicked(event.currentTarget.value)}
-          >
-            <For each={options()}>
-              {(option) => <option value={option.value}>{option.label}</option>}
-            </For>
-          </select>
-        </label>
-      </div>
+
       <Show when={isCustom()}>
         <div class="model-custom-row">
           <input
             type="text"
-            placeholder="custom model name"
+            placeholder="Enter custom model id…"
             aria-label="Custom model name"
             value={custom()}
             onInput={(event) => setCustom(event.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                applyCustom();
+              }
+            }}
           />
+          <button type="button" class="btn-primary" onClick={applyCustom}>
+            Apply
+          </button>
         </div>
       </Show>
-      <button type="button" class="btn-secondary" onClick={switchModel}>
-        Switch Model
-      </button>
+
       <Show when={props.result}>
         <div class="model-result">{props.result}</div>
+      </Show>
+
+      <Show
+        when={config().primary}
+        fallback={<div class="panel-empty">Loading model config…</div>}
+      >
+        <div class="model-meta-card">
+          <div class="model-meta-row">
+            <span>Current Model:</span>
+            <span class="tabular">
+              {props.currentModel || config().primary}
+            </span>
+          </div>
+          <Show when={config().apiType}>
+            <div class="model-meta-row">
+              <span>API</span>
+              <span>{config().apiType}</span>
+            </div>
+          </Show>
+          <Show when={config().contextWindow > 0}>
+            <div class="model-meta-row">
+              <span>Context window</span>
+              <span class="tabular">
+                {displayOf(config().contextWindow) +
+                  " · compact @ " +
+                  Math.round(config().thresholdRatio * 100) +
+                  "%"}
+              </span>
+            </div>
+          </Show>
+          <Show when={config().baseUrl}>
+            <div class="model-meta-row">
+              <span>Endpoint</span>
+              <span class="model-meta-mono">{config().baseUrl}</span>
+            </div>
+          </Show>
+          <Show when={config().keyMasked}>
+            <div class="model-meta-row">
+              <span>Key</span>
+              <span class="model-meta-mono">{config().keyMasked}</span>
+            </div>
+          </Show>
+        </div>
       </Show>
     </div>
   );

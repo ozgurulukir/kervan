@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { IconTerminal } from "../../components/Icons";
 import { diffSummary, looksLikeDiff } from "../diffPreview";
 import {
   formatToolOutputText,
@@ -44,9 +45,28 @@ export function ToolCard(props: ToolCardProps) {
     images().length === 0;
   const diff = () => diffSummary(outputText());
 
+  const statusLabel = () => {
+    if (card().status === "running") return "Running";
+    if (card().status === "ok") return "Done";
+    if (card().status === "retired") return card().retiredLabel ?? "Stopped";
+    return "Error";
+  };
+
+  const statusClass = () => {
+    if (card().status === "running") return "running";
+    if (card().status === "ok") return "ok";
+    return "err";
+  };
+
   return (
-    <details class="tool-call" open>
-      <summary>{"\u26A1 " + summaryOf(card())}</summary>
+    <details class="tool-call" open={card().status !== "ok"}>
+      <summary>
+        <IconTerminal size={13} />
+        <span class="tool-summary-text">{summaryOf(card())}</span>
+        <span class={"tool-status-badge " + statusClass()}>
+          {statusLabel()}
+        </span>
+      </summary>
       <div
         class="tool-body"
         classList={{
@@ -59,12 +79,10 @@ export function ToolCard(props: ToolCardProps) {
           <span>{"Running\u2026"}</span>
         </Show>
         <Show when={card().status === "retired"}>
-          <span>{"\u2717 " + (card().retiredLabel ?? "Stopped")}</span>
+          <span>{card().retiredLabel ?? "Stopped"}</span>
         </Show>
         <Show when={card().status === "error"}>
-          <span>
-            {"\u2717 " + formatToolOutputText(card().name, card().output)}
-          </span>
+          <span>{formatToolOutputText(card().name, card().output)}</span>
         </Show>
         <Show when={card().status === "ok" && isSearch()}>
           <For each={searchHits()}>
@@ -103,7 +121,6 @@ export function ToolCard(props: ToolCardProps) {
           </Show>
         </Show>
         <Show when={isDiff()}>
-          <span class="tool-result-ok">{"\u2713 "}</span>
           <span>{"Diff: " + diff().label}</span>
           <br />
           <button
@@ -112,7 +129,7 @@ export function ToolCard(props: ToolCardProps) {
             aria-label={"View diff: " + diff().label}
             onClick={() =>
               props.onShowDiff?.(
-                "\u{1F4C4} Tool Diff: " + (card().name || "Git"),
+                "Tool Diff: " + (card().name || "Git"),
                 outputText(),
               )
             }
@@ -128,9 +145,7 @@ export function ToolCard(props: ToolCardProps) {
             !isDiff()
           }
         >
-          <span>
-            {"\u2713 " + formatToolOutputText(card().name, card().output)}
-          </span>
+          <span>{formatToolOutputText(card().name, card().output)}</span>
         </Show>
       </div>
     </details>

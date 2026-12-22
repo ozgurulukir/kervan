@@ -1,16 +1,9 @@
 /**
  * Registered-projects sidebar (#1239, successor of
  * `projectsPanel.js` #788/#868/#869).
- *
- * A row is a promise that a tab can open: a missing workspace is
- * labelled `not openable`, `aria-disabled`, and given no click
- * handler. Mutations go through the injected slash-bridge callback
- * (`onSubmitPrompt`) exactly as the legacy panel did — `projectsNew`
- * is a durable mutator deliberately kept off the RPC allowlist.
- * The trust chip is a sibling of the project name, never a child
- * (a dim is `opacity`, which composites the subtree).
  */
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { IconClose, IconHome } from "../components/Icons";
 import {
   homeIsActive,
   partitionProjects,
@@ -40,6 +33,11 @@ function defaultConfirm(message: string): boolean {
   return typeof window !== "undefined" && typeof window.confirm === "function"
     ? window.confirm(message)
     : true;
+}
+
+function initialOf(name: string): string {
+  const ch = name.trim().charAt(0);
+  return ch ? ch.toUpperCase() : "P";
 }
 
 export function ProjectsPanel(props: ProjectsPanelProps) {
@@ -84,7 +82,7 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
         title={
           model.isMissing
             ? "Not openable from the daemon: " + model.cwd
-            : undefined
+            : model.cwd
         }
         role={model.isMissing ? undefined : "button"}
         tabindex={model.isMissing ? undefined : 0}
@@ -99,18 +97,25 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
           }
         }}
       >
-        <div class="proj-name">{model.name}</div>
-        <Show when={model.isMissing}>
-          <span class="proj-unopenable">not openable</span>
-        </Show>
-        <div class="proj-path">{model.shortenedCwd}</div>
-        <Show when={badge}>
-          {(b) => (
-            <span class={b().className} title={b().title}>
-              {b().label}
-            </span>
-          )}
-        </Show>
+        <span class="proj-badge" aria-hidden="true">
+          {initialOf(model.name)}
+        </span>
+        <div class="proj-body">
+          <div class="proj-head">
+            <span class="proj-name">{model.name}</span>
+            <Show when={model.isMissing}>
+              <span class="proj-unopenable">missing</span>
+            </Show>
+            <Show when={badge}>
+              {(b) => (
+                <span class={b().className} title={b().title}>
+                  {b().label}
+                </span>
+              )}
+            </Show>
+          </div>
+          <div class="proj-path">{model.shortenedCwd}</div>
+        </div>
         <button
           type="button"
           class="project-remove"
@@ -122,7 +127,7 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
             removeProject(p, model);
           }}
         >
-          {"\u00D7"}
+          <IconClose size={13} />
         </button>
       </div>
     );
@@ -143,8 +148,15 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
           }
         }}
       >
-        <div class="proj-name">{"\u{1F3E0} Home HQ"}</div>
-        <div class="proj-path">Central Orchestrator</div>
+        <span class="proj-badge is-home" aria-hidden="true">
+          <IconHome size={12} />
+        </span>
+        <div class="proj-body">
+          <div class="proj-head">
+            <span class="proj-name">Home HQ</span>
+          </div>
+          <div class="proj-path">Central Orchestrator</div>
+        </div>
       </div>
       <Show when={partition().gateOff}>
         {(line) => <div class="project-gate-off">{line()}</div>}
@@ -164,7 +176,7 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
           }}
         >
           <span class="project-dead-count">
-            {"\u26A0 " + partition().dead.length + " not openable"}
+            {partition().dead.length + " not openable"}
           </span>
           <button
             type="button"

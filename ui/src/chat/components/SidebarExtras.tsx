@@ -1,4 +1,11 @@
 import { For, Show, createSignal } from "solid-js";
+import {
+  IconClear,
+  IconCompact,
+  IconDownload,
+  IconHistory,
+  IconSearch,
+} from "../../components/Icons";
 import { textOf } from "../../panels/model";
 import { ProjectsPanel } from "../../panels/ProjectsPanel";
 import type { ProjectEntry } from "../../panels/projects";
@@ -11,6 +18,7 @@ export interface SidebarExtrasProps {
   activeSessionId?: string | null;
   activeTab?: ChatTab;
   theme?: string;
+  themeOnly?: boolean;
   onSelectTheme?: (id: string) => void;
   onOpenProject?: (cwd: string) => void;
   onSubmitPrompt?: (command: string) => boolean | void;
@@ -48,11 +56,56 @@ export function SidebarExtras(props: SidebarExtrasProps) {
     props.onSubmitPrompt?.(`/search ${q}`);
   };
 
+  if (props.themeOnly) {
+    return (
+      <div class="theme-row">
+        <label class="theme-row-label" for="theme-picker">
+          Theme
+        </label>
+        <select
+          id="theme-picker"
+          title="Color theme"
+          aria-label="Color theme"
+          value={props.theme}
+          onChange={(e) => props.onSelectTheme?.(e.currentTarget.value)}
+        >
+          <For each={THEMES}>
+            {(definition) => (
+              <option value={definition.id}>{definition.label}</option>
+            )}
+          </For>
+        </select>
+      </div>
+    );
+  }
+
   return (
     <>
+      <Show when={props.onSubmitPrompt}>
+        <div class="sidebar-section">
+          <div class="sidebar-search-wrap">
+            <IconSearch size={14} class="sidebar-search-icon" />
+            <input
+              id="search-input"
+              type="text"
+              placeholder="Search session…"
+              aria-label="Search conversation"
+              value={search()}
+              onInput={(e) => setSearch(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  runSearch();
+                }
+              }}
+            />
+          </div>
+        </div>
+      </Show>
+
       <Show when={props.projects !== undefined}>
-        <div class="sidebar-section sidebar-projects">
-          <div class="section-title">Projects</div>
+        <div class="sidebar-section">
+          <div class="section-title">Workspaces</div>
           <ProjectsPanel
             projects={props.projects ?? []}
             activeTab={props.activeCwd}
@@ -69,76 +122,45 @@ export function SidebarExtras(props: SidebarExtrasProps) {
 
       <Show when={props.onSubmitPrompt}>
         <div class="sidebar-section">
-          <input
-            id="search-input"
-            type="text"
-            placeholder={"\u{1F50D} Search\u2026"}
-            aria-label="Search conversation"
-            value={search()}
-            onInput={(e) => setSearch(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                runSearch();
-              }
-            }}
-          />
-        </div>
-
-        <div class="sidebar-section">
-          <button
-            id="btn-compact"
-            type="button"
-            class="sidebar-btn"
-            onClick={() => props.onSubmitPrompt?.("/compact")}
-          >
-            {"\u{1F5DC}\uFE0F Compact"}
-          </button>
-          <button
-            id="btn-history"
-            type="button"
-            class="sidebar-btn"
-            onClick={() => props.onSubmitPrompt?.("/history")}
-          >
-            {"\u{1F4DC} History"}
-          </button>
-          <button
-            id="btn-clear"
-            type="button"
-            class="sidebar-btn"
-            onClick={() => props.onSubmitPrompt?.("/clear")}
-          >
-            {"\u{1F9F9} Clear"}
-          </button>
-          <div class="btn-group">
+          <div class="section-title">Session</div>
+          <div class="sidebar-actions-grid">
+            <button
+              id="btn-compact"
+              type="button"
+              class="sidebar-btn"
+              onClick={() => props.onSubmitPrompt?.("/compact")}
+            >
+              <IconCompact size={14} />
+              <span>Compact</span>
+            </button>
+            <button
+              id="btn-history"
+              type="button"
+              class="sidebar-btn"
+              onClick={() => props.onSubmitPrompt?.("/history")}
+            >
+              <IconHistory size={14} />
+              <span>History</span>
+            </button>
+            <button
+              id="btn-clear"
+              type="button"
+              class="sidebar-btn"
+              onClick={() => props.onSubmitPrompt?.("/clear")}
+            >
+              <IconClear size={14} />
+              <span>Clear</span>
+            </button>
             <button
               id="btn-download-md"
               type="button"
               class="sidebar-btn"
               onClick={() => downloadTranscriptMarkdown(props.activeTab)}
             >
-              {"\u{1F4BE} .md"}
+              <IconDownload size={14} />
+              <span>Export .md</span>
             </button>
           </div>
-        </div>
-      </Show>
-
-      <Show when={props.theme !== undefined && props.onSelectTheme}>
-        <div class="sidebar-section">
-          <div class="section-title">Theme</div>
-          <select
-            id="theme-picker"
-            title="Color theme"
-            aria-label="Color theme"
-            value={props.theme}
-            onChange={(e) => props.onSelectTheme?.(e.currentTarget.value)}
-          >
-            <For each={THEMES}>
-              {(definition) => (
-                <option value={definition.id}>{definition.label}</option>
-              )}
-            </For>
-          </select>
         </div>
       </Show>
     </>

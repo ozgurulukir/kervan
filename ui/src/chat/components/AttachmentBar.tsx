@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { IconClose, IconFileText, IconPaperclip } from "../../components/Icons";
 import { createAttachmentStore, formatFileSize } from "../attachments";
 import {
   canUseNativePicker,
@@ -52,7 +53,7 @@ export function AttachmentButtons(props: AttachmentBarProps) {
         title="Attach image"
         onClick={onAttachImage}
       >
-        {"\u{1F4CE}"}
+        <IconPaperclip size={15} />
       </button>
       <input
         ref={imageInput}
@@ -72,7 +73,7 @@ export function AttachmentButtons(props: AttachmentBarProps) {
         title="Attach document"
         onClick={onAttachDocument}
       >
-        {"\u{1F4C4}"}
+        <IconFileText size={15} />
       </button>
       <input
         ref={docInput}
@@ -120,7 +121,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
                     title="Remove attachment"
                     onClick={() => props.store.removeImage(index())}
                   >
-                    {"\u2715"}
+                    <IconClose size={12} />
                   </button>
                 </div>
               )}

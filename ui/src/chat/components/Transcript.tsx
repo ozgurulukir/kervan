@@ -1,4 +1,5 @@
 import { For, Show, createEffect } from "solid-js";
+import { KervanMark } from "../../components/Icons";
 import type { ChatController } from "../controller";
 import { STREAM_STICK_THRESHOLD_PX, isNearBottom } from "../streamUx";
 import type { ChatTab } from "../types";
@@ -78,7 +79,13 @@ export function Transcript(props: TranscriptProps) {
     >
       <Show when={props.tab.rows.length === 0}>
         <div class="tab-empty-state">
+          <div class="empty-emblem" aria-hidden="true">
+            <KervanMark size={24} />
+          </div>
           <h2>How can I help?</h2>
+          <p class="tab-empty-subtitle">
+            Ask a question, run a slash command, or pick a starting prompt.
+          </p>
           <div class="tab-empty-suggestions">
             <For each={EMPTY_SUGGESTIONS}>
               {(text) => (

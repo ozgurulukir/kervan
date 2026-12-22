@@ -11,8 +11,24 @@ import {
   createSignal,
   onCleanup,
   onMount,
+  type Component,
 } from "solid-js";
 import "./panels.css";
+import {
+  IconClose,
+  IconCron,
+  IconDiff,
+  IconGraph,
+  IconLive,
+  IconMailbox,
+  IconMcp,
+  IconMemory,
+  IconModel,
+  IconProjects,
+  IconTasks,
+  KervanMark,
+  type IconProps,
+} from "../components/Icons";
 import type { Transport } from "../transport/types";
 import { PanelBody, type PanelDiff, type PanelId } from "./PanelBody";
 import { asRecord, displayOf, textOf } from "./model";
@@ -42,6 +58,8 @@ export interface PanelHostProps {
   currentModel?: string;
   themeKey?: string;
   diff?: PanelDiff | null;
+  openPanel?: PanelId | null;
+  onOpenPanelChange?: (id: PanelId | null) => void;
   activeSplit?: SplitPanelId | null;
   onToggleSplit?: (id: SplitPanelId) => void;
   onProjectsChange?: (projects: readonly ProjectEntry[]) => void;
@@ -49,32 +67,30 @@ export interface PanelHostProps {
   onSubmitPrompt?: (command: string) => boolean | void;
 }
 
-const RAIL: readonly RailEntry[] = (
-  [
-    ["model", "\u{1F916}", "Model", "Model Management"],
-    ["memory", "\u{1F9E0}", "Memory", "Memory Management"],
-    ["cron", "\u23F0", "Cron", "Cron Jobs"],
-    ["tasks", "\u{1F4CB}", "Tasks", "Background Tasks"],
-    ["live", "\u{1F7E2}", "Live", "Live Sessions"],
-    ["graph", "\u{1F4CA}", "Graph", "Graph & DAG"],
-    ["mailbox", "\u{1F4EC}", "Mailbox", "Mailbox"],
-    ["mcp", "\u{1F50C}", "MCP", "MCP Servers"],
-    ["projects", "\u{1F4C1}", "Projects", "Projects"],
-    ["diff", "\u{1F4C4}", "Diff", "Diff Preview"],
-  ] as const
-).map(([id, glyph, label, title]) => ({
-  id,
-  glyph,
-  label,
-  title: glyph + " " + title,
-}));
-
 interface RailEntry {
   id: PanelId;
-  glyph: string;
+  icon: Component<IconProps>;
   label: string;
   title: string;
 }
+
+const RAIL: readonly RailEntry[] = [
+  { id: "model", icon: IconModel, label: "Model", title: "Select Model" },
+  {
+    id: "memory",
+    icon: IconMemory,
+    label: "Memory",
+    title: "Memory Management",
+  },
+  { id: "cron", icon: IconCron, label: "Cron", title: "Cron Jobs" },
+  { id: "tasks", icon: IconTasks, label: "Tasks", title: "Background Tasks" },
+  { id: "live", icon: IconLive, label: "Live", title: "Live Sessions" },
+  { id: "graph", icon: IconGraph, label: "Graph", title: "Graph & DAG" },
+  { id: "mailbox", icon: IconMailbox, label: "Mailbox", title: "Mailbox" },
+  { id: "mcp", icon: IconMcp, label: "MCP", title: "MCP Servers" },
+  { id: "projects", icon: IconProjects, label: "Projects", title: "Projects" },
+  { id: "diff", icon: IconDiff, label: "Diff", title: "Diff Preview" },
+];
 
 const OPEN_RPC: Partial<Record<PanelId, string>> = {
   model: "config.model",
@@ -85,13 +101,20 @@ const OPEN_RPC: Partial<Record<PanelId, string>> = {
 };
 
 export function PanelHost(props: PanelHostProps) {
-  const [open, setOpen] = createSignal<PanelId | null>(null);
+  const [localOpen, setLocalOpen] = createSignal<PanelId | null>(null);
   const [memories, setMemories] = createSignal<MemoryEntry[]>([]);
   const [jobs, setJobs] = createSignal<CronJob[]>([]);
   const [tasks, setTasks] = createSignal<BackgroundTask[]>([]);
   const [projects, setProjects] = createSignal<ProjectEntry[]>([]);
   const [modelConfig, setModelConfig] = createSignal<unknown>(null);
   const [modelResult, setModelResult] = createSignal("");
+
+  const open = (): PanelId | null =>
+    props.onOpenPanelChange ? (props.openPanel ?? null) : localOpen();
+  const setOpen = (id: PanelId | null): void => {
+    if (props.onOpenPanelChange) props.onOpenPanelChange(id);
+    else setLocalOpen(id);
+  };
 
   onMount(() => {
     const offs = [
@@ -105,7 +128,7 @@ export function PanelHost(props: PanelHostProps) {
         const record = asRecord(d);
         setModelResult(
           displayOf(record?.message) ||
-            (record?.ok === false ? "Switch failed." : "Switch sent."),
+            (record?.ok === false ? "Switch failed." : "Model updated."),
         );
       }),
       onRpcResult(props.transport, "projectsList", (d) => {
@@ -124,9 +147,7 @@ export function PanelHost(props: PanelHostProps) {
     if (method) sendRpc(props.transport, method);
   });
 
-  const close = (): void => {
-    setOpen(null);
-  };
+  const close = (): void => setOpen(null);
   const title = (): string => RAIL.find((e) => e.id === open())?.title ?? "";
   const panelRpc: PanelRpc = (method, params) =>
     sendRpc(props.transport, method, params);
@@ -156,24 +177,27 @@ export function PanelHost(props: PanelHostProps) {
     <>
       <nav id="icon-rail" aria-label="Panels and tools">
         <div class="rail-logo" aria-hidden="true">
-          {"\u26F5"}
+          <KervanMark size={20} />
         </div>
         <For each={RAIL}>
-          {(entry) => (
-            <button
-              type="button"
-              class={"rail-btn" + (isActive(entry.id) ? " active" : "")}
-              title={entry.title}
-              aria-label={entry.label}
-              aria-current={isActive(entry.id) ? "true" : undefined}
-              onClick={() => onRailClick(entry.id)}
-            >
-              <span class="rail-glyph" aria-hidden="true">
-                {entry.glyph}
-              </span>
-              <span class="rail-label">{entry.label}</span>
-            </button>
-          )}
+          {(entry) => {
+            const Icon = entry.icon;
+            return (
+              <button
+                type="button"
+                class={"rail-btn" + (isActive(entry.id) ? " active" : "")}
+                title={entry.title}
+                aria-label={entry.label}
+                aria-current={isActive(entry.id) ? "true" : undefined}
+                onClick={() => onRailClick(entry.id)}
+              >
+                <span class="rail-glyph" aria-hidden="true">
+                  <Icon size={17} />
+                </span>
+                <span class="rail-label">{entry.label}</span>
+              </button>
+            );
+          }}
         </For>
       </nav>
       <Show when={open()}>
@@ -183,6 +207,9 @@ export function PanelHost(props: PanelHostProps) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="panel-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) close();
+            }}
           >
             <div id="panel-modal">
               <div id="panel-header">
@@ -193,7 +220,7 @@ export function PanelHost(props: PanelHostProps) {
                   aria-label="Close panel"
                   onClick={close}
                 >
-                  {"\u2715"}
+                  <IconClose size={16} />
                 </button>
               </div>
               <div id="panel-body">

@@ -1,5 +1,10 @@
 import { Show, createSignal, onCleanup, onMount } from "solid-js";
-import { fmtTok } from "../format";
+import {
+  IconDiff,
+  IconGraph,
+  IconMailbox,
+  IconSidebar,
+} from "../../components/Icons";
 import { createAttachmentStore } from "../attachments";
 import { installA11y } from "../a11y";
 import type { ChatController } from "../controller";
@@ -12,13 +17,17 @@ import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Transcript } from "./Transcript";
 import type { ProjectEntry } from "../../panels/projects";
+import type { SplitPanelId } from "../../panels/PanelHost";
 
 export interface ChatShellProps {
   controller?: ChatController;
   boot?: boolean;
   projects?: readonly ProjectEntry[];
   theme?: string;
+  activeSplit?: SplitPanelId | null;
   onSelectTheme?: (id: string) => void;
+  onToggleSplit?: (id: SplitPanelId) => void;
+  onOpenModelPicker?: () => void;
   /** Mirrors tool-card diff previews to the host (#1239 Diff panel). */
   onShowDiff?: (title: string, diff: string) => void;
 }
@@ -32,6 +41,9 @@ export function ChatShell(props: ChatShellProps) {
       storage: typeof localStorage !== "undefined" ? localStorage : null,
     });
   const attachments = createAttachmentStore();
+  const [sidebarOpen, setSidebarOpen] = createSignal(
+    typeof window === "undefined" || window.innerWidth > 820,
+  );
   const [imageSrc, setImageSrc] = createSignal<string | null>(null);
   const [diffPreview, setDiffPreview] = createSignal<{
     title: string;
@@ -57,49 +69,111 @@ export function ChatShell(props: ChatShellProps) {
 
   return (
     <div class="chat-shell">
-      <aside id="sidebar" aria-label="Kervan sessions">
-        <div class="logo">{"\u26F5 Kervan"}</div>
-        <Show when={activeTab()}>
-          {(tab) => (
-            <div id="session-info" class="sidebar-section session-info">
-              <div>{"Session: " + (tab().sessionId || "?")}</div>
-              <div>
-                {"CWD: " +
-                  (tab().cwd === "__default__" || tab().cwd === "__home__"
-                    ? "\u{1F3E0} Home Base (~)"
-                    : tab().cwd)}
-              </div>
-              <div>{"Messages: " + tab().msgCount}</div>
-              <div>{"Context: " + fmtTok(tab().contextTokens)}</div>
-              <Show when={tab().totalCost > 0}>
-                <div>{"Cost: $" + tab().totalCost.toFixed(4)}</div>
-              </Show>
-            </div>
-          )}
-        </Show>
-        <SidebarExtras
-          projects={props.projects}
-          activeCwd={controller.state.activeCwd || null}
-          activeSessionId={activeTab()?.sessionId ?? null}
-          activeTab={activeTab()}
-          theme={props.theme}
-          onSelectTheme={props.onSelectTheme}
-          onOpenProject={(cwd) => controller.openProject(cwd)}
-          onSubmitPrompt={(command) => controller.submitPrompt(command)}
-        />
-        <StatusBar
-          status={controller.state.status}
-          retryOffer={controller.state.retryOffer}
-          onRetry={() => controller.pressRetry()}
-        />
+      <aside
+        id="sidebar"
+        classList={{ "is-collapsed": !sidebarOpen() }}
+        aria-label="Kervan sessions"
+      >
+        <div class="sidebar-header">
+          <div class="logo">
+            <span>Kervan</span>
+          </div>
+          <button
+            type="button"
+            class="topbar-icon-btn"
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar"
+            onClick={() => setSidebarOpen(false)}
+          >
+            <IconSidebar size={15} />
+          </button>
+        </div>
+        <div class="sidebar-scroll">
+          <SidebarExtras
+            projects={props.projects}
+            activeCwd={controller.state.activeCwd || null}
+            activeSessionId={activeTab()?.sessionId ?? null}
+            activeTab={activeTab()}
+            onOpenProject={(cwd) => {
+              controller.openProject(cwd);
+              if (typeof window !== "undefined" && window.innerWidth <= 820) {
+                setSidebarOpen(false);
+              }
+            }}
+            onSubmitPrompt={(command) => controller.submitPrompt(command)}
+          />
+        </div>
+        <div class="sidebar-footer">
+          <Show when={props.theme !== undefined && props.onSelectTheme}>
+            <SidebarExtras
+              themeOnly
+              theme={props.theme}
+              onSelectTheme={props.onSelectTheme}
+            />
+          </Show>
+          <StatusBar
+            status={controller.state.status}
+            retryOffer={controller.state.retryOffer}
+            onRetry={() => controller.pressRetry()}
+          />
+        </div>
       </aside>
       <main id="chat-area">
-        <TabBar
-          tabs={tabs()}
-          activeCwd={controller.state.activeCwd}
-          onActivate={(cwd) => controller.activateTab(cwd)}
-          onClose={(cwd) => controller.closeTab(cwd)}
-        />
+        <div class="topbar">
+          <Show when={!sidebarOpen()}>
+            <button
+              type="button"
+              class="topbar-icon-btn"
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+              onClick={() => setSidebarOpen(true)}
+            >
+              <IconSidebar size={15} />
+            </button>
+          </Show>
+          <TabBar
+            tabs={tabs()}
+            activeCwd={controller.state.activeCwd}
+            onActivate={(cwd) => controller.activateTab(cwd)}
+            onClose={(cwd) => controller.closeTab(cwd)}
+          />
+          <Show when={props.onToggleSplit}>
+            {(toggle) => (
+              <div class="topbar-splits">
+                <button
+                  type="button"
+                  class="topbar-icon-btn"
+                  classList={{ active: props.activeSplit === "graph" }}
+                  aria-label="Toggle Graph panel"
+                  title="Graph & DAG"
+                  onClick={() => toggle()("graph")}
+                >
+                  <IconGraph size={15} />
+                </button>
+                <button
+                  type="button"
+                  class="topbar-icon-btn"
+                  classList={{ active: props.activeSplit === "mailbox" }}
+                  aria-label="Toggle Mailbox panel"
+                  title="Mailbox"
+                  onClick={() => toggle()("mailbox")}
+                >
+                  <IconMailbox size={15} />
+                </button>
+                <button
+                  type="button"
+                  class="topbar-icon-btn"
+                  classList={{ active: props.activeSplit === "diff" }}
+                  aria-label="Toggle Diff panel"
+                  title="Diff Preview"
+                  onClick={() => toggle()("diff")}
+                >
+                  <IconDiff size={15} />
+                </button>
+              </div>
+            )}
+          </Show>
+        </div>
         <Show when={controller.state.rpcError}>
           {(message) => (
             <div
@@ -128,7 +202,11 @@ export function ChatShell(props: ChatShellProps) {
             />
           )}
         </Show>
-        <Composer controller={controller} attachments={attachments} />
+        <Composer
+          controller={controller}
+          attachments={attachments}
+          onOpenModelPicker={props.onOpenModelPicker}
+        />
       </main>
       <Show when={imageSrc()}>
         {(src) => <ImageModal src={src()} onClose={() => setImageSrc(null)} />}

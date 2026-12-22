@@ -6,6 +6,14 @@
 import { For, Show } from "solid-js";
 import { mailboxRowModel, type MailboxMessage } from "./mailbox";
 
+function shortNode(raw: string): string {
+  const m = raw.match(
+    /^(urn:kervan:node:)([0-9a-f]{8})[0-9a-f]+([0-9a-f]{6})$/i,
+  );
+  if (m) return `node:${m[2]}\u2026${m[3]}`;
+  return raw.length > 32 ? raw.slice(0, 14) + "\u2026" + raw.slice(-10) : raw;
+}
+
 export function MailboxList(props: {
   messages: readonly MailboxMessage[] | null;
   folder: string;
@@ -45,11 +53,22 @@ export function MailboxList(props: {
                     (row.id && row.id === props.selectedId ? " selected" : "")
                   }
                   data-mid={row.id}
+                  role="button"
+                  tabindex={0}
                   onClick={() => props.onSelect(message)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      props.onSelect(message);
+                    }
+                  }}
                 >
                   <div class="mailbox-row-top">
-                    <span class="mailbox-row-from">
-                      {row.from} {"\u2192"} {row.to}
+                    <span
+                      class="mailbox-row-from"
+                      title={row.from + " \u2192 " + row.to}
+                    >
+                      {shortNode(row.from)} {"\u2192"} {shortNode(row.to)}
                     </span>
                     <span class={"mailbox-att " + row.attestationCls}>
                       {row.attestation}

@@ -38,7 +38,7 @@ export function GraphHead(props: {
         <input
           type="text"
           class="graph-urn-input"
-          placeholder="urn:\u2026 or path"
+          placeholder={"urn:\u2026 or path"}
           aria-label="Catalog URN or path"
           value={graph.urnInput()}
           onInput={(event) => graph.setUrnInput(event.currentTarget.value)}

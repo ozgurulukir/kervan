@@ -1,10 +1,9 @@
 /**
- * New-workspace form (#1239, successor of `mountNewWorkspace` in
- * `projectsPanel.js` #868): path + optional description + trust
- * scope, submitted through the slash bridge as one ordered
- * `/projects new … --trust --scope …` command.
+ * Collapsible new-workspace form (#1239): stays tucked behind a clean
+ * "+ Add workspace" trigger so the sidebar remains calm until needed.
  */
 import { Show, createSignal } from "solid-js";
+import { IconPlus } from "../components/Icons";
 import {
   NEW_WORKSPACE_PATH_ERROR,
   NOT_CONNECTED_ERROR,
@@ -14,6 +13,7 @@ import {
 export function ProjectNewWorkspace(props: {
   onSubmitPrompt: (command: string) => boolean | void;
 }) {
+  const [expanded, setExpanded] = createSignal(false);
   const [path, setPath] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [scope, setScope] = createSignal("read-only");
@@ -36,41 +36,55 @@ export function ProjectNewWorkspace(props: {
     setPath("");
     setDescription("");
     setError("");
+    setExpanded(false);
   };
 
   return (
-    <div class="project-new">
-      <input
-        type="text"
-        class="project-new-path"
-        placeholder="/path/to/workspace"
-        aria-label="New workspace path"
-        value={path()}
-        onInput={(event) => setPath(event.currentTarget.value)}
-      />
-      <input
-        type="text"
-        class="project-new-desc"
-        placeholder="Description (optional)"
-        aria-label="New workspace description"
-        value={description()}
-        onInput={(event) => setDescription(event.currentTarget.value)}
-      />
-      <select
-        class="project-new-scope"
-        aria-label="Workspace trust scope"
-        value={scope()}
-        onChange={(event) => setScope(event.currentTarget.value)}
+    <div class="project-new-wrap">
+      <button
+        type="button"
+        class="project-new-toggle"
+        aria-expanded={expanded()}
+        onClick={() => setExpanded((v) => !v)}
       >
-        <option value="read-only">Trust: read-only (default)</option>
-        <option value="full">Trust: full</option>
-      </select>
-      <button type="button" class="project-new-add" onClick={add}>
-        Add workspace
+        <IconPlus size={13} />
+        <span>{expanded() ? "Cancel" : "Add workspace"}</span>
       </button>
-      <Show when={error()}>
-        <div class="project-new-error" role="status">
-          {error()}
+      <Show when={expanded()}>
+        <div class="project-new">
+          <input
+            type="text"
+            class="project-new-path"
+            placeholder="/path/to/workspace"
+            aria-label="New workspace path"
+            value={path()}
+            onInput={(event) => setPath(event.currentTarget.value)}
+          />
+          <input
+            type="text"
+            class="project-new-desc"
+            placeholder="Description (optional)"
+            aria-label="New workspace description"
+            value={description()}
+            onInput={(event) => setDescription(event.currentTarget.value)}
+          />
+          <select
+            class="project-new-scope"
+            aria-label="Workspace trust scope"
+            value={scope()}
+            onChange={(event) => setScope(event.currentTarget.value)}
+          >
+            <option value="read-only">Trust: read-only (default)</option>
+            <option value="full">Trust: full</option>
+          </select>
+          <button type="button" class="project-new-add" onClick={add}>
+            Add workspace
+          </button>
+          <Show when={error()}>
+            <div class="project-new-error" role="status">
+              {error()}
+            </div>
+          </Show>
         </div>
       </Show>
     </div>

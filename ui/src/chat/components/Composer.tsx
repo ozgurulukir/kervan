@@ -1,6 +1,13 @@
 import { Show, createEffect, createSignal } from "solid-js";
+import {
+  IconArrowUp,
+  IconChevronDown,
+  IconModel,
+  IconStop,
+} from "../../components/Icons";
 import { formatFileSize } from "../attachments";
 import type { ChatController } from "../controller";
+import { fmtTok } from "../format";
 import { slashOptionId, createSlashMenuModel } from "../slashMenu";
 import type { SlashCommand } from "../slashCommands";
 import {
@@ -13,9 +20,17 @@ import { SlashMenu } from "./SlashMenu";
 export interface ComposerProps {
   controller: ChatController;
   attachments: AttachmentStore;
+  onOpenModelPicker?: () => void;
+}
+
+function displayCwd(cwd: string): string {
+  if (!cwd || cwd === "__default__" || cwd === "__home__")
+    return "Home Base (~)";
+  return cwd;
 }
 
 export function Composer(props: ComposerProps) {
+  let textareaRef: HTMLTextAreaElement | undefined;
   const model = createSlashMenuModel();
   const [version, setVersion] = createSignal(0);
   const bump = () => setVersion((value) => value + 1);
@@ -47,12 +62,19 @@ export function Composer(props: ComposerProps) {
     props.attachments.documents().length > 0;
   const canSend = () => !busy() && (draft().trim().length > 0 || hasStaged());
 
+  const resizeTextarea = () => {
+    if (!textareaRef) return;
+    textareaRef.style.height = "auto";
+    textareaRef.style.height = Math.min(textareaRef.scrollHeight, 150) + "px";
+  };
+
   createEffect(() => {
     const value = draft();
     if (value !== model.value) {
       model.onInput(value);
       bump();
     }
+    resizeTextarea();
   });
 
   const pick = (command: SlashCommand) => {
@@ -131,8 +153,8 @@ export function Composer(props: ComposerProps) {
       />
       <AttachmentBar store={props.attachments} />
       <div id="composer-pill" class="composer-row">
-        <AttachmentButtons store={props.attachments} />
         <textarea
+          ref={textareaRef}
           id="input"
           class="composer-input"
           rows={1}
@@ -142,9 +164,7 @@ export function Composer(props: ComposerProps) {
           aria-expanded={open()}
           aria-controls="slash-menu"
           aria-activedescendant={activeId()}
-          placeholder={
-            "Message Kervan\u2026 (Enter to send, Shift+Enter for newline)"
-          }
+          placeholder="Ask Kervan anything… (/ for commands, Shift+Enter for newline)"
           disabled={busy()}
           value={draft()}
           onInput={(event) => {
@@ -152,34 +172,77 @@ export function Composer(props: ComposerProps) {
             props.controller.setDraft(value);
             model.onInput(value);
             bump();
+            resizeTextarea();
           }}
           onKeyDown={onKeyDown}
           onFocusOut={onFocusOut}
         />
-        <button
-          id="btn-send"
-          type="button"
-          class="composer-btn"
-          classList={{ hidden: busy() }}
-          aria-label="Send message"
-          disabled={!canSend()}
-          aria-disabled={!canSend()}
-          onClick={send}
-        >
-          Send
-        </button>
-        <Show when={busy()}>
-          <button
-            id="btn-abort"
-            type="button"
-            class="composer-btn danger"
-            aria-label="Abort turn"
-            onClick={() => props.controller.abortActive()}
-          >
-            Abort
-          </button>
-        </Show>
+        <div class="composer-toolbar">
+          <div class="composer-toolbar-left">
+            <AttachmentButtons store={props.attachments} />
+            <Show when={props.onOpenModelPicker}>
+              {(openPicker) => (
+                <button
+                  type="button"
+                  class="composer-model-chip"
+                  title="Switch model"
+                  aria-label="Switch model"
+                  onClick={() => openPicker()()}
+                >
+                  <IconModel size={13} />
+                  <span>{tab()?.model || "Model"}</span>
+                  <IconChevronDown size={12} />
+                </button>
+              )}
+            </Show>
+          </div>
+          <div class="composer-toolbar-right">
+            <button
+              id="btn-send"
+              type="button"
+              class="composer-btn"
+              classList={{ hidden: busy() }}
+              aria-label="Send message"
+              title="Send message"
+              disabled={!canSend()}
+              aria-disabled={!canSend()}
+              onClick={send}
+            >
+              <IconArrowUp size={16} />
+            </button>
+            <Show when={busy()}>
+              <button
+                id="btn-abort"
+                type="button"
+                class="composer-btn danger"
+                aria-label="Abort turn"
+                title="Stop generating"
+                onClick={() => props.controller.abortActive()}
+              >
+                <IconStop size={14} />
+              </button>
+            </Show>
+          </div>
+        </div>
       </div>
+      <Show when={tab()}>
+        {(current) => (
+          <div id="session-info" class="context-strip">
+            <span class="context-strip-group">
+              <span class="context-cwd" title={current().cwd}>
+                {displayCwd(current().cwd)}
+              </span>
+            </span>
+            <span class="context-strip-group tabular">
+              <span>{current().msgCount + " msgs"}</span>
+              <span>{fmtTok(current().contextTokens) + " ctx"}</span>
+              <Show when={current().totalCost > 0}>
+                <span>{"$" + current().totalCost.toFixed(4)}</span>
+              </Show>
+            </span>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }

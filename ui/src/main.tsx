@@ -2,6 +2,10 @@ import { render } from "solid-js/web";
 import App from "./App";
 import { createTransport } from "./transport/createTransport";
 import "./styles/tokens.css";
+import "./styles/surface.css";
+import "./styles/layout.css";
+import "./styles/chat.css";
+import "./styles/composer.css";
 
 const root = document.getElementById("root");
 if (!root) {

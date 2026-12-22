@@ -115,8 +115,8 @@ describe("PanelHost", () => {
     const body = container.querySelector("#panel-body")?.textContent ?? "";
     expect(body).toContain("m1");
     expect(body).toContain("Current Model:");
-    const values = [...container.querySelectorAll("option")].map((o) =>
-      o.getAttribute("value"),
+    const values = [...container.querySelectorAll('[role="option"]')].map((o) =>
+      o.getAttribute("data-value"),
     );
     expect(values).toContain("m2");
   });

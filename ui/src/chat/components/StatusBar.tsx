@@ -10,13 +10,16 @@ export interface StatusBarProps {
 export function StatusBar(props: StatusBarProps) {
   return (
     <div id="status-bar" class="status-bar">
-      <span
-        id="status-text"
-        role="status"
-        aria-live="polite"
-        class={props.status.tone}
-      >
-        {props.status.text}
+      <span class="status-indicator">
+        <span class={"status-dot " + props.status.tone} aria-hidden="true" />
+        <span
+          id="status-text"
+          role="status"
+          aria-live="polite"
+          class={props.status.tone}
+        >
+          {props.status.text}
+        </span>
       </span>
       <Show when={props.retryOffer}>
         <button
