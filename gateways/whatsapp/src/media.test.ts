@@ -22,10 +22,61 @@ describe("parseMediaFileLength & extractMediaFileLength (#745)", () => {
       0x1_0000_0000 + 100,
     );
     assert.equal(parseMediaFileLength(-1), null);
+    // Protobuf Long low word is signed: -1 with high 0 is 4GiB-1, not -1.
+    assert.equal(parseMediaFileLength({ low: -1, high: 0 }), 4294967295);
+    assert.equal(
+      parseMediaFileLength({ low: -1073741824, high: 0 }),
+      3221225472,
+    );
+    // Signed -1 is {low:-1, high:-1}; float components must not truncate.
+    assert.equal(parseMediaFileLength({ low: -1, high: -1 }), null);
+    assert.equal(parseMediaFileLength({ low: 1.5, high: 0 }), null);
+    assert.equal(parseMediaFileLength({ low: 1, high: 0.5 }), null);
+    assert.equal(
+      parseMediaFileLength({
+        toNumber: () => {
+          throw new Error("boom");
+        },
+      }),
+      null,
+    );
     assert.equal(parseMediaFileLength(-1n), null);
     assert.equal(parseMediaFileLength(10n ** 400n), null);
     assert.equal(parseMediaFileLength(null), null);
     assert.equal(parseMediaFileLength("not-a-number"), null);
+  });
+
+  test("rejects non-decimal strings and unsafe integer precision (#1291)", () => {
+    for (const raw of [
+      "",
+      "   ",
+      "+42",
+      "-42",
+      "0x10",
+      "1e5",
+      "4.2",
+      "9007199254740992",
+      Number.MAX_SAFE_INTEGER + 1,
+      BigInt(Number.MAX_SAFE_INTEGER) + 1n,
+      { toNumber: () => 1.5 },
+      { toNumber: () => Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      assert.equal(
+        parseMediaFileLength(raw),
+        null,
+        `expected null for ${String(raw)}`,
+      );
+    }
+    assert.equal(parseMediaFileLength("0"), 0);
+    assert.equal(parseMediaFileLength(" 42 "), 42);
+    assert.equal(
+      parseMediaFileLength(" 9007199254740991 "),
+      Number.MAX_SAFE_INTEGER,
+    );
+    assert.equal(
+      parseMediaFileLength(BigInt(Number.MAX_SAFE_INTEGER)),
+      Number.MAX_SAFE_INTEGER,
+    );
   });
 
   test("extracts fileLength from document and image messages", () => {

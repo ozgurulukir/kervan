@@ -52,7 +52,7 @@ export function parseModelCliArgs(args: readonly string[]): ModelCliAction {
       .slice(1)
       .map((a) => a.trim())
       .filter(Boolean);
-    if (rest.length < 2) {
+    if (rest.length !== 2) {
       return {
         kind: "error",
         message: "Usage: kervan model set <session_id> <model>",

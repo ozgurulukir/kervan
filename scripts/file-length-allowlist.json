@@ -1,7 +1,7 @@
 {
   "gateways/feishu/src/gateway.ts": {
-    "max": 1039,
-    "reason": "Cap continuation messages with an explicit truncation notice for pathological replies (#1202 review)"
+    "max": 1047,
+    "reason": "restore unallowlisted chat/sender rejection warnings alongside null-safe event parsing (#1291)"
   },
   "gateways/telegram/src/escalations.ts": {
     "max": 324,
@@ -16,8 +16,8 @@
     "reason": "Attach quoted media and guard no-caption replies inside the single inbound orchestrator (#1201, #1227 review)"
   },
   "gateways/whatsapp/src/media.ts": {
-    "max": 411,
-    "reason": "handleDocument consumes the docUpload {attachment, file_path} payload, phantom doc-id probes deleted, and the real document name wins over the echoed temp basename (#967)"
+    "max": 415,
+    "reason": "accept signed protobuf Long low words and guard throwing toNumber (#1296)"
   },
   "gateways/whatsapp/src/session.ts": {
     "max": 441,
@@ -652,8 +652,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/evolution.ts": {
-    "max": 303,
-    "reason": "strict candidates --limit parsing (#1071)"
+    "max": 316,
+    "reason": "clamp oversize --limit, reject extra export destinations, accept inline flag-like values (#1296)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 456,

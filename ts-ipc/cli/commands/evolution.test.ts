@@ -35,11 +35,51 @@ describe("parseEvolutionArgs candidates (#1053)", () => {
       sub: "candidates",
       limit: 200,
     });
+    // Finite but beyond the safe-integer range: clamp, do not error.
+    assert.deepEqual(
+      parseEvolutionArgs("candidates --limit 100000000000000000000"),
+      { sub: "candidates", limit: 200 },
+    );
+    assert.deepEqual(parseEvolutionArgs("candidates --limit=1e20"), {
+      sub: "error",
+      message: "candidates --limit needs a positive number",
+    });
   });
 
   it("keeps unknown subcommands as errors, not stats", () => {
     const parsed = parseEvolutionArgs("canddiates");
     assert.equal(parsed.sub, "error");
+  });
+
+  it("supports --flag=value and rejects unknown flags (#1289)", () => {
+    assert.deepEqual(parseEvolutionArgs("candidates --limit=7"), {
+      sub: "candidates",
+      limit: 7,
+    });
+    assert.deepEqual(parseEvolutionArgs("export --out=/tmp/t.jsonl"), {
+      sub: "export",
+      path: "/tmp/t.jsonl",
+    });
+    // Inline `=` values are explicit: accepted even when flag-like.
+    assert.deepEqual(parseEvolutionArgs("export --out=-h"), {
+      sub: "export",
+      path: "-h",
+    });
+    for (const args of [
+      "stats --jso",
+      "stats --json=true",
+      "candidates --lim 5",
+      "candidates --limit=",
+      "export --out --json",
+      "export -h",
+      "export --out /tmp/a --out --json",
+      // Extra positionals/destinations must not silently last-win.
+      "export --out /tmp/a /tmp/b",
+      "export /tmp/a /tmp/b",
+      "export --out /tmp/a --out /tmp/b",
+    ]) {
+      assert.equal(parseEvolutionArgs(args).sub, "error", args);
+    }
   });
 });
 

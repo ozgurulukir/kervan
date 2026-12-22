@@ -19,6 +19,7 @@ import type {
   TelemetryStatsResult,
   TelemetryTrendsResult,
 } from "../protocol/telemetry.js";
+import { isFlagLike } from "./flagParser.js";
 import {
   formatTelemetryEvents,
   formatTelemetryStats,
@@ -63,12 +64,13 @@ const VALUE_FLAGS = new Set([
 ]);
 
 function parsePositiveInt(raw: string, flag: string): number {
-  if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) {
     throw new Error(
       `Invalid ${flag} value: '${raw}' (expected positive integer)`,
     );
   }
-  return Number(raw);
+  return n;
 }
 
 export function parseTelemetryArgs(
@@ -92,12 +94,16 @@ export function parseTelemetryArgs(
     const eqIdx = token.indexOf("=");
     const flagName = eqIdx === -1 ? token : token.slice(0, eqIdx);
     if (VALUE_FLAGS.has(flagName)) {
-      const val =
-        eqIdx === -1
-          ? i + 1 < args.length
-            ? args[++i]
-            : undefined
-          : token.slice(eqIdx + 1);
+      let val: string | undefined;
+      if (eqIdx === -1) {
+        const next = args[i + 1];
+        if (next !== undefined && !isFlagLike(next)) {
+          val = next;
+          i++;
+        }
+      } else {
+        val = token.slice(eqIdx + 1);
+      }
       if (val === undefined || val === "") {
         throw new Error(`Missing value for ${flagName}`);
       }

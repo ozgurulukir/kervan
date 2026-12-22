@@ -20,6 +20,10 @@ describe("parseModelCliArgs (#925)", () => {
       model: "hy4-flash",
     });
     assert.equal(parseModelCliArgs(["set", "home"]).kind, "error");
+    assert.equal(
+      parseModelCliArgs(["set", "home", "hy4-flash", "extra"]).kind,
+      "error",
+    );
     assert.equal(parseModelCliArgs(["set", "   ", "   "]).kind, "error");
     assert.equal(
       parseModelCliArgs(["set", "home", "--bogus", "m"]).kind,

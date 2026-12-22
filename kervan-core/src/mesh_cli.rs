@@ -431,8 +431,8 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
     let target = positional.first().ok_or(
         "Usage: kervan mesh approve <pin|urn|alias> [--tier admin|director|worker|observer] [--projects <p1,p2|*|none>]",
     )?;
-    let tier = parse_tier_flag(args);
-    let projects = parse_projects_flag(args);
+    let tier = parse_tier_flag(args)?;
+    let projects = parse_projects_flag(args)?;
     let res = call_daemon_rpc(
         "meshApproveConsent",
         serde_json::json!({ "node_id": target, "tier": tier, "projects": projects }),
@@ -516,7 +516,7 @@ async fn cmd_list(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let is_approved_only = sub == "approved" || args.iter().any(|a| a == "--approved");
     let is_blocked_only = sub == "blocked" || args.iter().any(|a| a == "--blocked");
-    let tier_filter = parse_tier_flag(args);
+    let tier_filter = parse_tier_flag(args)?;
 
     let filter_str = if is_approved_only {
         Some("approved")
@@ -619,7 +619,7 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
     let target = args.get(1).ok_or(
         "Usage: kervan mesh unblock <alias|urn|node_id> [--tier admin|director|worker|observer]",
     )?;
-    let tier = parse_tier_flag(args);
+    let tier = parse_tier_flag(args)?;
     let res = call_daemon_rpc(
         "meshUnblock",
         serde_json::json!({ "identifier": target, "tier": tier }),
@@ -871,8 +871,8 @@ async fn cmd_pair(
                 return Ok(());
             }
 
-            let projects = parse_projects_flag(args);
-            let tier = parse_tier_flag(args).unwrap_or_else(|| "worker".to_string());
+            let projects = parse_projects_flag(args)?;
+            let tier = parse_tier_flag(args)?.unwrap_or_else(|| "worker".to_string());
             println!(
                 "Pinning confirmed candidate peer as '{}' into daemon registry...",
                 sanitize_detail(tier.clone())
@@ -935,12 +935,12 @@ async fn cmd_pair(
                     );
                     return Ok(());
                 }
-                if let Some(tier_str) = parse_tier_flag(args) {
+                if let Some(tier_str) = parse_tier_flag(args)? {
                     candidate_peer.trust_tier = tier_str
                         .parse::<kervan_core::mesh::TrustTier>()
                         .map_err(|e| format!("Invalid tier: {}", sanitize_detail(e.to_string())))?;
                 }
-                if let Some(projs) = parse_projects_flag(args) {
+                if let Some(projs) = parse_projects_flag(args)? {
                     candidate_peer.allowed_projects =
                         kervan_core::mesh::normalize_allowed_projects(projs);
                 }

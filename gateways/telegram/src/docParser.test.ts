@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import {
   parseDocument,
   buildDocumentBlock,
@@ -53,6 +54,57 @@ describe("docParser", () => {
       assert.equal(res.text, "");
       assert.match(res.error || "", /DOCX parse failed/);
     });
+
+    test("dotless filenames are not mistaken for extensions (#1291)", async () => {
+      for (const name of ["pdf", "docx", "doc"]) {
+        const res = await parseDocument(
+          Buffer.from("dummy"),
+          "application/octet-stream",
+          name,
+        );
+        assert.equal(res.text, "");
+        assert.match(
+          res.error || "",
+          /Unsupported file type: application\/octet-stream \(\)/,
+        );
+      }
+    });
+  });
+
+  test("parsePdf and parseDocx stringify non-Error rejections (#1291)", async () => {
+    const req = createRequire(import.meta.url);
+    const pdfPath = req.resolve("pdf-parse");
+    const mammothPath = req.resolve("mammoth");
+    const savedPdf = req.cache[pdfPath];
+    const savedMammoth = req.cache[mammothPath];
+    req.cache[pdfPath] = {
+      id: pdfPath,
+      filename: pdfPath,
+      loaded: true,
+      exports: () => Promise.reject("pdf boom"),
+    } as unknown as NodeModule;
+    req.cache[mammothPath] = {
+      id: mammothPath,
+      filename: mammothPath,
+      loaded: true,
+      exports: { extractRawText: () => Promise.reject(42) },
+    } as unknown as NodeModule;
+    try {
+      const fresh = await import(`./docParser.js?nonerror=${Date.now()}`);
+      assert.deepEqual(await fresh.parsePdf(Buffer.from("x")), {
+        text: "",
+        error: "PDF parse failed: pdf boom",
+      });
+      assert.deepEqual(await fresh.parseDocx(Buffer.from("x")), {
+        text: "",
+        error: "DOCX parse failed: 42",
+      });
+    } finally {
+      if (savedPdf) req.cache[pdfPath] = savedPdf;
+      else delete req.cache[pdfPath];
+      if (savedMammoth) req.cache[mammothPath] = savedMammoth;
+      else delete req.cache[mammothPath];
+    }
   });
 
   describe("buildDocumentBlock", () => {

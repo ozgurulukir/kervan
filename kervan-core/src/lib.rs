@@ -3,6 +3,7 @@
 pub mod api;
 pub mod brand;
 pub mod brand_home;
+pub mod cli_args;
 pub mod config;
 pub mod config_keys;
 pub mod discovery;

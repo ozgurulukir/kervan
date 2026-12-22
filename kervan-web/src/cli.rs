@@ -3,6 +3,7 @@
 //! No argument crate is used: the daemon parses its own slice of `args`, and
 //! this gateway only owns two flags.
 
+use kervan_core::cli_args::{take_value_flag, ValueOutcome};
 use std::fmt;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -55,34 +56,34 @@ pub fn parse(args: &[String]) -> Result<Action, ParseError> {
     };
     let mut index = 0;
     while index < args.len() {
-        let (flag, inline) = match args[index].split_once('=') {
-            Some((flag, value)) => (flag, Some(value.to_owned())),
-            None => (args[index].as_str(), None),
-        };
-        match flag {
-            "--help" | "-h" if inline.is_none() => return Ok(Action::Help),
-            "--host" | "--port" => {
-                let value = match inline {
-                    Some(value) => value,
-                    None => {
-                        index += 1;
-                        let missing = if flag == "--host" {
-                            ParseError::MissingValue("--host")
-                        } else {
-                            ParseError::MissingValue("--port")
-                        };
-                        args.get(index).ok_or(missing)?.clone()
-                    }
-                };
-                if flag == "--host" {
-                    options.host = value;
-                } else {
-                    options.port = value.parse().map_err(|_| ParseError::InvalidPort(value))?;
-                }
-            }
-            _ => return Err(ParseError::UnknownArgument(args[index].clone())),
+        let arg = args[index].as_str();
+        if arg == "--help" || arg == "-h" {
+            return Ok(Action::Help);
         }
-        index += 1;
+        if let Some((outcome, consumed)) = take_value_flag(args, index, "--host") {
+            index += consumed;
+            options.host = match outcome {
+                ValueOutcome::Found(value) => value.to_owned(),
+                ValueOutcome::Empty | ValueOutcome::Missing => {
+                    return Err(ParseError::MissingValue("--host"));
+                }
+            };
+            continue;
+        }
+        if let Some((outcome, consumed)) = take_value_flag(args, index, "--port") {
+            index += consumed;
+            let value = match outcome {
+                ValueOutcome::Found(value) => value,
+                ValueOutcome::Empty | ValueOutcome::Missing => {
+                    return Err(ParseError::MissingValue("--port"));
+                }
+            };
+            options.port = value
+                .parse()
+                .map_err(|_| ParseError::InvalidPort(value.to_owned()))?;
+            continue;
+        }
+        return Err(ParseError::UnknownArgument(arg.to_owned()));
     }
     Ok(Action::Run(options))
 }
