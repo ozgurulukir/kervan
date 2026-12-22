@@ -35,10 +35,6 @@
     "max": 370,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
-  "kervan-core/src/api/openai_client.rs": {
-    "max": 441,
-    "reason": "install a configured WireScrubber on the client so provider 4xx error bodies redact exact secrets before ApiError (#1220)"
-  },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
     "reason": "#910 hermetic socket seam: RAII env-pin guard + override tests replace the manual XDG save/restore blocks; the catalog-status test now pins the endpoint too, so offline coverage extends to every daemon-dialing test in this file"

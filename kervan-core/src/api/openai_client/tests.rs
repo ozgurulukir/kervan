@@ -1,4 +1,5 @@
 use super::*;
+use bytes::Bytes;
 use serde_json::json;
 
 #[test]
@@ -72,6 +73,21 @@ fn collect_events(chunks: Vec<Vec<u8>>) -> Vec<ApiStreamEvent> {
             if let Ok(e) = ev {
                 out.push(e);
             }
+        }
+        out
+    })
+}
+
+fn collect_results(chunks: Vec<Vec<u8>>) -> Vec<Result<ApiStreamEvent, ApiError>> {
+    use futures::StreamExt;
+    let items: Vec<Result<Bytes, reqwest::Error>> =
+        chunks.into_iter().map(|c| Ok(Bytes::from(c))).collect();
+    let stream = OpenAiSseStream::new(futures::stream::iter(items));
+    futures::executor::block_on(async move {
+        let mut s = stream;
+        let mut out = Vec::new();
+        while let Some(ev) = s.next().await {
+            out.push(ev);
         }
         out
     })
@@ -186,6 +202,144 @@ fn bare_eof_without_finish_reason_is_not_terminal() {
             .iter()
             .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
         "bare EOF must not synthesize a terminal MessageStop (issue #560)"
+    );
+}
+
+/// Regression (issue #1253): a gateway may end the body right after
+/// the final usage chunk with no trailing blank line. That
+/// separator-less chunk must still reach ingest — including
+/// `cache_read_input_tokens` (#1196) — instead of being dropped at
+/// EOF. It carries no `finish_reason`, so bare-EOF semantics hold:
+/// no MessageStop is synthesized (#560).
+#[test]
+fn separator_less_trailing_usage_chunk_reaches_ingest_at_eof() {
+    let frames = vec![
+        r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string()
+            + "\n\n",
+        r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":80}}}"#.to_string(),
+    ];
+    let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+    let usage = events
+        .iter()
+        .find_map(|e| match e {
+            ApiStreamEvent::MessageDelta { usage, .. } => Some(usage),
+            _ => None,
+        })
+        .expect("trailing usage event");
+    assert_eq!(
+        usage["input_tokens"], 40,
+        "cached tokens leave the input bucket"
+    );
+    assert_eq!(usage["output_tokens"], 30);
+    assert_eq!(usage["cache_read_input_tokens"], 80);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
+        "bare EOF after a usage chunk must not synthesize MessageStop (#560)"
+    );
+}
+
+/// Regression (issue #1253): a trailing data line cut mid-JSON is a
+/// fragment, not a parse error — mirroring the Anthropic EOF flush
+/// (#1196). The complete chunk before it still streams, the fragment
+/// text never surfaces, and the unterminated stream stays
+/// non-terminal (#560).
+#[test]
+fn separator_less_mid_json_fragment_is_dropped_at_eof() {
+    let frames = vec![
+        r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string()
+            + "\n\n",
+        r#"data: {"choices":[{"delta":{"content":"truncated"#.to_string(),
+    ];
+    let results = collect_results(frames.into_iter().map(|f| f.into_bytes()).collect());
+    assert!(
+        results.iter().all(|r| r.is_ok()),
+        "a mid-JSON fragment must not surface as a parse error"
+    );
+    let events: Vec<&ApiStreamEvent> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ApiStreamEvent::ContentBlockDelta { delta, .. } if delta["text"] == "hi"
+    )));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        ApiStreamEvent::ContentBlockDelta { delta, .. } if delta["text"] == "truncated"
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
+        "a dropped fragment must not make the turn terminal (#560)"
+    );
+}
+
+/// Regression (issue #1253): a separator-less trailing chunk carrying
+/// `finish_reason` is complete, so EOF after flushing it synthesizes
+/// exactly one MessageStop, as a delimited finish chunk does (#560).
+#[test]
+fn separator_less_trailing_finish_reason_is_terminal_at_eof() {
+    let frames = vec![
+        r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}"#.to_string(),
+    ];
+    let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ApiStreamEvent::ContentBlockDelta { delta, .. } if delta["text"] == "hi"
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ApiStreamEvent::MessageStop))
+            .count(),
+        1,
+        "the flushed finish_reason makes EOF terminal exactly once"
+    );
+}
+
+/// Regression (issue #1253): a separator-less trailing `[DONE]` is a
+/// complete sentinel, not a JSON fragment — flushing it closes the
+/// open text block and emits exactly one MessageStop, with no
+/// duplicate synthesis from the EOF arm.
+#[test]
+fn separator_less_trailing_done_closes_the_turn_at_eof() {
+    let frames = vec![
+        r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string()
+            + "\n\n",
+        "data: [DONE]".to_string(),
+    ];
+    let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ApiStreamEvent::ContentBlockStop { .. })),
+        "[DONE] must close the open text block"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ApiStreamEvent::MessageStop))
+            .count(),
+        1,
+        "a flushed [DONE] emits MessageStop exactly once"
+    );
+}
+
+/// Regression (issue #1253): a complete provider error object in a
+/// separator-less trailing chunk surfaces as a stream error at EOF,
+/// exactly as a delimited error chunk does, instead of ending the
+/// turn silently (mirrors the Anthropic EOF rule, #1196).
+#[test]
+fn separator_less_trailing_provider_error_surfaces_at_eof() {
+    let frames = vec![
+        r#"data: {"error":{"message":"upstream exploded","code":502},"choices":[]}"#.to_string(),
+    ];
+    let results = collect_results(frames.into_iter().map(|f| f.into_bytes()).collect());
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(ApiError::HttpError { status: 502, .. }))),
+        "a complete trailing provider error must surface at EOF"
     );
 }
 
