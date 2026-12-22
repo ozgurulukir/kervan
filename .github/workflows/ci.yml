@@ -233,6 +233,12 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: node --test scripts/windows-scheduled-task.test.mjs
 
+      # install-release.ps1 functional smoke (#1278): the Ubuntu leg only
+      # reports skips for the PowerShell cases, so run them where pwsh lives.
+      - name: Release installer tests (#1278)
+        if: matrix.os == 'windows-latest'
+        run: node --test scripts/install-release-windows.test.mjs
+
       - name: Install workspace dependencies
         if: matrix.os == 'windows-latest'
         run: npm ci
@@ -280,8 +286,19 @@ jobs:
           test "$cargo_version" = "$package_version"
           test "$cargo_version" = "$tag_version"
 
-      - name: Build release binary
+      - name: Install workspace dependencies
+        run: npm ci
+
+      # All three shipped binaries (#1278): kervan-core + kervan-team from the
+      # kervan-core package, kervan-web from its own package. Root workspace
+      # build; .cargo/config.toml keeps output in kervan-core/target.
+      - name: Build release binaries
         run: cargo build --release --locked -p kervan-core -p kervan-web
+
+      - name: Build UI bundle
+        run: |
+          npm run build:ui
+          test -f ui/dist/index.html
 
       - name: Write artifact metadata
         shell: bash
@@ -297,7 +314,7 @@ jobs:
 
       # All three binaries form one release unit (install.sh + Windows
       # packaging). Fail here rather than publish a daemon without its team
-      # CLI (#574) or a web gateway without the Rust kervan-web binary (#1255).
+      # CLI or web gateway (#574, #1278).
       - name: Verify release binaries
         shell: bash
         run: |
@@ -308,17 +325,38 @@ jobs:
               exit 1
             fi
           done
-          (cd kervan-core/target/release && sha256sum kervan-core kervan-team kervan-web > ../../../artifacts/SHA256SUMS)
+
+      # Server archive (#1278): the three binaries plus web/ui (the built
+      # ui/dist bundle kervan-web serves), consumed by
+      # scripts/install-release.sh. SHA256SUMS.txt starts here with the
+      # archive line plus the bare-binary lines; the macOS and Windows legs
+      # merge their own archive lines into the same manifest asset. The
+      # bare kervan-core/kervan-team assets stay for existing consumers.
+      - name: Stage release archive
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          archive="kervan-$ver-x86_64-linux.tar.gz"
+          stage="artifacts/stage-x86_64-linux"
+          mkdir -p "$stage/web"
+          cp kervan-core/target/release/kervan-core \
+             kervan-core/target/release/kervan-team \
+             kervan-core/target/release/kervan-web "$stage/"
+          cp -R ui/dist "$stage/web/ui"
+          test -f "$stage/web/ui/index.html"
+          tar -czf "artifacts/$archive" -C "$stage" .
+          (cd artifacts && sha256sum "$archive" > SHA256SUMS.txt)
+          (cd kervan-core/target/release && sha256sum kervan-core kervan-team >> ../../../artifacts/SHA256SUMS.txt)
 
       - name: Upload release artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kervan-core-${{ github.ref_name }}-${{ github.sha }}
           path: |
+            artifacts/kervan-*-x86_64-linux.tar.gz
+            artifacts/SHA256SUMS.txt
             kervan-core/target/release/kervan-core
             kervan-core/target/release/kervan-team
-            kervan-core/target/release/kervan-web
-            artifacts/SHA256SUMS
             artifacts/release-metadata.txt
 
       - name: Create or update GitHub Release
@@ -327,10 +365,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           assets=(
+            "artifacts/kervan-${GITHUB_REF_NAME#v}-x86_64-linux.tar.gz"
+            artifacts/SHA256SUMS.txt
             kervan-core/target/release/kervan-core
             kervan-core/target/release/kervan-team
-            kervan-core/target/release/kervan-web
-            artifacts/SHA256SUMS
             artifacts/release-metadata.txt
           )
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
@@ -340,6 +378,88 @@ jobs:
               --title "Kervan $GITHUB_REF_NAME" --generate-notes
           fi
 
+  # macOS server archive (#1278): same layout as the Linux leg (three native
+  # binaries + web/ui), built natively because cross-compiling from Linux
+  # cannot produce a Darwin binary. Merges its archive line into the shared
+  # SHA256SUMS.txt asset the Linux leg created; release-windows needs this
+  # job so the manifest merges stay sequential, never concurrent.
+  release-macos:
+    name: "macOS release archive"
+    runs-on: macos-latest
+    needs: [release-build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Build macOS release binaries
+        shell: bash
+        run: cargo build --release --locked -p kervan-core -p kervan-web
+
+      - name: Build UI bundle
+        run: |
+          npm run build:ui
+          test -f ui/dist/index.html
+
+      - name: Stage macOS release archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for bin in kervan-core kervan-team kervan-web; do
+            path="kervan-core/target/release/$bin"
+            if [ ! -f "$path" ]; then
+              echo "error: missing release binary $path" >&2
+              exit 1
+            fi
+          done
+          arch="$(uname -m)"
+          case "$arch" in
+            arm64|aarch64) arch="aarch64" ;;
+            x86_64) arch="x86_64" ;;
+            *) echo "error: unsupported macOS architecture $arch" >&2; exit 1 ;;
+          esac
+          ver="${GITHUB_REF_NAME#v}"
+          archive="kervan-$ver-$arch-macos.tar.gz"
+          stage="artifacts/stage-$arch-macos"
+          mkdir -p "$stage/web" artifacts
+          cp kervan-core/target/release/kervan-core \
+             kervan-core/target/release/kervan-team \
+             kervan-core/target/release/kervan-web "$stage/"
+          cp -R ui/dist "$stage/web/ui"
+          test -f "$stage/web/ui/index.html"
+          tar -czf "artifacts/$archive" -C "$stage" .
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt --dir artifacts
+          grep -v "  $archive\$" artifacts/SHA256SUMS.txt > artifacts/SHA256SUMS.next || true
+          (cd artifacts && shasum -a 256 "$archive" >> SHA256SUMS.next)
+          mv artifacts/SHA256SUMS.next artifacts/SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" "artifacts/$archive" artifacts/SHA256SUMS.txt --clobber
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: kervan-macos-${{ github.ref_name }}-${{ github.sha }}
+          path: |
+            artifacts/kervan-*-macos.tar.gz
+            artifacts/SHA256SUMS.txt
+
   # Wire-or-remove, arm 5: `scripts/package-windows.ps1` is a real packager
   # claimed by docs/RELEASE.md but had no live consumer. The Windows zip is a
   # release asset, so finish the claim on a real tag leg; the offline guard in
@@ -347,7 +467,7 @@ jobs:
   release-windows:
     name: "Windows release asset"
     runs-on: windows-latest
-    needs: [release-build]
+    needs: [release-build, release-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -379,13 +499,19 @@ jobs:
         run: npm ci
 
       # All three binaries must be native .exe: cross-compiling from the Linux
-      # leg cannot produce the Windows asset (#829).
+      # leg cannot produce the Windows asset (#829, #1278).
       - name: Build Windows release binaries
         shell: bash
         run: cargo build --release --locked -p kervan-core -p kervan-web
 
       - name: Build CLI bundle
         run: npm run build:cli
+
+      - name: Build UI bundle
+        shell: bash
+        run: |
+          npm run build:ui
+          test -f ui/dist/index.html
 
       - name: Verify Windows release binaries
         shell: pwsh
@@ -418,7 +544,7 @@ jobs:
           $zip = [IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
           try {
             $names = @($zip.Entries | ForEach-Object { $_.FullName })
-            foreach ($required in @('kervan-core.exe', 'kervan-team.exe', 'kervan-web.exe', 'kervan.mjs', 'INSTALL.txt')) {
+            foreach ($required in @('kervan-core.exe', 'kervan-team.exe', 'kervan-web.exe', 'kervan.mjs', 'INSTALL.txt', 'web/ui/index.html')) {
               if ($names -notcontains $required) {
                 Write-Error "Windows zip is missing $required"
                 exit 1
@@ -432,16 +558,29 @@ jobs:
             $zip.Dispose()
           }
 
+      # Merge the zip line into the shared SHA256SUMS.txt the Linux and macOS
+      # legs maintain (#1278); this leg runs last (needs release-macos), so
+      # the manifest updates stay sequential. LF endings via WriteAllText so
+      # the manifest matches the POSIX legs byte for byte per line.
       - name: Checksum Windows asset
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $zips = @(Get-ChildItem -Path dist -Filter 'kervan-*-x86_64-windows.zip' -File)
           if ($zips.Count -ne 1) {
             Write-Error "expected exactly one Windows zip in dist/, found $($zips.Count)"
             exit 1
           }
+          gh release download $env:GITHUB_REF_NAME --pattern SHA256SUMS.txt --dir dist
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error 'failed to download the shared SHA256SUMS.txt from the GitHub Release'
+            exit 1
+          }
           $hash = (Get-FileHash -LiteralPath $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($zips[0].Name)" | Set-Content -Path dist/SHA256SUMS-windows -Encoding ascii
+          $lines = @(Get-Content -LiteralPath dist/SHA256SUMS.txt | Where-Object { $_ -notmatch ("\s" + [regex]::Escape($zips[0].Name) + '$') })
+          $lines += "$hash  $($zips[0].Name)"
+          [IO.File]::WriteAllText("$pwd/dist/SHA256SUMS.txt", (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -449,7 +588,7 @@ jobs:
           name: kervan-windows-${{ github.ref_name }}-${{ github.sha }}
           path: |
             dist/kervan-*-x86_64-windows.zip
-            dist/SHA256SUMS-windows
+            dist/SHA256SUMS.txt
 
       - name: Attach Windows asset to GitHub Release
         shell: bash
@@ -457,9 +596,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
-          assets=(dist/kervan-*-x86_64-windows.zip dist/SHA256SUMS-windows)
-          if [ ! -f dist/SHA256SUMS-windows ]; then
-            echo "error: missing Windows checksum file" >&2
+          assets=(dist/kervan-*-x86_64-windows.zip dist/SHA256SUMS.txt)
+          if [ ! -f dist/SHA256SUMS.txt ]; then
+            echo "error: missing shared checksum file" >&2
             exit 1
           fi
           if [ "${#assets[@]}" -ne 2 ]; then
