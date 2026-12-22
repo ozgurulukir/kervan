@@ -4,7 +4,7 @@ import {
   defaultWebSocketUrl,
   isTauriRuntime,
 } from "./createTransport";
-import { TauriTransport } from "./tauriTransport";
+import { GatewayProtocolTransport } from "./gatewayProtocol";
 import { WebSocketTransport } from "./WebSocketTransport";
 
 function stubWindow(descriptor: Record<string, unknown>): void {
@@ -16,10 +16,12 @@ afterEach(() => {
 });
 
 describe("createTransport", () => {
-  it("selects TauriTransport inside the desktop webview", () => {
+  it("selects the gateway-protocol transport inside the desktop webview", () => {
     stubWindow({ __TAURI_INTERNALS__: {} });
     expect(isTauriRuntime()).toBe(true);
-    expect(createTransport()).toBeInstanceOf(TauriTransport);
+    // Panels speak the gateway dialect, so the desktop singleton wears
+    // the protocol translation over the raw Tauri bridge.
+    expect(createTransport()).toBeInstanceOf(GatewayProtocolTransport);
   });
 
   it("selects WebSocketTransport in a plain browser with the /ws default", () => {

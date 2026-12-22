@@ -1,3 +1,4 @@
+import { GatewayProtocolTransport } from "./gatewayProtocol";
 import { WebSocketTransport } from "./WebSocketTransport";
 import { TauriTransport, type TauriTransportOptions } from "./tauriTransport";
 import type { Transport } from "./types";
@@ -35,7 +36,13 @@ export function createTransport(
   options: CreateTransportOptions = {},
 ): Transport {
   if (isTauriRuntime()) {
-    return new TauriTransport(options.tauri);
+    // Panels speak the gateway dialect (`{action:"rpc"}` in,
+    // `rpcResult` out), so the singleton desktop transport wears the
+    // same protocol translation as the per-tab chat connections.
+    return new GatewayProtocolTransport(new TauriTransport(options.tauri), {
+      createGrantTransport: () =>
+        new TauriTransport({ connectionId: "singleton:trust" }),
+    });
   }
   return new WebSocketTransport({
     url: options.webSocketUrl ?? defaultWebSocketUrl(),

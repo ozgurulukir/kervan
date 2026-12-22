@@ -99,6 +99,35 @@ describe("toWireFrame", () => {
 });
 
 describe("TauriTransport", () => {
+  it("passes connectionId to every bridge command when configured", async () => {
+    const harness = makeHarness({ connectionId: "chat:/work" });
+    harness.transport.connect();
+    await flush();
+    expect(harness.calls).toEqual([
+      {
+        command: "daemon_connect",
+        args: { onFrame: harness.channel, connectionId: "chat:/work" },
+      },
+    ]);
+
+    harness.transport.send({ type: "ping", id: 1 });
+    await flush();
+    expect(harness.calls.at(-1)).toEqual({
+      command: "daemon_send",
+      args: {
+        frame: { type: "ping", method: "ping", id: 1 },
+        connectionId: "chat:/work",
+      },
+    });
+
+    harness.transport.close();
+    await flush();
+    expect(harness.calls.at(-1)).toEqual({
+      command: "daemon_close",
+      args: { connectionId: "chat:/work" },
+    });
+  });
+
   it("connects, forwards frames both ways, and normalizes inbound frames", async () => {
     const harness = makeHarness();
     const received: WireFrame[] = [];

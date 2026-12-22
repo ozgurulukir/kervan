@@ -4,7 +4,7 @@ import { createAttachmentStore } from "../attachments";
 import { installA11y } from "../a11y";
 import type { ChatController } from "../controller";
 import { createChatController } from "../controller";
-import { createWebSocketConnection } from "../connection";
+import { createRuntimeConnection } from "../tauriConnection";
 import { Composer } from "./Composer";
 import { DiffPreviewPanel, ImageModal } from "./Overlays";
 import { StatusBar } from "./StatusBar";
@@ -23,7 +23,7 @@ export function ChatShell(props: ChatShellProps) {
   const controller =
     props.controller ??
     createChatController({
-      createConnection: (cwd) => createWebSocketConnection(cwd),
+      createConnection: (cwd) => createRuntimeConnection(cwd),
       storage: typeof localStorage !== "undefined" ? localStorage : null,
     });
   const attachments = createAttachmentStore();

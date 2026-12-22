@@ -1,6 +1,6 @@
 import { For, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { ChatShell } from "./chat/components/ChatShell";
-import { createWebSocketConnection } from "./chat/connection";
+import { createRuntimeConnection } from "./chat/tauriConnection";
 import { createChatController } from "./chat/controller";
 import { PanelHost, type PanelDiff } from "./panels/PanelHost";
 import {
@@ -30,7 +30,7 @@ export default function App(props: { transport?: Transport }) {
   // project opens and slash commands into the active tab; ChatShell
   // boots it because App passes `boot`.
   const controller = createChatController({
-    createConnection: (cwd) => createWebSocketConnection(cwd),
+    createConnection: (cwd) => createRuntimeConnection(cwd),
     storage: typeof localStorage !== "undefined" ? localStorage : null,
   });
   const activeTab = createMemo(
