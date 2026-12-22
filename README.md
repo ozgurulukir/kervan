@@ -64,14 +64,16 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 .
 ├── kervan-core/          # Rust daemon & CLI binaries (kervan-core, kervan-team)
 ├── kervan-web/           # Rust Axum web gateway (kervan-web, workspace member)
+├── kervan-desktop/       # Tauri v2 desktop shell (loads ui/dist, direct IPC)
 ├── Cargo.toml            # Root Cargo workspace: shared lockfile, profile, lints
-├── ts-ipc/                # Shared IPC client library (kervan-ipc) and CLI
-├── gateways/              # Surface-specific chat gateways
-│   ├── telegram/          # Telegram bot gateway (kervan-telegram)
-│   ├── feishu/            # Feishu/Lark bot gateway (kervan-feishu)
-│   ├── whatsapp/          # WhatsApp gateway (kervan-whatsapp)
-│   └── web/               # Web chat frontend & server (kervan-web)
-├── docs/                  # Technical documentation & operational runbooks
+├── ui/                   # Shared SolidJS frontend (kervan-ui) for Web & Desktop
+├── ts-ipc/               # Shared IPC client library (kervan-ipc) and CLI
+├── gateways/             # Surface-specific chat gateways
+│   ├── telegram/         # Telegram bot gateway (kervan-telegram)
+│   ├── feishu/           # Feishu/Lark bot gateway (kervan-feishu)
+│   ├── whatsapp/         # WhatsApp gateway (kervan-whatsapp)
+│   └── web/              # Legacy web wrapper & export tests (runtime is kervan-web/)
+├── docs/                 # Technical documentation & operational runbooks
 ├── Makefile               # Shortcuts for setup, testing, formatting, and running
 ├── install.sh             # Canonical installer script (Linux / macOS)
 └── install.ps1            # Canonical installer script (Windows)
@@ -79,16 +81,17 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 
 ## Support Matrix
 
-| Client/platform | Status    | Verified scope and limitations                                                                                                                                                                                                                                                                                                               |
-| --------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CLI             | Supported | Unix-socket IPC, project sessions, tools, and streaming; see [`ts-ipc/cli.ts`](ts-ipc/cli.ts) and [`ts-ipc/client.test.ts`](ts-ipc/client.test.ts).                                                                                                                                                                                          |
-| Telegram        | Supported | Allowlisted chats and command gateway; see [`gateway.ts`](gateways/telegram/src/gateway.ts) and [`authorization.ts`](gateways/telegram/src/authorization.ts). Provider credentials and network access are required.                                                                                                                          |
-| WhatsApp        | Supported | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                                                                   |
-| Feishu          | Supported | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required.                                             |
-| Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                                                                       |
-| Linux           | Supported | Rust daemon and Unix-socket IPC; CI check and test coverage runs on Ubuntu.                                                                                                                                                                                                                                                                  |
-| macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                                                                   |
-| Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md). |
+| Client/platform | Status       | Verified scope and limitations                                                                                                                                                                                                                                                                                                                             |
+| --------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI             | Supported    | Unix-socket IPC, project sessions, tools, and streaming; see [`ts-ipc/cli.ts`](ts-ipc/cli.ts) and [`ts-ipc/client.test.ts`](ts-ipc/client.test.ts).                                                                                                                                                                                                        |
+| Telegram        | Supported    | Allowlisted chats and command gateway; see [`gateway.ts`](gateways/telegram/src/gateway.ts) and [`authorization.ts`](gateways/telegram/src/authorization.ts). Provider credentials and network access are required.                                                                                                                                        |
+| WhatsApp        | Supported    | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                                                                                 |
+| Feishu          | Supported    | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required.                                                           |
+| Web             | Supported    | Local browser chat UI (`ui/`) served by the Rust Axum gateway (`kervan-web/`), with inline SmartUI cards, right-side split panels, and the catalog graph view.                                                                                                                                                                                             |
+| Desktop         | Experimental | Tauri v2 shell (`kervan-desktop/`) loading the same `ui/` bundle over direct UDS/named-pipe IPC to `kervan-core` (no `kervan-web` service needed). CI builds `deb`/`rpm`, `app`/`dmg`, and `msi`/`nsis` bundles in [`.github/workflows/desktop.yml`](.github/workflows/desktop.yml). See [`docs/USAGE.md`](docs/USAGE.md#desktop-shell-experimental-1240). |
+| Linux           | Supported    | Rust daemon and Unix-socket IPC; CI check and test coverage runs on Ubuntu.                                                                                                                                                                                                                                                                                |
+| macOS           | Supported    | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                                                                                 |
+| Windows         | Supported    | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).               |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
@@ -122,7 +125,7 @@ kervan init        # set up your LLM provider (interactive wizard)
 kervan             # start chatting
 ```
 
-The installer builds the Rust core and web gateway (`kervan-core`, `kervan-team`, `kervan-web`), installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-web`, etc.) in `~/.local/bin/`.
+The installer builds the Rust core and web gateway (`kervan-core`, `kervan-team`, `kervan-web`), builds the shared SolidJS UI bundle (`npm run build:ui`), installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), installs the Rust binaries into `~/.kervan/bin/`, and creates launchers/symlinks (`kervan`, `kervan-web`, etc.) in `~/.local/bin/` (retiring any legacy tsx `kervan-web` launcher, #1255).
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
@@ -345,8 +348,8 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ```
 ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│  CLI         │  │  CLI         │  │  Chat GWs    │  │  Web UI      │
-│  cwd: proj-a │  │  cwd: proj-b │  │ TG·WA·Feishu │  │  (browser)   │
+│  CLI         │  │  CLI         │  │  Chat GWs    │  │ Web / Desktop│
+│  cwd: proj-a │  │  cwd: proj-b │  │ TG·WA·Feishu │  │ (kervan-ui)  │
 └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
        │                 │                 │                 │
        └────────┬────────┴─────────────────┴─────────────────┴───────┘
@@ -392,3 +395,10 @@ system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 - Tests live next to the code: `*.test.ts` (node:test via tsx) for TS, `cargo test` for Rust.
 
 Annotated tour: [docs/IMPORTANT_FILES.md](docs/IMPORTANT_FILES.md).
+
+## License, Contributing & Security
+
+- **License:** [LICENSE](LICENSE) (MIT; upstream attribution in [ATTRIBUTION.md](ATTRIBUTION.md))
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security:** [SECURITY.md](SECURITY.md) — workspace trust model and vulnerability reporting
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)

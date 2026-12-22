@@ -511,49 +511,26 @@ seam (no `window` events), unmounting a live-bound panel sends
 pushed update, and a `{$ref}` with a sibling `$default` now resolves
 (the vanilla single-key check made that fallback unreachable). Action
 buttons call a host-injected prompt callback rather than dispatching a
-window event, since the composer seam differs per surface.
+window event, since the composer seam differs per surface. Inline SmartUI
+cards inside chat assistant messages are parsed by
+`ui/src/chat/smartuiSegments.ts` and rendered directly inside
+`ui/src/chat/components/MarkdownBody.tsx` (wired in `ui/src/App.tsx`).
 
 ## Verification
 
-- SolidJS port: `cd ui && npx vitest run src/smartui` (CSV/Markdown
-  serializers, spec normalization, substitution, feed filter/reactions,
-  telemetry grouping/export, form ack folding, the Transport live
-  store incl. retry/timeout and `unwatch` on dispose, plus a source
-  guard: zero raw-HTML sinks, every href through `safeHref`).
-- Hermetic server tests: `cd gateways/web && npm run test` (path whitelist,
-  symlink escape, json/jsonl/text parsing, size cap, live update across an
-  atomic rename, unwatch).
-- Export serializers: `gateways/web/src/smartuiExport.test.ts` (RFC-4180
-  quoting, tone flattening, empty rows, formula-injection guard, markdown pipe
-  escaping, the `teleRow` → rows mapping, and the Blob/download/revoke path
-  under stub globals).
-- Feed filter: `gateways/web/src/smartuiFeed.test.ts` (`feedFilter` identity on
-  an unconstrained filter, text matching across kind / agent / alias / node /
-  correlation id / ts / summary, case- and whitespace-insensitivity, no match →
-  empty, filter-before-cap over a 300-row window, `feedKindMatch` exact vs
-  `prefix.*` families, `feedToneMatch` agreeing with `feedTone`, the text AND
-  kind AND tone composition, the toolbar's option tables, `feedEmptyText`'s
-  `n of m rows hidden by filter` copy, the hidden counter staying truthful as
-  the window grows under a filter that hides everything, and the `feedSig`
-  changes that make a keystroke — or a new hidden row — actually rebuild).
-- Feed reactions: `gateways/web/src/smartuiReactions.test.ts` (the pinned
-  namespace + allowlist, `reactionKey` stability across a rotation re-read,
-  corrupt / absent / junk / throwing stores all reading as `{}`, allowlist
-  filtering on read and on write, same-value clear / opposite replace / new-map
-  semantics, the `save → load` round-trip, tone independence on an `ok:false`
-  row, and the render-level survival: a rebuild from the store, an in-place
-  repaint after a click, and a persistence round-trip — plus a source guard
-  that the bar is built from the store and never with `innerHTML`).
-- Fixture folding: `gateways/web/src/smartuiTelemetry.test.ts` — `teleRow`
-  exposing the fixture run id; a wrapper team's rollup plus its agent line
-  collapsing into the fixture group only; the same fold when
-  `teams.telemetry_emit` left no rollup; an unrelated older in-flight line
-  surviving beside a fixture wrapper; the fold working across interleaved
-  foreign lines (ids, not adjacency); a rollup with `agents_detail: []` or none
-  at all never being mistaken for a wrapper; a node-badged row surviving; and
-  `teleRunCount` counting grouped rollup headers only — plus
-  `gateways/web/src/smartuiExport.test.ts` ("one fixture run, one export row")
-  proving the export re-groups through the same `teleGroup` path.
+- SolidJS port: `cd ui && npx vitest run src/smartui src/chat/smartuiSegments.test.ts` —
+  covers CSV/Markdown serializers and export (`csv.test.ts`, `markdown.test.ts`,
+  `download.test.ts`, `exportGate.test.ts`), spec normalization and substitution
+  (`normalize.test.ts`, `subst.test.ts`), tones (`tones.test.ts`), components
+  (`components.test.ts`), feed filter and reactions (`feed.test.ts`,
+  `feedFilter.test.ts`, `reactions.test.ts`), telemetry grouping/export
+  (`telemetry.test.ts`), form ack folding (`form.test.ts`), the Transport live
+  store incl. retry/timeout and `unwatch` on dispose (`live.test.ts`), source
+  guards (`security.test.ts`: zero raw-HTML sinks, every href through
+  `safeHref`), and inline chat segment parsing (`smartuiSegments.test.ts`).
+- Rust gateway tests: `cargo test -p kervan-web` (path whitelist, symlink
+  escape, json/jsonl/text parsing, size cap, live update across an atomic
+  rename, unwatch).
 - Browser pages: `/smartui-demo.html` (static component samples, including a
   `"searchable": true` / `"reactions": true` `activity-feed` over a static
   sample feed answered by a demo-side data transport, so the toolbar, the

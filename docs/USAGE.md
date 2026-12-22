@@ -1081,7 +1081,7 @@ npm run build:ui                       # the bundle Tauri embeds (ui/dist)
 cargo run -p kervan-desktop            # dev run (needs a display)
 cargo build --release -p kervan-desktop # release binary
 npm install --global @tauri-apps/cli@2.13.1 # bundle CLI, tracks the pinned tauri crate
-cargo tauri build                      # installers for this OS (see below)
+tauri build                            # installers for this OS (see below)
 ```
 
 For frontend development with the shell, run `npm run dev -w kervan-ui` (Vite
@@ -1090,7 +1090,7 @@ it. CI builds and bundles the shell on Linux, macOS, and Windows
 (`.github/workflows/desktop.yml`): deb/rpm on Linux, app/dmg on macOS, and
 msi/nsis on Windows (the explicit target list in `tauri.conf.json` — no
 AppImage, whose linuxdeploy step needs FUSE the runners cannot offer
-reliably), uploading each OS's bundles as workflow artifacts. Known
-limitations: icons are generated placeholders, and a daemon that dies while
+reliably), uploading each OS's bundles as workflow artifacts. Known limitation: a daemon that dies while
 the shell is open flips the tray/window status on the next reconnect attempt
-rather than instantly.
+rather than instantly. Desktop bundles use the Kervan emblem icons in
+`kervan-desktop/icons/`.
