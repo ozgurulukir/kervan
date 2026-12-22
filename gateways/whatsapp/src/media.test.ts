@@ -22,7 +22,24 @@ describe("parseMediaFileLength & extractMediaFileLength (#745)", () => {
       0x1_0000_0000 + 100,
     );
     assert.equal(parseMediaFileLength(-1), null);
-    assert.equal(parseMediaFileLength({ low: -1, high: 0 }), null);
+    // Protobuf Long low word is signed: -1 with high 0 is 4GiB-1, not -1.
+    assert.equal(parseMediaFileLength({ low: -1, high: 0 }), 4294967295);
+    assert.equal(
+      parseMediaFileLength({ low: -1073741824, high: 0 }),
+      3221225472,
+    );
+    // Signed -1 is {low:-1, high:-1}; float components must not truncate.
+    assert.equal(parseMediaFileLength({ low: -1, high: -1 }), null);
+    assert.equal(parseMediaFileLength({ low: 1.5, high: 0 }), null);
+    assert.equal(parseMediaFileLength({ low: 1, high: 0.5 }), null);
+    assert.equal(
+      parseMediaFileLength({
+        toNumber: () => {
+          throw new Error("boom");
+        },
+      }),
+      null,
+    );
     assert.equal(parseMediaFileLength(-1n), null);
     assert.equal(parseMediaFileLength(10n ** 400n), null);
     assert.equal(parseMediaFileLength(null), null);

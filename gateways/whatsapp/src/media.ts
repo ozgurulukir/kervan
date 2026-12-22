@@ -44,11 +44,18 @@ export function parseMediaFileLength(raw: unknown): number | null {
   if (typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
     if (typeof obj.toNumber === "function") {
-      const n = (obj.toNumber as () => number)();
+      let n: number;
+      try {
+        n = (obj.toNumber as () => number)();
+      } catch {
+        return null;
+      }
       return Number.isSafeInteger(n) && n >= 0 ? n : null;
     }
     if (typeof obj.low === "number" && typeof obj.high === "number") {
-      if (obj.low < 0) return null;
+      if (!Number.isInteger(obj.low) || !Number.isInteger(obj.high)) {
+        return null;
+      }
       const high = obj.unsigned ? obj.high >>> 0 : obj.high;
       const low = obj.low >>> 0;
       const n = high * 0x1_0000_0000 + low;

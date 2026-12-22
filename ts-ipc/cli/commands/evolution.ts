@@ -82,10 +82,12 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
     for (let i = 0; i < rest.length; i++) {
       const [flag, inline] = splitFlagEq(rest[i]);
       if (flag !== "--limit") return error(`unknown flag '${rest[i]}'`);
-      // Strict digits only (#1071); oversize values clamp to the 200-file cap.
+      // Strict digits only (#1071); finite oversize values clamp to the
+      // 200-file cap before any safe-integer rejection, so 1e20 clamps
+      // instead of erroring. Non-numeric values still error.
       const raw = inline ?? rest[++i] ?? "";
       const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
-      if (!Number.isSafeInteger(n) || n <= 0)
+      if (!Number.isFinite(n) || n <= 0)
         return error("candidates --limit needs a positive number");
       limit = Math.min(n, 200);
     }
@@ -97,16 +99,23 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
       const [flag, inline] = splitFlagEq(rest[i]);
       if (flag === "--out" || flag === "-o") {
         const value = inline ?? rest[++i];
-        if (!value || isFlagLike(value))
+        // Inline `=` values are explicit and accepted even when flag-like
+        // (`--out=-h`), matching the Rust/telemetry parsers; the space form
+        // must not swallow the next flag as its value.
+        if (!value || (inline === undefined && isFlagLike(value)))
           return error("export needs a destination");
+        if (path !== undefined)
+          return error(`unexpected argument '${rest[i]}'`);
         path = value;
       } else if (isFlagLike(rest[i])) {
         return error(`unknown flag '${rest[i]}'`);
       } else {
+        if (path !== undefined)
+          return error(`unexpected argument '${rest[i]}'`);
         path = rest[i];
       }
     }
-    if (!path || isFlagLike(path)) return error("export needs a destination");
+    if (!path) return error("export needs a destination");
     return { sub: "export", path };
   }
   return error(

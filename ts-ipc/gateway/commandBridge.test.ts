@@ -46,6 +46,11 @@ describe("Gateway CommandBridge", () => {
       command: "/model",
       args: "gpt-4o",
     });
+    // JS `\s` excludes U+0085 (NEL); the Rust mirror excludes it too.
+    assert.deepEqual(parseCommand("/model\u0085gpt-4o"), {
+      command: "/model\u0085gpt-4o",
+      args: "",
+    });
     assert.equal(isRegisteredCommand("/"), false);
   });
 
