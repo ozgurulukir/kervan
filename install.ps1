@@ -129,6 +129,22 @@ try {
 }
 Write-Ok 'CLI bundle ready (ts-ipc\dist\kervan.mjs)'
 
+if (Test-Path (Join-Path $repoRoot 'ui')) {
+    Write-Step 'Building WebUI bundle (ui/dist)...'
+    Push-Location $repoRoot
+    try {
+        npm run build:ui
+        if ($LASTEXITCODE -ne 0) { Fail "WebUI build failed (exit $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+    $uiIndex = Join-Path $repoRoot 'ui\dist\index.html'
+    if (-not (Test-Path $uiIndex)) {
+        Fail "ui\dist\index.html missing after build; cannot install WebUI assets"
+    }
+    Write-Ok 'WebUI bundle ready (ui\dist)'
+}
+
 # 3. Create install directories
 $workspaceDir = Join-Path $installDir 'workspace'
 New-Item -ItemType Directory -Force -Path $binDir, (Join-Path $installDir 'bin'), $workspaceDir | Out-Null
@@ -216,6 +232,23 @@ lock, it has been started again.
     }
     Copy-Item -Path $pair.Src -Destination $pair.Dst -Force
     Write-Ok "Installed $(Split-Path -Leaf $pair.Dst) -> $($pair.Dst)"
+}
+
+$uiDistSrc = Join-Path $repoRoot 'ui\dist'
+if (Test-Path $uiDistSrc) {
+    $uiDest = Join-Path $installDir 'web\ui'
+    $uiParent = Split-Path -Parent $uiDest
+    New-Item -ItemType Directory -Force -Path $uiParent | Out-Null
+    $uiStage = Join-Path $uiParent ".ui.stage.$PID"
+    if (Test-Path $uiStage) { Remove-Item -Path $uiStage -Recurse -Force }
+    Copy-Item -Path $uiDistSrc -Destination $uiStage -Recurse -Force
+    if (-not (Test-Path (Join-Path $uiStage 'index.html'))) {
+        Remove-Item -Path $uiStage -Recurse -Force
+        Fail "Staged WebUI bundle is missing index.html at $uiStage"
+    }
+    if (Test-Path $uiDest) { Remove-Item -Path $uiDest -Recurse -Force }
+    Move-Item -Path $uiStage -Destination $uiDest
+    Write-Ok "WebUI bundle -> $uiDest"
 }
 
 # 5. Built-in skills

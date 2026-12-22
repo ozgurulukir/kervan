@@ -63,6 +63,18 @@ if [ -d "$SCRIPT_DIR/ts-ipc" ]; then
   npm run build -w kervan-ipc --silent
   echo "✓ CLI bundle ready (ts-ipc/dist/kervan.mjs)"
 fi
+if [ -d "$SCRIPT_DIR/ui" ]; then
+  echo "🎨 Building WebUI bundle (ui/dist)..."
+  (cd "$SCRIPT_DIR" && npm run build:ui) || {
+    echo "error: npm run build:ui failed" >&2
+    exit 1
+  }
+  [ -f "$SCRIPT_DIR/ui/dist/index.html" ] || {
+    echo "error: ui/dist/index.html missing after build; cannot install WebUI assets" >&2
+    exit 1
+  }
+  echo "✓ WebUI bundle ready (ui/dist/)"
+fi
 
 # 3. Create install dirs (including isolated Home scratchpad workspace)
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/workspace" "$BIN_DIR"
@@ -96,6 +108,32 @@ WEB_BIN="$SCRIPT_DIR/kervan-core/target/release/kervan-web"
 bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
 rm -f "$BIN_DIR/kervan-web" && ln -sf "$INSTALL_DIR/bin/kervan-web" "$BIN_DIR/kervan-web"
 echo "✓ Rust binary kervan-web → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-web"
+
+if [ -d "$SCRIPT_DIR/ui/dist" ]; then
+  UI_DEST="$INSTALL_DIR/web/ui"
+  UI_STAGE="$INSTALL_DIR/web/.ui.stage.$$"
+  UI_PREV="$INSTALL_DIR/web/.ui.prev"
+  mkdir -p "$INSTALL_DIR/web"
+  rm -rf "$UI_STAGE" "$UI_PREV"
+  cp -R "$SCRIPT_DIR/ui/dist" "$UI_STAGE"
+  chmod -R go-w "$UI_STAGE" 2>/dev/null || true
+  [ -f "$UI_STAGE/index.html" ] || {
+    rm -rf "$UI_STAGE"
+    echo "error: staged ui/dist is missing index.html" >&2
+    exit 1
+  }
+  if [ -d "$UI_DEST" ]; then
+    mv "$UI_DEST" "$UI_PREV"
+  fi
+  if ! mv "$UI_STAGE" "$UI_DEST"; then
+    [ -d "$UI_PREV" ] && mv "$UI_PREV" "$UI_DEST"
+    rm -rf "$UI_STAGE"
+    echo "error: failed to move staged WebUI bundle into $UI_DEST" >&2
+    exit 1
+  fi
+  rm -rf "$UI_PREV"
+  echo "✓ WebUI bundle → $UI_DEST"
+fi
 
 # 5. Copy workspace packages (ts-ipc and gateways). The copy rules and the
 # prune that keeps the destination from accumulating files the repo no longer
