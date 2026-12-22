@@ -6,6 +6,7 @@
  * The chart is pure CSS bars with a text alternative for screen readers.
  */
 import { For, Show, useContext } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { chartBarHeight } from "./chart";
 import { arr, field, recItems, str } from "./fields";
 import { SmartUIContext } from "./context";
@@ -50,9 +51,11 @@ export function Status(props: { node: SpecNode }) {
 }
 
 export function List(props: { node: SpecNode }) {
-  const Tag = field(props.node, "ordered") ? "ol" : "ul";
   return (
-    <Tag class="sui-list">
+    <Dynamic
+      component={field(props.node, "ordered") ? "ol" : "ul"}
+      class="sui-list"
+    >
       <For each={arr(field(props.node, "items"))}>
         {(it) => {
           const o =
@@ -74,7 +77,7 @@ export function List(props: { node: SpecNode }) {
           );
         }}
       </For>
-    </Tag>
+    </Dynamic>
   );
 }
 
