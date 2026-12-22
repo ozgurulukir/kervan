@@ -3,15 +3,17 @@
  *
  * Three versions must move together; any bump can silently break the
  * handshake until the patches are regenerated:
- *   - @whiskeysockets/baileys 7.2.1  (gateways/whatsapp/package.json)
+ *   - @whiskeysockets/baileys 7.2.4  (gateways/whatsapp/package.json)
  *   - libsignal 7.0.1                (root package.json `overrides`)
  *   - the two patches in gateways/whatsapp/patches/ (baileys + libsignal),
  *     applied by patch-package through this postinstall script.
  *
- * The 7.0.2 -> 7.2.1 bump regenerated both patches (#1179): upstream now
- * declares libsignal ^7.0.1, and libsignal 7 ships both CJS and ESM crypto
- * builds, so the patch covers dist/cjs and dist/esm. The override stays an
- * exact pin instead of upstream's range: a floating libsignal could resolve
+ * The 7.2.1 -> 7.2.4 bump regenerated the baileys patch (libsignal
+ * unchanged). The 7.0.2 -> 7.2.1 bump regenerated both patches
+ * (#1179): upstream now declares libsignal ^7.0.1, and libsignal 7
+ * ships both CJS and ESM crypto builds, so the patch covers dist/cjs
+ * and dist/esm. The override stays an exact pin instead of upstream's
+ * range: a floating libsignal could resolve
  * a different build layout with no manifest change, and the patches would
  * silently stop applying — the mismatch this script exists to prevent. Even
  * if the override is later widened, keep its rationale here and regenerate
@@ -73,7 +75,7 @@ const patchDir = path.join(path.relative(workspaceRoot, pkgDir), "patches");
 // patch-package is not idempotent: re-applying to an already-patched tree
 // fails and would abort npm install. Both patches are applied by the same
 // invocation, so the Baileys shim is a reliable "already patched" marker.
-// Baileys 7.2.1 still installs at lib/Utils/_aes_cbc_shim.js.
+// Baileys 7.2.4 still installs at lib/Utils/_aes_cbc_shim.js.
 const baileysShim = path.join(
   workspaceRoot,
   "node_modules",
