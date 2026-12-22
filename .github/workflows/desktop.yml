@@ -2,6 +2,10 @@ name: Desktop shell
 
 on:
   push:
+    # Tag pushes build the release bundles the attach-release job below puts
+    # on the GitHub Release (#1278). The release commit bumps Cargo.toml /
+    # Cargo.lock, so it satisfies the paths filter on the tag push too.
+    tags: ["v*.*.*"]
     paths:
       - "kervan-desktop/**"
       - "ui/**"
@@ -62,3 +66,50 @@ jobs:
           name: kervan-desktop-${{ matrix.os }}
           path: kervan-core/target/release/bundle/**
           if-no-files-found: error
+
+  # Tag-only (#1278): attach the desktop bundles (.deb/.rpm/.dmg/.msi/NSIS
+  # installer, plus the macOS .app zipped - gh release upload takes files,
+  # not directory bundles) to the GitHub Release the ci.yml release legs
+  # create. Separate job so `contents: write` never applies to the build
+  # legs above. The release may not exist yet (ci.yml's release-build waits
+  # on the full check/test jobs), so wait briefly, then create it here if
+  # needed; a create racing ci.yml degrades to upload --clobber.
+  attach-release:
+    name: "Attach desktop bundles to GitHub Release"
+    runs-on: ubuntu-latest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download desktop bundles
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: desktop-bundles
+          pattern: kervan-desktop-*
+          merge-multiple: true
+      - name: Attach desktop bundles to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          find desktop-bundles -name '*.app' -type d -print0 | while IFS= read -r -d '' app; do
+            zip -qr "${app}.zip" "$app"
+          done
+          mapfile -t assets < <(find desktop-bundles -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.app.zip' \) ! -path '*.app/*' | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "error: no desktop bundles found under desktop-bundles/" >&2
+            exit 1
+          fi
+          for _ in $(seq 1 30); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then break; fi
+            sleep 10
+          done
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "Kervan $GITHUB_REF_NAME" --generate-notes \
+              || gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          fi

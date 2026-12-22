@@ -2,7 +2,9 @@
 #
 # Bundles the release binaries + pre-bundled CLI + the first-party skills into
 # dist/kervan-<ver>-x86_64-windows.zip:
-#   kervan-core.exe + kervan-team.exe + kervan-web.exe + kervan.mjs + INSTALL.txt + skills\
+#   kervan-core.exe + kervan-team.exe + kervan-web.exe + kervan.mjs +
+#   INSTALL.txt + skills\ + web\ui\  (#1278: the same server archive layout
+#   the Linux/macOS tarballs and scripts/install-release.ps1 consume)
 # The version is read from kervan-core/Cargo.toml (single source of truth).
 #
 # Zip layout (#372): the built-in skills are staged as `skills\` at the zip
@@ -31,6 +33,7 @@ $coreExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-core.exe'
 $teamExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-team.exe'
 $webExe  = Join-Path $RepoPath 'kervan-core\target\release\kervan-web.exe'
 $mjs     = Join-Path $RepoPath 'ts-ipc\dist\kervan.mjs'
+$uiDist  = Join-Path $RepoPath 'ui\dist'
 $skills  = Join-Path $RepoPath '.kervan\skills'
 $distDir = Join-Path $RepoPath 'dist'
 
@@ -45,6 +48,12 @@ foreach ($f in $coreExe, $teamExe, $webExe, $mjs) {
 # advertises zero skills (and the team rubric then dangles Skill references).
 if (-not (Test-Path -LiteralPath $skills -PathType Container)) {
     Write-Error "Missing bundled skills tree: $skills - the repo's .kervan\skills must ship in the zip."
+    exit 1
+}
+# #1278: kervan-web serves the built UI bundle from web\ui; a zip without it
+# ships a web gateway that answers 404 for every asset.
+if (-not (Test-Path -LiteralPath (Join-Path $uiDist 'index.html') -PathType Leaf)) {
+    Write-Error "Missing WebUI bundle: $uiDist\index.html - build first (npm run build:ui)."
     exit 1
 }
 $skillDirs = @(Get-ChildItem -LiteralPath $skills -Directory | Where-Object { -not $_.Name.StartsWith('.') })
@@ -104,6 +113,10 @@ try {
     Copy-Item $teamExe $staging
     Copy-Item $webExe $staging
     Copy-Item $mjs (Join-Path $staging 'kervan.mjs')
+    # web\ui\ at the zip root next to the binaries (#1278) - the layout
+    # scripts/install-release.ps1 stages into $KERVAN_HOME\web\ui.
+    New-Item -ItemType Directory -Path (Join-Path $staging 'web') | Out-Null
+    Copy-Item -LiteralPath $uiDist -Destination (Join-Path $staging 'web\ui') -Recurse -Force
     # `skills\` at the zip root (NOT nested under a subdir): install.ps1 points
     # --source straight at it. The marker file (.kervan-bundled.json) is NOT part
     # of the repo tree - the target install writes it.
@@ -114,7 +127,8 @@ Kervan v$ver - Windows x86_64
 ==============================
 
 Contents: kervan-core.exe (daemon), kervan-team.exe, kervan-web.exe (web
-          gateway), kervan.mjs (CLI), skills\ (the first-party built-in skills).
+          gateway), kervan.mjs (CLI), skills\ (the first-party built-in
+          skills), web\ui\ (the built WebUI bundle kervan-web.exe serves).
 
 Built-in skills (#372): install.ps1 runs
   kervan-core.exe skills install --bundled --source <extracted>\skills
