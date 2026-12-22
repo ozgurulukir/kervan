@@ -62,6 +62,19 @@ fn classify_frame_rejects_frames_without_a_string_method() {
     );
 }
 
+/// Unique socket path inside `dir`. On Windows the pipe name derives from
+/// the file name alone (`\\.\pipe\kervan-<file_name>`), so a fixed name
+/// collides across parallel tests (second bind: PermissionDenied); the
+/// tempdir's random basename keeps each test's pipe distinct.
+fn unique_socket_path(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let stem = dir
+        .path()
+        .file_name()
+        .expect("tempdir has a file name")
+        .to_string_lossy();
+    dir.path().join(format!("kervan-{stem}.sock"))
+}
+
 /// Hermetic round-trip: a fake daemon on a tempdir socket answers one
 /// request and pushes one notification; the bridge must surface both, in
 /// order, on its frame channel. Never touches a real daemon or state root.
@@ -71,7 +84,7 @@ async fn bridge_relays_request_responses_and_notifications() {
     use kervan_core::ipc::server::IpcConnection;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let socket = dir.path().join("kervan-test.sock");
+    let socket = unique_socket_path(&dir);
     let listener = kervan_core::platform::ipc::bind(&socket).expect("bind fake daemon socket");
     let server_socket = socket.clone();
     let server = tokio::spawn(async move {
