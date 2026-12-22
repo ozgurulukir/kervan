@@ -1,14 +1,16 @@
 import type { WireFrame } from "./types";
 
+const decoder = new TextDecoder();
+
 /** Decode one WebSocket text/binary payload into a typed frame envelope. */
 export function parseWireFrame(data: unknown): WireFrame | null {
   let text: string;
   if (typeof data === "string") {
     text = data;
   } else if (data instanceof ArrayBuffer) {
-    text = new TextDecoder().decode(data);
+    text = decoder.decode(data);
   } else if (ArrayBuffer.isView(data)) {
-    text = new TextDecoder().decode(data);
+    text = decoder.decode(data);
   } else {
     return null;
   }

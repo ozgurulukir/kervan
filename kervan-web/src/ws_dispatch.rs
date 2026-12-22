@@ -5,7 +5,7 @@
 //! any IPC call; disallowed methods never reach the daemon. The IPC call is an
 //! injected async closure so the gate can be tested without a daemon.
 
-use crate::mailbox_api::{is_mailbox_method, sanitize_mailbox_params, MailboxMethod};
+use crate::mailbox_api::{sanitize_mailbox_params, MailboxMethod};
 use crate::mailbox_response::normalize_mailbox_result;
 use crate::rpc_allowlist::is_rpc_method_allowed;
 use crate::rpc_params::sanitize_rpc_params;
@@ -80,7 +80,10 @@ where
     F: FnOnce(&str, Option<Value>) -> Fut,
     Fut: Future<Output = Result<Value, String>>,
 {
-    let Some(name) = method.as_str().filter(|name| is_mailbox_method(name)) else {
+    let Some((name, parsed)) = method
+        .as_str()
+        .and_then(|name| MailboxMethod::parse(name).map(|parsed| (name, parsed)))
+    else {
         warn(&format!(
             "[web-auth] rejected mailbox method: {}",
             sanitize_method_for_log(method)
@@ -91,7 +94,6 @@ where
             Some("Unsupported mailbox method".to_owned()),
         );
     };
-    let parsed = MailboxMethod::parse(name).expect("checked by is_mailbox_method");
     let sanitized = match sanitize_mailbox_params(parsed, params) {
         Ok(sanitized) => sanitized,
         Err(error) => {

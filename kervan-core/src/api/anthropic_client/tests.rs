@@ -357,3 +357,94 @@ fn crlf_framed_events_are_parsed_without_stalling() {
     assert!(matches!(second, ApiStreamEvent::Ping));
     assert!(buffer.is_empty(), "CRLF separators must be fully consumed");
 }
+
+fn collect_sse(chunks: Vec<Vec<u8>>) -> Vec<Result<ApiStreamEvent, ApiError>> {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    let items: Vec<Result<Bytes, reqwest::Error>> =
+        chunks.into_iter().map(|c| Ok(Bytes::from(c))).collect();
+    let mut stream = SseStream::new(futures::stream::iter(items));
+    futures::executor::block_on(async move {
+        let mut out = Vec::new();
+        while let Some(event) = stream.next().await {
+            out.push(event);
+        }
+        out
+    })
+}
+
+/// #1285: an invalid byte must not stop decoding the rest of the same chunk.
+#[test]
+fn invalid_byte_does_not_drop_complete_event_in_same_chunk() {
+    let mut chunk = b"\xff".to_vec();
+    chunk.extend_from_slice(b"data: {\"type\":\"ping\"}\n\n");
+    let events = collect_sse(vec![chunk]);
+    assert_eq!(events.len(), 1, "valid tail after invalid byte must decode");
+    assert!(matches!(events[0], Ok(ApiStreamEvent::Ping)));
+}
+
+/// #1285: the same recovery must hold when EOF follows the invalid byte
+/// immediately, with no subsequent chunk to flush pending bytes.
+#[test]
+fn invalid_byte_does_not_drop_complete_event_at_eof() {
+    let mut chunk = b"\xff".to_vec();
+    chunk.extend_from_slice(br#"data: {"type":"message_stop"}"#);
+    let events = collect_sse(vec![chunk]);
+    assert_eq!(events.len(), 1, "trailing valid event must survive EOF");
+    assert!(matches!(events[0], Ok(ApiStreamEvent::MessageStop)));
+}
+
+/// #1285: recovery in one chunk must not corrupt events in later chunks.
+#[test]
+fn invalid_byte_recovery_continues_into_subsequent_chunks() {
+    let mut first = b"\xff".to_vec();
+    first.extend_from_slice(b"data: {\"type\":\"ping\"}\n\n");
+    let events = collect_sse(vec![
+        first,
+        b"data: {\"type\":\"message_stop\"}\n\n".to_vec(),
+    ]);
+    assert_eq!(events.len(), 2);
+    assert!(matches!(events[0], Ok(ApiStreamEvent::Ping)));
+    assert!(matches!(events[1], Ok(ApiStreamEvent::MessageStop)));
+}
+
+/// #1285: an incomplete UTF-8 tail at EOF must not swallow a preceding
+/// complete event.
+#[test]
+fn eof_incomplete_utf8_tail_does_not_drop_preceding_event() {
+    let mut chunk = b"data: {\"type\":\"message_stop\"}\n\n".to_vec();
+    chunk.extend_from_slice(b"\xc3");
+    let events = collect_sse(vec![chunk]);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0], Ok(ApiStreamEvent::MessageStop)));
+}
+
+/// #1285: a long invalid-byte stream must not accumulate pending bytes or
+/// prevent a later valid event from parsing.
+#[test]
+fn invalid_byte_stream_does_not_stall_later_events() {
+    let mut junk = vec![0xFFu8; 100_000];
+    junk.extend_from_slice(b"data: {\"type\":\"ping\"}\n\n");
+    let events = collect_sse(vec![junk]);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0], Ok(ApiStreamEvent::Ping)));
+}
+
+/// #1285: multi-line `data:` fields join with `\n` per the SSE wire format.
+#[test]
+fn multiline_data_block_joins_with_newline() {
+    let mut buffer = "data: {\"type\":\ndata: \"ping\"}\n\n".to_string();
+    let event = parse_next_sse_event(&mut buffer, &WireScrubber::default())
+        .expect("event")
+        .expect("ok");
+    assert!(matches!(event, ApiStreamEvent::Ping));
+    assert!(buffer.is_empty());
+}
+
+/// #1285: multi-line `data:` blocks also join on the EOF flush path.
+#[test]
+fn multiline_data_block_at_eof_joins_with_newline() {
+    let events = collect_sse(vec![b"data: {\"type\":\ndata: \"message_stop\"}".to_vec()]);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0], Ok(ApiStreamEvent::MessageStop)));
+}

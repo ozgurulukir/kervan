@@ -244,4 +244,52 @@ describe("/projects gateway bridge (#868, #869)", () => {
       [{ id_prefix: "gone1" }, { id_prefix: "busy" }, { id_prefix: "gone2" }],
     );
   });
+
+  test("tokenizeArgs preserves escaped quotes and unclosed quoted paths (#1291)", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const ipc = client(
+      {
+        "trust.add": { entry: { canonical_path: '/tmp/with "q" dir' } },
+        projectsNew: { project: { id: "p3" }, session_id: "s3" },
+      },
+      calls,
+    );
+    await handleGatewayProjects(
+      'new "/tmp/with \\"q\\" dir" --trust',
+      ipc,
+      fmt,
+      formatError,
+      { ...state },
+    );
+    assert.equal(calls[0].method, "trust.add");
+    assert.equal((calls[0].params as any).path, '/tmp/with "q" dir');
+
+    const unclosedCalls: Array<{ method: string; params?: unknown }> = [];
+    const unclosedIpc = client(
+      { projectsNew: { project: { id: "p4" }, session_id: "s4" } },
+      unclosedCalls,
+    );
+    await handleGatewayProjects(
+      'new "/tmp/unclosed dir',
+      unclosedIpc,
+      fmt,
+      formatError,
+      { ...state },
+    );
+    assert.equal(unclosedCalls[0].method, "projectsNew");
+    assert.equal((unclosedCalls[0].params as any).cwd, "/tmp/unclosed dir");
+
+    const winCalls: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayProjects(
+      'new "C:\\new\\project"',
+      client(
+        { projectsNew: { project: { id: "p5" }, session_id: "s5" } },
+        winCalls,
+      ),
+      fmt,
+      formatError,
+      { ...state },
+    );
+    assert.equal((winCalls[0].params as any).cwd, "C:\\new\\project");
+  });
 });

@@ -22,9 +22,12 @@ import type {
 export function parseSinceFlag(raw: string, nowMs = Date.now()): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  const safeEpoch = (epoch: number): number | null =>
+    Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
   const dur = /^(\d+)([smhdw])$/i.exec(trimmed);
   if (dur) {
     const qty = Number(dur[1]);
+    if (!Number.isSafeInteger(qty)) return null;
     const unit = dur[2].toLowerCase();
     const mult =
       unit === "s"
@@ -36,13 +39,13 @@ export function parseSinceFlag(raw: string, nowMs = Date.now()): number | null {
             : unit === "d"
               ? 86_400
               : 604_800;
-    return Math.floor(nowMs / 1000) - qty * mult;
+    return safeEpoch(Math.floor(nowMs / 1000) - qty * mult);
   }
   if (/^\d+$/.test(trimmed)) {
-    return Number(trimmed);
+    return safeEpoch(Number(trimmed));
   }
   const parsed = Date.parse(trimmed);
-  return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);
+  return Number.isNaN(parsed) ? null : safeEpoch(Math.floor(parsed / 1000));
 }
 
 /**

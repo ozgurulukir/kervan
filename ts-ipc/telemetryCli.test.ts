@@ -29,6 +29,15 @@ describe("telemetry CLI formatting and helpers", () => {
     assert.equal(parseSinceFlag("   ", fixedNow), null);
   });
 
+  it("rejects unsafe durations, epochs, and pre-epoch dates", () => {
+    const fixedNow = 1_700_000_000_000;
+    assert.equal(parseSinceFlag("999999999999999d", fixedNow), null);
+    assert.equal(parseSinceFlag("999999999999999999999999w", fixedNow), null);
+    assert.equal(parseSinceFlag("9007199254740992", fixedNow), null);
+    assert.equal(parseSinceFlag("1969-12-31T23:59:59Z", fixedNow), null);
+    assert.equal(parseSinceFlag("0", fixedNow), 0);
+  });
+
   it("formats telemetry stats including failed and aborted turn counts", () => {
     const output = stripVTControlCharacters(
       formatTelemetryStats({
@@ -266,6 +275,22 @@ describe("telemetry CLI formatting and helpers", () => {
     assert.throws(
       () => parseTelemetryArgs(["stats", "extra"]),
       /Unexpected argument: 'extra'/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["events", "--cursor", "--json"]),
+      /Missing value for --cursor/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["export", "--out", "--json"]),
+      /Missing value for --out/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["trends", "--days", "9007199254740992"]),
+      /Invalid --days/,
+    );
+    assert.equal(
+      parseTelemetryArgs(["export", "--out=report.json"]).outPath,
+      "report.json",
     );
   });
 

@@ -4,10 +4,10 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub(crate) use ipc::protocol::IPC_PROTOCOL_VERSION;
-use kervan_core::ipc::protocol::JSONRPC_APP_ERROR;
-use kervan_core::ipc::protocol::{JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use kervan_core::ipc::protocol::{
+    JSONRPC_APP_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
+};
+use std::sync::{atomic::AtomicBool, Arc};
 /// Poll interval while waiting for a turn's submit-drain task to finish.
 const SUBMIT_DRAIN_POLL_MS: u64 = 100;
 /// Poll interval for the service supervisor watching the daemon subprocess.
@@ -35,8 +35,7 @@ use engine::query_engine::{EngineServices, QueryEngine, QueryEngineConfig, Think
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
 use ipc::server::{IpcConnection, IpcWriter};
-use permissions::gate::PermissionGate;
-use permissions::PermissionBridge;
+use permissions::{gate::PermissionGate, PermissionBridge};
 use state::manager::StateManager;
 
 /// Shared state cloned into each spawned client task.
@@ -1142,6 +1141,7 @@ fn bootstrap_home_session(model: &str) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    startup::ignore_sigpipe();
     let args: Vec<String> = std::env::args().collect();
 
     // Process-wide subscriber at the entry point: trust/skills load config
@@ -1203,7 +1203,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.get(1).map(|s| s.as_str()) == Some("skills") {
         std::process::exit(skills_cli::handle(&args[2..]).await);
     }
-
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
     let action = match startup::parse_cli_options(&args) {
         Ok(action) => action,

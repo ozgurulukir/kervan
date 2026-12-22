@@ -6,13 +6,13 @@ import { expect, test } from "@playwright/test";
  * and composer reachability must not depend on a live socket.
  */
 test.describe("Kervan shell smoke", () => {
-  test("boots the SolidJS shell with toolbar, rail, and composer", async ({
+  test("boots the SolidJS shell with theme picker, rail, and composer", async ({
     page,
   }) => {
     await page.goto("/");
     await expect(page).toHaveTitle(/Kervan/);
     await expect(page.locator("#root .app-root")).toBeVisible();
-    await expect(page.locator(".app-toolbar select")).toBeVisible();
+    await expect(page.locator("#theme-picker")).toBeVisible();
     await expect(page.locator("#icon-rail")).toBeVisible();
     for (const label of [
       "Model",
