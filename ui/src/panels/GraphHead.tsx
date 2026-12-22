@@ -4,6 +4,7 @@
  * `GraphPanel.tsx` to keep each module inside the 200-line budget.
  */
 import { Show } from "solid-js";
+import { IconCheck, IconPanelRight } from "../components/Icons";
 import type { GraphController } from "./graphController";
 import { sendRpc } from "./panelTransport";
 import type { Transport } from "../transport/types";
@@ -65,13 +66,16 @@ export function GraphHead(props: {
       </Show>
       <span class="graph-head-spacer" />
       <button type="button" onClick={() => graph.setFullWidth((v) => !v)}>
-        {graph.fullWidth() ? "\u25E7 Dock" : "\u25E8 Split"}
+        <IconPanelRight size={13} class="kv-inline-icon" />{" "}
+        {graph.fullWidth() ? "Dock" : "Split"}
       </button>
       <button type="button" onClick={() => graph.exportSvg(props.outputEl())}>
         Export SVG
       </button>
       <button type="button" onClick={() => graph.copyMermaid()}>
-        {graph.copied() ? "\u2713 Copied" : "Copy mermaid"}
+        <Show when={graph.copied()} fallback="Copy mermaid">
+          <IconCheck size={13} class="kv-inline-icon" /> Copied
+        </Show>
       </button>
       <Show when={props.onClose}>
         <button type="button" onClick={() => props.onClose?.()}>

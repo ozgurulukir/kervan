@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { IconLock } from "../../components/Icons";
 import { slashOptionId } from "../slashMenu";
 import type { SlashCommand } from "../slashCommands";
 
@@ -37,7 +38,7 @@ export function SlashMenu(props: SlashMenuProps) {
             </span>
             <Show when={command.privileged}>
               <span class="slash-option-lock" aria-hidden="true">
-                {"\u{1F512}"}
+                <IconLock size={12} />
               </span>
               <span class="slash-option-privileged">(privileged)</span>
             </Show>

@@ -138,9 +138,14 @@ export function AttachmentBar(props: AttachmentBarProps) {
               {(doc, index) => (
                 <div class="preview-doc-wrap">
                   <span class="preview-doc-icon" aria-hidden="true">
-                    {doc.mediaType === "application/pdf"
-                      ? "\u{1F4D5}"
-                      : "\u{1F4D8}"}
+                    <IconFileText
+                      size={14}
+                      class={
+                        doc.mediaType === "application/pdf"
+                          ? "doc-icon-pdf"
+                          : "doc-icon-text"
+                      }
+                    />
                   </span>
                   <span class="preview-doc-info">
                     {doc.file.name + " (" + formatFileSize(doc.file.size) + ")"}
@@ -152,7 +157,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
                     title="Remove attachment"
                     onClick={() => props.store.removeDocument(index())}
                   >
-                    {"\u2715"}
+                    <IconClose size={12} />
                   </button>
                 </div>
               )}
@@ -168,7 +173,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
               aria-label="Dismiss attachment notice"
               onClick={() => props.store.dismissNotice()}
             >
-              {"\u2715"}
+              <IconClose size={12} />
             </button>
           </div>
         </Show>

@@ -76,6 +76,19 @@ body {
   vertical-align: middle;
 }
 
+.kv-inline-icon {
+  vertical-align: -2px;
+  opacity: 0.85;
+}
+
+.doc-icon-pdf {
+  color: var(--red);
+}
+
+.doc-icon-text {
+  color: var(--accent);
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }

@@ -3,6 +3,7 @@ import { KervanMark } from "../../components/Icons";
 import type { ChatController } from "../controller";
 import { STREAM_STICK_THRESHOLD_PX, isNearBottom } from "../streamUx";
 import type { ChatTab } from "../types";
+import { IconBan } from "../../components/Icons";
 import { TranscriptRow } from "./TranscriptRow";
 
 const EMPTY_SUGGESTIONS = [
@@ -139,7 +140,9 @@ export function Transcript(props: TranscriptProps) {
       <Show when={retryOffer()}>
         {(offer) => (
           <div class="msg-retry-row" role="alert">
-            <span>{"\u26D4 " + offer().label}</span>{" "}
+            <span>
+              <IconBan size={13} class="kv-inline-icon" /> {offer().label}
+            </span>{" "}
             <button
               type="button"
               class="msg-retry"

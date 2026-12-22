@@ -6,6 +6,7 @@
  * (its payload already renders below the thread box).
  */
 import { For, Show } from "solid-js";
+import { IconMessageSquare } from "../components/Icons";
 import {
   threadRowModel,
   type MailboxDetailModel,
@@ -79,7 +80,8 @@ export function MailboxReading(props: {
                 class="mailbox-btn"
                 onClick={() => props.onViewThread(model().correlationId)}
               >
-                {"\u{1F9F5} View thread"}
+                <IconMessageSquare size={12} class="kv-inline-icon" /> View
+                thread
               </button>
             </Show>
             <div class="mailbox-thread-box">
@@ -87,7 +89,8 @@ export function MailboxReading(props: {
                 {(msgs) => (
                   <>
                     <div class="mailbox-thread-head">
-                      {"\u{1F9F5} Thread (" +
+                      <IconMessageSquare size={12} class="kv-inline-icon" />{" "}
+                      {"Thread (" +
                         msgs().length +
                         " message" +
                         (msgs().length === 1 ? "" : "s") +

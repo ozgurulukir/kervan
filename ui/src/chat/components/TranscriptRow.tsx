@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { IconFileText, IconHistory, IconZap } from "../../components/Icons";
 import { BlockView } from "./BlockView";
 import type { PermissionDecision, TrustChoice } from "../cardActions";
 import type { ChatRow, ChatTab, HistoryMessage } from "../types";
@@ -60,7 +61,9 @@ export function TranscriptRow(props: TranscriptRowProps) {
               <div class="user-docs">
                 <For each={row().docs ?? []}>
                   {(doc) => (
-                    <span class="user-doc-tag">{"\u{1F4C4} " + doc}</span>
+                    <span class="user-doc-tag">
+                      <IconFileText size={12} class="kv-inline-icon" /> {doc}
+                    </span>
                   )}
                 </For>
               </div>
@@ -83,7 +86,8 @@ export function TranscriptRow(props: TranscriptRowProps) {
         {(row) => (
           <div class="msg assistant history">
             <div class="msg-header">
-              {"\u{1F4DC} History (" +
+              <IconHistory size={12} class="kv-inline-icon" />{" "}
+              {"History (" +
                 String(row().count ?? "") +
                 "/" +
                 String(row().total ?? "") +
@@ -99,9 +103,23 @@ export function TranscriptRow(props: TranscriptRowProps) {
                         : "") +
                         " " +
                         historyRole(message)}
-                      {Array.isArray(message.tools) && message.tools.length
-                        ? " \u26A1" + message.tools.length
-                        : ""}
+                      <Show
+                        when={
+                          Array.isArray(message.tools)
+                            ? message.tools.length
+                            : 0
+                        }
+                      >
+                        {(count) => (
+                          <>
+                            {" "}
+                            <span class="history-tools">
+                              <IconZap size={11} class="kv-inline-icon" />
+                              {count()}
+                            </span>
+                          </>
+                        )}
+                      </Show>
                     </span>
                     <div class="history-text">{historyText(message)}</div>
                   </div>

@@ -7,6 +7,7 @@
  * lines render as text nodes — no HTML parsing of model output.
  */
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { IconCheck, IconDiff } from "../components/Icons";
 import {
   diffFileSections,
   diffOpenIndex,
@@ -49,10 +50,21 @@ export function DiffPanel(props: {
     <div class="diff-panel">
       <div class="diff-head">
         <span class="diff-title">
-          {props.title ?? "\u{1F4C4} Diff Preview"}
+          <Show
+            when={props.title}
+            fallback={
+              <>
+                <IconDiff size={14} class="kv-inline-icon" /> Diff Preview
+              </>
+            }
+          >
+            {props.title}
+          </Show>
         </span>
         <button type="button" class="btn-secondary" onClick={copyDiff}>
-          {copied() ? "\u2713 Copied!" : "Copy diff"}
+          <Show when={copied()} fallback="Copy diff">
+            <IconCheck size={13} class="kv-inline-icon" /> Copied!
+          </Show>
         </button>
         <Show when={props.onClose}>
           <button

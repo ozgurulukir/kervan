@@ -1,4 +1,11 @@
 import { Show } from "solid-js";
+import {
+  IconAlertTriangle,
+  IconMessageSquare,
+  IconRepeat,
+  IconXCircle,
+  IconZap,
+} from "../../components/Icons";
 import type { PermissionDecision, TrustChoice } from "../cardActions";
 import { fmtTok } from "../format";
 import type { AssistantBlock, ChatTab } from "../types";
@@ -42,7 +49,8 @@ export function BlockView(props: BlockViewProps) {
         {(value) => (
           <details class="thinking-block" open={value().active}>
             <summary>
-              {value().active ? "\u{1F4AD} Thinking..." : "\u{1F4AD} Thought"}{" "}
+              <IconMessageSquare size={12} class="kv-inline-icon" />{" "}
+              {value().active ? "Thinking..." : "Thought"}{" "}
               {"(" + Math.round(value().text.length / 4) + " tok)"}
             </summary>
             <div class="thinking-body">{value().text}</div>
@@ -81,10 +89,16 @@ export function BlockView(props: BlockViewProps) {
       <Show when={loop()}>
         {(value) => (
           <div class="loop-header">
-            {"\u{1F504} loop " + value().loop}
-            {value().toolCount !== undefined
-              ? " (" + value().toolCount + " tools)"
-              : ""}
+            <span class="loop-header-badge">
+              <IconRepeat size={12} class="loop-header-icon" />
+              <span>{"Loop " + value().loop}</span>
+              <Show when={value().toolCount !== undefined}>
+                <span class="loop-header-count">
+                  {value().toolCount +
+                    (value().toolCount === 1 ? " tool" : " tools")}
+                </span>
+              </Show>
+            </span>
           </div>
         )}
       </Show>
@@ -93,8 +107,8 @@ export function BlockView(props: BlockViewProps) {
           <div class="stats-bar">
             <Show when={value().stats.toolCount > 0}>
               <span class="stat stat-tools">
-                {"\u26A1 " +
-                  value().stats.toolCount +
+                <IconZap size={12} class="kv-inline-icon" />{" "}
+                {value().stats.toolCount +
                   (value().stats.toolCount === 1 ? " tool" : " tools")}
               </span>
             </Show>
@@ -127,14 +141,16 @@ export function BlockView(props: BlockViewProps) {
       <Show when={error()}>
         {(value) => (
           <div class="msg-error">
-            {"\u2717 [" + value().code + "] " + value().message}
+            <IconXCircle size={13} class="kv-inline-icon" />{" "}
+            {"[" + value().code + "] " + value().message}
           </div>
         )}
       </Show>
       <Show when={fallback()}>
         {(value) => (
           <div class="msg-warning">
-            {"\u26A0 " + value().from + " \u2192 " + value().to}
+            <IconAlertTriangle size={13} class="kv-inline-icon" />{" "}
+            {value().from + " \u2192 " + value().to}
           </div>
         )}
       </Show>

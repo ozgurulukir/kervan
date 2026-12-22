@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { IconAlertTriangle, IconProjects } from "../../components/Icons";
 import { psSummary } from "../toolCards";
 import type { PermissionCardState } from "../types";
 import type { PermissionDecision } from "../cardActions";
@@ -18,10 +19,14 @@ export function PermissionCard(props: PermissionCardProps) {
       role="alert"
       aria-label={"Permission: " + card().toolName}
     >
-      <div class="perm-title">{"\u26A0 Permission: " + card().toolName}</div>
+      <div class="perm-title">
+        <IconAlertTriangle size={14} class="kv-inline-icon" />{" "}
+        {"Permission: " + card().toolName}
+      </div>
       <Show when={card().targetPath}>
         <div class="perm-target">
-          {"\u{1F3AF} " + card().targetPath + " (outside project dirs)"}
+          <IconProjects size={13} class="kv-inline-icon" />{" "}
+          {card().targetPath + " (outside project dirs)"}
         </div>
       </Show>
       <div class="perm-summary">{psSummary(card().input)}</div>
@@ -29,7 +34,8 @@ export function PermissionCard(props: PermissionCardProps) {
         when={card().decision === undefined}
         fallback={
           <div class="perm-decision">
-            {"\u26A0 " + card().toolName + ": " + card().decision}
+            <IconAlertTriangle size={13} class="kv-inline-icon" />{" "}
+            {card().toolName + ": " + card().decision}
           </div>
         }
       >

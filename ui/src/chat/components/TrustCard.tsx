@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { IconProjects, IconShield } from "../../components/Icons";
 import type { TrustCardState } from "../types";
 import type { TrustChoice } from "../cardActions";
 
@@ -19,13 +20,16 @@ export function TrustCard(props: TrustCardProps) {
       aria-label="Workspace trust required"
       data-ws-key={card().key}
     >
-      <div class="perm-title">{"\u{1F6E1}\uFE0F Workspace trust required"}</div>
+      <div class="perm-title">
+        <IconShield size={14} class="kv-inline-icon" />{" "}
+        {"Workspace trust required"}
+      </div>
       <div class="trust-desc">
         Kervan can read and write files in this folder, run commands, access the
         network, and start agent teams.
       </div>
       <div class="trust-path">
-        {"\u{1F4C2} "}
+        <IconProjects size={13} class="kv-inline-icon" />{" "}
         <code>{card().canonicalPath || card().cwd || ""}</code>
       </div>
       <Show when={sha()}>
@@ -35,9 +39,8 @@ export function TrustCard(props: TrustCardProps) {
         when={card().decided === undefined}
         fallback={
           <div class="trust-decision">
-            {"\u{1F6E1}\uFE0F Workspace trust: " +
-              card().decided +
-              " sent\u2026"}
+            <IconShield size={13} class="kv-inline-icon" />{" "}
+            {"Workspace trust: " + card().decided + " sent\u2026"}
           </div>
         }
       >

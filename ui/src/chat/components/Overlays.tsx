@@ -1,4 +1,5 @@
 import { onCleanup, onMount } from "solid-js";
+import { IconClose } from "../../components/Icons";
 
 export interface ImageModalProps {
   src: string;
@@ -47,7 +48,7 @@ export function ImageModal(props: ImageModalProps) {
         aria-label="Close image"
         onClick={() => props.onClose()}
       >
-        {"\u00D7"}
+        <IconClose size={16} />
       </button>
     </div>
   );
@@ -73,7 +74,7 @@ export function DiffPreviewPanel(props: {
           aria-label="Close diff preview"
           onClick={() => props.onClose()}
         >
-          {"\u2715"}
+          <IconClose size={14} />
         </button>
       </div>
       <pre id="diff-content" class="diff-content">

@@ -4,6 +4,7 @@
  * the legacy "unavailable" lines instead of throwing.
  */
 import { For, Show } from "solid-js";
+import { IconAlertTriangle } from "../components/Icons";
 import {
   journalStatModels,
   peerHealthModel,
@@ -18,7 +19,11 @@ export function MailboxHealthView(props: {
     <div class="mailbox-health">
       <Show
         when={!props.error}
-        fallback={<div class="mailbox-empty">{"\u26A0 " + props.error}</div>}
+        fallback={
+          <div class="mailbox-empty">
+            <IconAlertTriangle size={13} class="kv-inline-icon" /> {props.error}
+          </div>
+        }
       >
         <Show
           when={props.health}
