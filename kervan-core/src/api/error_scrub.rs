@@ -49,17 +49,19 @@ mod tests {
     /// `KervanConfig::wire_secret_values()` can redact it (#1220).
     const CONFIGURED_SECRET: &str = "corp-internal-token-9f3a2b";
 
-    /// Ephemeral local endpoint that reflects a secret in a 400 body. No state
-    /// files and no real `~/.kervan` are touched.
-    fn spawn_400_echo_server(body: String) -> String {
+    /// Ephemeral local endpoint that reflects a secret in a response body.
+    /// No state files and no real `~/.kervan` are touched.
+    fn spawn_echo_server(status_line: &str, content_type: &str, body: String) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
         let addr = listener.local_addr().expect("local addr");
+        let status_line = status_line.to_string();
+        let content_type = content_type.to_string();
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buf = [0u8; 8192];
                 let _ = stream.read(&mut buf);
                 let resp = format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -69,6 +71,10 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    fn spawn_400_echo_server(body: String) -> String {
+        spawn_echo_server("400 Bad Request", "text/plain", body)
     }
 
     /// Build the scrubber exactly as the daemon does: from the loaded config's
@@ -142,6 +148,54 @@ mod tests {
             Err(err) => err,
         };
         assert!(matches!(err, ApiError::BadRequest { .. }));
+        assert_scrubbed(&err);
+    }
+
+    /// #1250: a mid-stream `error` frame on an HTTP-200 SSE stream must not
+    /// carry a configured exact secret into `ApiError` (and thus IPC).
+    #[tokio::test]
+    async fn anthropic_sse_error_frame_redacts_configured_secret() {
+        use futures::StreamExt;
+        let frame = format!(
+            "data: {{\"error\":{{\"code\":\"bad_request\",\"message\":\"rejected {CONFIGURED_SECRET}\"}}}}\n\n"
+        );
+        let base_url = spawn_echo_server("200 OK", "text/event-stream", frame);
+        let client = AnthropicClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some(base_url),
+            api_path: None,
+        })
+        .with_scrubber(configured_scrubber());
+        let mut stream = client
+            .create_message_stream(test_request())
+            .await
+            .expect("200 SSE stream");
+        let err = stream.next().await.expect("error frame").unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest { .. }));
+        assert_scrubbed(&err);
+    }
+
+    /// #1250: same mid-stream leak through the OpenAI-shaped top-level
+    /// `error` chunk (HTTP 200).
+    #[tokio::test]
+    async fn openai_sse_error_frame_redacts_configured_secret() {
+        use futures::StreamExt;
+        let frame = format!(
+            "data: {{\"error\":{{\"code\":\"bad_request\",\"message\":\"rejected {CONFIGURED_SECRET}\"}}}}\n\n"
+        );
+        let base_url = spawn_echo_server("200 OK", "text/event-stream", frame);
+        let client = OpenAiClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some(base_url),
+            api_path: None,
+        })
+        .with_scrubber(configured_scrubber());
+        let mut stream = client
+            .create_message_stream(test_request())
+            .await
+            .expect("200 SSE stream");
+        let err = stream.next().await.expect("error frame").unwrap_err();
+        assert!(matches!(err, ApiError::HttpError { status: 502, .. }));
         assert_scrubbed(&err);
     }
 

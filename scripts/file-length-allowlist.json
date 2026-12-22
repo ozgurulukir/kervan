@@ -31,6 +31,10 @@
     "max": 356,
     "reason": "Install the Rust kervan-web binary and retire the tsx launcher (#1235)"
   },
+  "kervan-core/src/api/error_scrub.rs": {
+    "max": 311,
+    "reason": "local SSE server regression tests for mid-stream error-frame scrubbing in both adapters (#1250)"
+  },
   "kervan-core/src/api/fallback.rs": {
     "max": 370,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"

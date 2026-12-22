@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 
 use super::super::protocol::{ApiError, ApiStreamEvent};
 use super::normalize::{emit_normalized, NormalizedEvent, Normalizer};
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Hard cap on a single SSE frame buffer. A provider that never emits a frame
 /// separator must not grow this without bound (issue #437).
@@ -45,6 +46,13 @@ impl OpenAiSseStream {
             pending_events: Vec::new(),
             pending_bytes: Vec::new(),
         }
+    }
+
+    /// Install the daemon's configured scrubber so a mid-stream provider
+    /// `error.message` cannot carry an exact secret into `ApiError` (#1250).
+    pub(crate) fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
+        self.normalizer.scrubber = scrubber;
+        self
     }
 
     /// Parse one OpenAI SSE chunk: normalize it, then emit boundary

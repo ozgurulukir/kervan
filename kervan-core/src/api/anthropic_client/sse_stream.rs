@@ -8,7 +8,9 @@ use futures::stream::Stream;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use super::super::error_scrub::scrub_error_body;
 use super::super::protocol::{ApiError, ApiStreamEvent};
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Hard cap on a single SSE frame buffer. A provider that never emits a frame
 /// separator must not grow this without bound (#525).
@@ -19,6 +21,10 @@ const MAX_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// An async stream that parses SSE events from a reqwest response body.
 pub struct SseStream {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
+    /// Configured-secret scrubber for mid-stream provider error frames
+    /// (#1250): an HTTP-200 `error` object must not carry a configured
+    /// exact secret into `ApiError`/IPC verbatim.
+    scrubber: WireScrubber,
     buffer: String,
     /// Holds incomplete UTF-8 bytes from the previous chunk boundary.
     pending_bytes: Vec<u8>,
@@ -34,10 +40,17 @@ impl SseStream {
     ) -> Self {
         Self {
             inner: Box::pin(byte_stream),
+            scrubber: WireScrubber::default(),
             buffer: String::new(),
             pending_bytes: Vec::new(),
             eof_reached: false,
         }
+    }
+
+    /// Install the daemon's configured scrubber (see `AnthropicClient`).
+    pub(crate) fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
+        self.scrubber = scrubber;
+        self
     }
 }
 
@@ -49,7 +62,7 @@ impl Stream for SseStream {
 
         loop {
             // Try to extract a complete SSE event from the buffer
-            if let Some(event) = parse_next_sse_event(&mut this.buffer) {
+            if let Some(event) = parse_next_sse_event(&mut this.buffer, &this.scrubber) {
                 return Poll::Ready(Some(event));
             }
             if this.eof_reached {
@@ -120,7 +133,7 @@ impl Stream for SseStream {
                     // any later poll from re-reading the byte stream.
                     this.eof_reached = true;
                     let leftover = std::mem::take(&mut this.buffer);
-                    return Poll::Ready(flush_trailing_event(&leftover));
+                    return Poll::Ready(flush_trailing_event(&leftover, &this.scrubber));
                 }
                 Poll::Pending => {
                     return Poll::Pending;
@@ -148,17 +161,21 @@ fn find_event_separator(buffer: &str) -> Option<(usize, usize)> {
 /// Returns None if no complete event is available yet.
 pub(super) fn parse_next_sse_event(
     buffer: &mut String,
+    scrubber: &WireScrubber,
 ) -> Option<Result<ApiStreamEvent, ApiError>> {
     let (event_end, separator_len) = find_event_separator(buffer)?;
     let event_block = buffer[..event_end].to_string();
     *buffer = buffer[event_end + separator_len..].to_string();
-    parse_event_block(&event_block)
+    parse_event_block(&event_block, scrubber)
 }
 
 /// Parse one already-delimited event block. Shared by the normal separator
 /// path and the EOF flush so both swallow `[DONE]` and event-type lines and
 /// surface provider error objects identically.
-fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiError>> {
+fn parse_event_block(
+    event_block: &str,
+    scrubber: &WireScrubber,
+) -> Option<Result<ApiStreamEvent, ApiError>> {
     let mut data_line: Option<&str> = None;
 
     for line in event_block.lines() {
@@ -196,9 +213,10 @@ fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiErro
                 .get("message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Unknown API error");
-            return Some(Err(ApiError::BadRequest {
-                message: format!("{}: {}", code, message),
-            }));
+            // Scrub the whole "code: message" text (#1250) so neither field
+            // can carry a configured exact secret into `ApiError`.
+            let message = scrub_error_body(scrubber, &format!("{}: {}", code, message));
+            return Some(Err(ApiError::BadRequest { message }));
         }
     }
 
@@ -207,7 +225,8 @@ fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiErro
         Ok(event) => Some(Ok(event)),
         Err(e) => Some(Err(ApiError::ParseError(format!(
             "Failed to parse SSE event JSON: {} (data: {})",
-            e, data
+            e,
+            scrub_error_body(scrubber, data)
         )))),
     }
 }
@@ -216,7 +235,10 @@ fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiErro
 /// mid-JSON is a fragment and is dropped; complete JSON — including provider
 /// errors — is parsed identically to separator-delimited events. `[DONE]` and
 /// blocks without a data line are swallowed by `parse_event_block`.
-fn flush_trailing_event(leftover: &str) -> Option<Result<ApiStreamEvent, ApiError>> {
+fn flush_trailing_event(
+    leftover: &str,
+    scrubber: &WireScrubber,
+) -> Option<Result<ApiStreamEvent, ApiError>> {
     // Only a data line cut mid-JSON is a fragment: drop it instead of
     // surfacing a bogus parse error. Complete JSON — including provider error
     // objects — goes through the shared parser so EOF errors surface exactly
@@ -229,5 +251,5 @@ fn flush_trailing_event(leftover: &str) -> Option<Result<ApiStreamEvent, ApiErro
     if serde_json::from_str::<serde_json::Value>(data).is_err() {
         return None;
     }
-    parse_event_block(leftover)
+    parse_event_block(leftover, scrubber)
 }
