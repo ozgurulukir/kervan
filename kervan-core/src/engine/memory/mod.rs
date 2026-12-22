@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod decay;
 pub mod extractor;
 pub mod incidents;
+pub(crate) mod journal;
 pub mod registry;
 pub mod search;
 pub mod store;

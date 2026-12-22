@@ -258,6 +258,12 @@ impl MemoryStore {
     /// errors (#667). The single read path: [`Self::load_with_path`] delegates
     /// here, so `Ok` always means a clean store and `Err` the degraded one.
     pub fn try_load_with_path(file_path: PathBuf) -> std::io::Result<Self> {
+        // Replay a pending two-file journal before reading (#1245): the
+        // active file may hold a half-moved state whose pre-images the
+        // journal carries. A failed replay propagates, so `load_with_path`
+        // degrades the store with the journal named instead of reading it.
+        super::journal::recover_pending_journal(&super::journal::journal_path_for(&file_path))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let entries = Self::read_file(&file_path)?;
         info!(
             "Loaded {} long-term memories from {}",
@@ -295,7 +301,12 @@ impl MemoryStore {
         let Some(file_path) = Self::path_for_cwd(cwd) else {
             return Self::no_root();
         };
-        match Self::read_file(&file_path) {
+        // Same journal replay as `try_load_with_path` (#1245).
+        let read_result =
+            super::journal::recover_pending_journal(&super::journal::journal_path_for(&file_path))
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                .and_then(|_| Self::read_file(&file_path));
+        match read_result {
             Ok(entries) => {
                 info!(
                     "Loaded {} project memories from {}",
@@ -340,7 +351,17 @@ impl MemoryStore {
             );
             return;
         };
-        let new_entries = match Self::read_file_async(&new_path).await {
+        // Replay a pending two-file journal before reading the new project
+        // (#1245). Synchronous, but a no-op unless a journal is present —
+        // the rare double-failure leftover — so the blocking cost is
+        // confined to that recovery.
+        let read_result = match super::journal::recover_pending_journal(
+            &super::journal::journal_path_for(&new_path),
+        ) {
+            Ok(_) => Self::read_file_async(&new_path).await,
+            Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        };
+        let new_entries = match read_result {
             Ok(e) => {
                 // A successful read of the new project clears a marker left by
                 // an earlier failed load (#667).
@@ -404,6 +425,149 @@ impl MemoryStore {
             path, reason
         );
         Err(MemoryError::Degraded { reason, path })
+    }
+
+    /// Write the two-file journal for a move between this store and
+    /// `archive`, capturing both halves' exact pre-operation entries
+    /// (#1245). MUST be called before either half is persisted: if the
+    /// journal cannot be written the caller aborts with nothing moved on
+    /// disk, which is what makes a disk-full state root lose nothing.
+    /// Returns the journal path and the archive pre-image.
+    async fn begin_two_file_journal(
+        &self,
+        archive: &MemoryArchive,
+        op: &str,
+        active_pre: &[MemoryEntry],
+    ) -> Result<(PathBuf, Vec<MemoryEntry>), MemoryError> {
+        let archive_path = archive.file_path().await;
+        if archive_path.as_os_str().is_empty() {
+            return Err(MemoryError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "no archive path to journal a two-file memory move under",
+            )));
+        }
+        let active_path = self.file_path.lock().await.clone();
+        let archive_pre = archive.list_archived().await;
+        let journal = super::journal::TwoFileJournal {
+            op: op.to_string(),
+            active_path: active_path.clone(),
+            archive_path,
+            active_entries: active_pre.to_vec(),
+            archive_entries: archive_pre.clone(),
+        };
+        let journal_path = super::journal::journal_path_for(&active_path);
+        super::journal::write_journal_async(&journal_path, &journal)
+            .await
+            .map_err(MemoryError::Io)?;
+        Ok((journal_path, archive_pre))
+    }
+
+    /// Roll both halves back to their exact pre-operation snapshots and
+    /// clear the journal (#1245). Attempts BOTH rewrites even when the
+    /// first fails. Returns `true` only when disk matches the pre-images
+    /// and the journal is gone; otherwise the journal is retained (and the
+    /// archive's in-memory entries forced to the pre-image) so the next
+    /// load replays the recovery deterministically. The caller restores
+    /// the active in-memory snapshot itself.
+    async fn rollback_two_file(
+        &self,
+        archive: &MemoryArchive,
+        journal_path: &std::path::Path,
+        active_pre: &[MemoryEntry],
+        archive_pre: &[MemoryEntry],
+    ) -> bool {
+        let archive_res = archive.replace_all(archive_pre).await;
+        let fp = self.file_path.lock().await.clone();
+        let active_res = Self::write_all_async(&fp, active_pre).await;
+        if archive_res.is_ok() && active_res.is_ok() {
+            return match super::journal::clear_journal_async(journal_path).await {
+                Ok(()) => true,
+                Err(e) => {
+                    error!(
+                        "ERROR: two-file rollback landed but journal {} could not be cleared: {} \
+                         — next load will replay the same pre-images (idempotent)",
+                        journal_path.display(),
+                        e
+                    );
+                    false
+                }
+            };
+        }
+        archive.force_entries(archive_pre.to_vec()).await;
+        let archive_desc = match &archive_res {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.to_string(),
+        };
+        let active_desc = match &active_res {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.to_string(),
+        };
+        error!(
+            "ERROR: two-file rollback incomplete (archive: {}, active: {}); recovery journal \
+             retained at {} — the next load will restore both files to the pre-operation state",
+            archive_desc,
+            active_desc,
+            journal_path.display()
+        );
+        false
+    }
+
+    /// Commit a two-file move by clearing its journal (#1245). Returns
+    /// `false` when the clear failed: the disk already holds the moved
+    /// state, so the caller rolls both halves back and reports failure —
+    /// never a false success over a journal that would silently undo the
+    /// operation at the next load.
+    async fn finish_two_file(
+        &self,
+        archive: &MemoryArchive,
+        journal_path: &std::path::Path,
+        active_pre: &[MemoryEntry],
+        archive_pre: &[MemoryEntry],
+    ) -> bool {
+        match super::journal::clear_journal_async(journal_path).await {
+            Ok(()) => true,
+            Err(e) => {
+                error!(
+                    "ERROR: two-file move committed on disk but journal {} could not be cleared: {} \
+                     — rolling both halves back",
+                    journal_path.display(),
+                    e
+                );
+                self.rollback_two_file(archive, journal_path, active_pre, archive_pre)
+                    .await;
+                false
+            }
+        }
+    }
+
+    /// The error for a move whose rollback could not complete: names the
+    /// retained journal so the operator (and the log) can find the durable
+    /// recovery marker instead of a bare write failure (#1245).
+    fn journal_retained_error(journal_path: &std::path::Path, cause: &str) -> MemoryError {
+        MemoryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{cause}; recovery journal retained at {} — the next load will restore both \
+                 memory files to the pre-operation state, so no entry is lost",
+                journal_path.display()
+            ),
+        ))
+    }
+
+    /// Clear the journal after a move that failed BEFORE either half
+    /// persisted (the archive write rolled itself back, active untouched):
+    /// nothing to undo. A failed clear leaves the journal, whose pre-images
+    /// equal the current disk state, so the next load's replay is a no-op
+    /// rewrite — logged, never silent (#1245).
+    async fn clear_journal_after_failed_move(journal_path: &std::path::Path) {
+        if let Err(clear) = super::journal::clear_journal_async(journal_path).await {
+            error!(
+                "ERROR: could not clear two-file journal {} after failed move: {} \
+                 — next load will replay the same pre-images (idempotent)",
+                journal_path.display(),
+                clear
+            );
+        }
     }
 
     fn parse_entries(content: &str, path: &std::path::Path) -> Vec<MemoryEntry> {
@@ -1215,6 +1379,26 @@ impl MemoryStore {
             (to_archive, pre_archive, entries.clone())
         };
 
+        // Journal both pre-images BEFORE either half moves (#1245): the
+        // archive write below may persist a retention eviction, and only a
+        // full pre-image rollback can bring evicted entries back — deleting
+        // the new IDs (the old undo) silently lost them.
+        let (journal_path, archive_pre) = match self
+            .begin_two_file_journal(archive, "archive_low_importance", &pre_archive)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                error!(
+                    "ERROR: cannot write two-file journal for archive_low_importance: {} \
+                     — aborting before any file moves",
+                    e
+                );
+                *self.entries.lock().await = pre_archive;
+                return ArchiveResult::default();
+            }
+        };
+
         // Persist archive FIRST; only remove from active store if archive succeeds (#667).
         let result = match archive.try_archive_memories(to_archive).await {
             Ok(r) => r,
@@ -1224,6 +1408,9 @@ impl MemoryStore {
                     e
                 );
                 *self.entries.lock().await = pre_archive;
+                // The archive write rolled itself back and the active file
+                // never moved: the journal has nothing to undo.
+                Self::clear_journal_after_failed_move(&journal_path).await;
                 return ArchiveResult::default();
             }
         };
@@ -1235,14 +1422,20 @@ impl MemoryStore {
                 "ERROR: memory file rewrite during archive_low_importance failed: {}",
                 e
             );
-            // The archive was already persisted: undo it as well as the active
-            // snapshot so no entry exists in both halves or only in memory.
+            // The archive was already persisted (evictions included): roll
+            // BOTH halves back to the journal pre-images. If that rollback
+            // also fails, the journal stays for the next load (#1245).
+            self.rollback_two_file(archive, &journal_path, &pre_archive, &archive_pre)
+                .await;
             *self.entries.lock().await = pre_archive;
-            for id in &result.archived_ids {
-                if let Err(undo) = archive.delete_archived(id).await {
-                    error!("ERROR: could not undo archived entry {id}: {undo}");
-                }
-            }
+            return ArchiveResult::default();
+        }
+
+        if !self
+            .finish_two_file(archive, &journal_path, &pre_archive, &archive_pre)
+            .await
+        {
+            *self.entries.lock().await = pre_archive;
             return ArchiveResult::default();
         }
 
@@ -1324,11 +1517,28 @@ impl MemoryStore {
             (pre_write, memory, snapshot)
         };
 
+        // Journal both pre-images before the archive write moves anything
+        // (#1245): if the active rewrite below fails AND the compensating
+        // archive rollback fails too, the retained journal — not a log
+        // line — is what reconciles the entry being in both halves.
+        let (journal_path, archive_pre) = self
+            .begin_two_file_journal(archive, "archive_by_id", &pre_write)
+            .await
+            .map_err(|e| {
+                error!(
+                    "ERROR: cannot write two-file journal for archive_by_id: {} \
+                     — aborting before any file moves",
+                    e
+                );
+                e
+            })?;
+
         // Archive first — the entry stays active until that write succeeds.
         let archived = match archive.archive_memory(memory.clone()).await {
             Ok(entry) => entry,
             Err(e) => {
                 error!("ERROR: archive write during archive_by_id failed: {e}");
+                Self::clear_journal_after_failed_move(&journal_path).await;
                 return Err(MemoryError::Io(e));
             }
         };
@@ -1344,12 +1554,25 @@ impl MemoryStore {
                 "ERROR: memory file rewrite during archive_by_id failed: {}",
                 e
             );
-            // Restore the active snapshot and undo the archive write.
+            let cause = format!("memory file rewrite during archive_by_id failed: {e}");
+            let rolled_back = self
+                .rollback_two_file(archive, &journal_path, &pre_write, &archive_pre)
+                .await;
             *self.entries.lock().await = pre_write;
-            if let Err(undo) = archive.delete_archived(&memory.id).await {
-                error!("ERROR: could not undo archived entry {}: {undo}", memory.id);
-            }
-            return Err(e);
+            return Err(if rolled_back {
+                e
+            } else {
+                Self::journal_retained_error(&journal_path, &cause)
+            });
+        }
+
+        if !self
+            .finish_two_file(archive, &journal_path, &pre_write, &archive_pre)
+            .await
+        {
+            let cause = "two-file journal could not be cleared after archive_by_id committed";
+            *self.entries.lock().await = pre_write;
+            return Err(Self::journal_retained_error(&journal_path, cause));
         }
 
         info!("Manually archived memory {}", id_prefix);
@@ -1361,7 +1584,13 @@ impl MemoryStore {
     /// Removes the memory from the archive and adds it back to active memory.
     /// Resets the importance to default (0.5) to prevent immediate re-archival.
     /// A failed append rolls back both the active push and the archive removal
-    /// and returns the error — never a false success (#1189).
+    /// and returns the error — never a false success (#1189). On a clean store
+    /// the move is journaled first (#1245): if the append fails and the
+    /// compensating archive rewrite fails too, the retained journal restores
+    /// the entry from the archive at the next load instead of losing it from
+    /// both halves. On a degraded store the active snapshot is a failed
+    /// read's emptiness, so journaling it would republish that emptiness on
+    /// recovery (#667) — the legacy append + compensating undo runs instead.
     ///
     /// # Arguments
     /// * `id_prefix` - ID prefix of the memory to restore
@@ -1374,12 +1603,56 @@ impl MemoryStore {
         id_prefix: &str,
         archive: &MemoryArchive,
     ) -> Result<Option<MemoryEntry>, MemoryError> {
-        // Restore from archive first; a failed archive rewrite has already
-        // rolled itself back and is surfaced to the caller.
+        // Hold the persist lock across the whole move: the journal and the
+        // archive removal must not interleave with another two-file move.
+        let _persist = self.persist.lock().await;
+        let journaled = self.degraded_reason().await.is_none();
+
+        // Peek (no mutation) so serialization and the journal both happen
+        // before the archive removal moves anything.
+        let Some(mut peeked) = archive.get_archived(id_prefix).await else {
+            return Ok(None);
+        };
+        peeked.importance = DEFAULT_IMPORTANCE;
+        peeked.archived = false;
+        let line = serde_json::to_string(&peeked)?;
+
+        let pre_write = { self.entries.lock().await.clone() };
+        let (journal_path, archive_pre) = if journaled {
+            match self
+                .begin_two_file_journal(archive, "restore_from_archive", &pre_write)
+                .await
+            {
+                Ok((path, archive_pre)) => (Some(path), archive_pre),
+                Err(e) => {
+                    error!(
+                        "ERROR: cannot write two-file journal for restore_from_archive: {} \
+                         — aborting before any file moves",
+                        e
+                    );
+                    return Err(e);
+                }
+            }
+        } else {
+            (None, Vec::new())
+        };
+
+        // Restore from archive; a failed archive rewrite has already rolled
+        // itself back and is surfaced to the caller.
         let mut memory = match archive.restore_memory(id_prefix).await {
             Ok(Some(entry)) => entry,
-            Ok(None) => return Ok(None),
-            Err(e) => return Err(MemoryError::Io(e)),
+            Ok(None) => {
+                if let Some(jp) = &journal_path {
+                    Self::clear_journal_after_failed_move(jp).await;
+                }
+                return Ok(None);
+            }
+            Err(e) => {
+                if let Some(jp) = &journal_path {
+                    Self::clear_journal_after_failed_move(jp).await;
+                }
+                return Err(MemoryError::Io(e));
+            }
         };
         let archived_importance = memory.importance;
 
@@ -1387,10 +1660,6 @@ impl MemoryStore {
         memory.importance = DEFAULT_IMPORTANCE;
         memory.archived = false;
 
-        let line = serde_json::to_string(&memory)?;
-
-        let _persist = self.persist.lock().await;
-        let pre_write = { self.entries.lock().await.clone() };
         // Add back to active memory
         {
             let mut entries = self.entries.lock().await;
@@ -1414,20 +1683,45 @@ impl MemoryStore {
 
         match write_res {
             Ok(()) => {
+                if let Some(jp) = &journal_path {
+                    if !self
+                        .finish_two_file(archive, jp, &pre_write, &archive_pre)
+                        .await
+                    {
+                        *self.entries.lock().await = pre_write;
+                        return Err(Self::journal_retained_error(
+                            jp,
+                            "two-file journal could not be cleared after restore committed",
+                        ));
+                    }
+                }
                 info!("Restored memory {} from archive", id_prefix);
                 Ok(Some(memory))
             }
             Err(e) => {
                 // Undo the active push and put the entry back in the archive
                 // so a failed append cannot lose it from either half (#1189).
-                *self.entries.lock().await = pre_write;
-                let mut undo = memory.clone();
-                undo.importance = archived_importance;
-                if let Err(undo_err) = archive.archive_memory(undo).await {
-                    error!(
-                        "ERROR: could not undo archive removal for {}: {undo_err}",
-                        memory.id
-                    );
+                // Journaled: restore the exact archive pre-image; a failed
+                // rollback leaves the journal for the next load (#1245).
+                // Degraded legacy path: compensating append, as before.
+                *self.entries.lock().await = pre_write.clone();
+                if let Some(jp) = &journal_path {
+                    let cause = format!("memory restore write failed: {e}");
+                    let rolled_back = self
+                        .rollback_two_file(archive, jp, &pre_write, &archive_pre)
+                        .await;
+                    if !rolled_back {
+                        return Err(Self::journal_retained_error(jp, &cause));
+                    }
+                } else {
+                    let mut undo = memory.clone();
+                    undo.importance = archived_importance;
+                    if let Err(undo_err) = archive.archive_memory(undo).await {
+                        error!(
+                            "ERROR: could not undo archive removal for {}: {undo_err}",
+                            memory.id
+                        );
+                    }
                 }
                 error!("ERROR: memory restore write failed: {e}");
                 Err(e)
@@ -1602,3 +1896,7 @@ mod degraded_tests;
 #[cfg(test)]
 #[path = "store_degraded_rewrite_tests.rs"]
 mod degraded_rewrite_tests;
+
+#[cfg(test)]
+#[path = "store_atomicity_tests.rs"]
+mod atomicity_tests;

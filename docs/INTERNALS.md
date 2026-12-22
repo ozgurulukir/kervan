@@ -145,6 +145,22 @@ on failure, so concurrent writers cannot collide. When `archive_low_importance`
 finds nothing to archive, it also rolls back the in-place decay rather than
 leaving it only in memory.
 
+**Two-file moves are journaled (#1245):** `archive_low_importance`,
+`archive_by_id` and (on a clean store) `restore_from_archive` move an entry
+between `memory.jsonl` and `memory_archive.jsonl` — two files, no cross-file
+transaction. Before either half is persisted, the exact pre-operation
+entries of both files are written to `memory_two_file.journal.json` beside
+the active file (unique temp + rename + sync; deleting it is the commit
+point). A failed write rolls both halves back to those pre-images — full
+snapshots, so a retention eviction the archive write already persisted is
+restored too, which delete-the-new-IDs undo could not do. If the rollback
+itself fails (double failure), the journal stays on disk as the durable
+recovery marker, the returned error names its path, and the next load of
+either store replays it before reading; a journal that cannot be written
+aborts the move before anything moves. On a degraded store `restore_from_archive`
+keeps the legacy append + compensating undo, because journaling a failed
+read's snapshot would republish that emptiness on recovery.
+
 **Idempotent maintenance decay (#1189):** `apply_decay` writes the decayed
 importance and advances the same recency anchor (`last_recalled_at`) that
 `days_since_anchor` reads, so an immediate second maintenance pass is a no-op
