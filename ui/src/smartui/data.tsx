@@ -147,11 +147,14 @@ export function Chart(props: { node: SpecNode }) {
             const max = Math.max(1, ...values());
             return (
               <div class="sui-chart-col">
-                <div
-                  class={"sui-chart-bar sui-tone-" + tone()}
-                  style={{ height: chartBarHeight(v, max) + "%" }}
-                  title={lb + ": " + v}
-                />
+                <div class="sui-chart-track">
+                  <span class="sui-chart-val">{v}</span>
+                  <div
+                    class={"sui-chart-bar sui-tone-" + tone()}
+                    style={{ height: chartBarHeight(v, max) + "%" }}
+                    title={lb + ": " + v}
+                  />
+                </div>
                 <span class="sui-chart-lab">{lb}</span>
               </div>
             );

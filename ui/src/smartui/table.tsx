@@ -68,13 +68,6 @@ export function Table(props: { node: SpecNode }) {
     exportFormats(props.node);
   return (
     <div class="sui-table-wrap">
-      <Show when={formats().length}>
-        <ExportBar
-          panel="table"
-          formats={formats()}
-          getModel={() => ({ columns: columns(), rows: rows() })}
-        />
-      </Show>
       <table class="sui-table">
         <thead>
           <tr>
@@ -102,6 +95,13 @@ export function Table(props: { node: SpecNode }) {
           </For>
         </tbody>
       </table>
+      <Show when={formats().length}>
+        <ExportBar
+          panel="table"
+          formats={formats()}
+          getModel={() => ({ columns: columns(), rows: rows() })}
+        />
+      </Show>
     </div>
   );
 }

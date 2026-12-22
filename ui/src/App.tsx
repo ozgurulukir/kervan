@@ -22,6 +22,11 @@ import {
 import { sendRpc } from "./panels/panelTransport";
 import type { ProjectEntry } from "./panels/projects";
 import {
+  DatasetStore,
+  SmartUIContext,
+  type SmartUIContextValue,
+} from "./smartui";
+import {
   applyTheme,
   defaultThemeTarget,
   loadTheme,
@@ -59,6 +64,17 @@ export default function App(props: { transport?: Transport }) {
   const activeTab = createMemo(
     () => controller.state.tabs[controller.state.activeCwd],
   );
+  const smartUiStore = createMemo<DatasetStore | undefined>(() => {
+    if (!props.transport) return undefined;
+    const store = new DatasetStore(props.transport);
+    onCleanup(() => store.dispose());
+    return store;
+  });
+  const smartUiCtx = createMemo<SmartUIContextValue>(() => ({
+    transport: props.transport,
+    store: smartUiStore(),
+    onActionPrompt: (prompt) => controller.submitPrompt(prompt),
+  }));
 
   onMount(() => {
     const transport = props.transport as StatefulTransport | undefined;
@@ -109,22 +125,24 @@ export default function App(props: { transport?: Transport }) {
             />
           )}
         </Show>
-        <ChatShell
-          controller={controller}
-          boot
-          projects={props.transport ? projects() : undefined}
-          theme={theme()}
-          activeSplit={activeSplit()}
-          onSelectTheme={chooseTheme}
-          onToggleSplit={props.transport ? toggleSplit : undefined}
-          onOpenModelPicker={
-            props.transport ? () => setOpenModal("model") : undefined
-          }
-          onShowDiff={(title, text) => {
-            setDiff({ title, diff: text });
-            setActiveSplit("diff");
-          }}
-        />
+        <SmartUIContext.Provider value={smartUiCtx()}>
+          <ChatShell
+            controller={controller}
+            boot
+            projects={props.transport ? projects() : undefined}
+            theme={theme()}
+            activeSplit={activeSplit()}
+            onSelectTheme={chooseTheme}
+            onToggleSplit={props.transport ? toggleSplit : undefined}
+            onOpenModelPicker={
+              props.transport ? () => setOpenModal("model") : undefined
+            }
+            onShowDiff={(title, text) => {
+              setDiff({ title, diff: text });
+              setActiveSplit("diff");
+            }}
+          />
+        </SmartUIContext.Provider>
         <Show when={props.transport}>
           {(transport) => (
             <Show when={activeSplit()}>
