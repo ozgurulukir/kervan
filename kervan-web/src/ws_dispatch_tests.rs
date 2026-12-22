@@ -165,3 +165,42 @@ async fn mailbox_fail_closed_and_normalizes_valid_responses() {
     let value: Value = serde_json::from_str(&frame).unwrap();
     assert!(value["error"].as_str().unwrap().contains("message_id"));
 }
+
+#[tokio::test]
+async fn mailbox_dispatch_parses_once_without_expect_for_every_method_shape() {
+    let (_, warn) = warnings();
+    for method in [
+        json!("mailbox.unknown"),
+        json!("MAILBOX.LIST"),
+        json!("mailbox.list "),
+        json!(42),
+        Value::Null,
+    ] {
+        let frame =
+            handle_mailbox_action(&method, None, |_, _| async { Ok(json!({})) }, warn.as_ref())
+                .await;
+        let value: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(
+            value["error"], "Unsupported mailbox method",
+            "method: {method}"
+        );
+    }
+
+    for method in crate::mailbox_api::MAILBOX_RPC_METHODS {
+        let (_, warn) = warnings();
+        let name = method.to_owned();
+        let frame = handle_mailbox_action(
+            &json!(name),
+            Some(&json!({ "message_id": "m1", "correlation_id": "c1" })),
+            |_, _| async { Ok(json!({})) },
+            warn.as_ref(),
+        )
+        .await;
+        let value: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(value["method"], name);
+        assert!(
+            value.get("error").is_none(),
+            "unexpected error for {name}: {value}"
+        );
+    }
+}

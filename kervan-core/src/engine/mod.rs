@@ -57,6 +57,7 @@ pub mod cross_session_db;
 pub mod export;
 pub mod git_integration;
 
+pub(crate) mod frontmatter_strict;
 pub mod intent_predictor;
 pub mod model_router;
 pub mod prompt_injection;
@@ -66,6 +67,7 @@ pub mod spec_engine;
 pub mod team;
 pub mod telemetry;
 pub mod template;
+pub(crate) mod time_parse;
 pub mod tool_health;
 pub mod tool_repair;
 pub mod trust;

@@ -2278,9 +2278,9 @@ a Tauri `Channel` forwarder streams to the webview, while outbound frames go
 through the shared `Arc<Mutex<IpcWriter>>`. The bridge is Tauri-free so its
 tests run hermetically against a fake daemon bound in a tempdir. The bundle
 `version` in `tauri.conf.json` is the two-digit-year form of the workspace
-CalVer (2026.12.1 → 26.12.1): WiX/MSI rejects a major component above 255,
-so the full CalVer cannot be used there, and `release-sync-version.sh` does
-not stamp this file.
+CalVer (2026.12.2 → 26.12.2): WiX/MSI rejects a major component above 255,
+so the full CalVer cannot be used there; `release-sync-version.sh` derives and
+stamps this file alongside `kervan-desktop/Cargo.toml` and `Cargo.lock`.
 
 Least privilege is enforced in two layers: `build.rs` allowlists exactly four
 commands (`daemon_connect`, `daemon_send`, `daemon_close`, `daemon_status`) via

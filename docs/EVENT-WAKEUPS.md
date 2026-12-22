@@ -116,6 +116,11 @@ curl -s -X POST "http://127.0.0.1:8199/wake/pr-review" \
   `X-Kervan-Token` header — query strings are not a token transport. A
   set-but-empty variable counts as unset. Without a token the listener
   rejects every request (fail closed).
+- Requests must use `Content-Length` framing — any `Transfer-Encoding`
+  header is rejected, and malformed or conflicting headers (invalid field
+  names, conflicting `Content-Length` values, duplicate
+  `Authorization`/`X-Kervan-Token`) get `400`. The `Bearer` scheme is
+  matched case-insensitively.
 - Bind to loopback unless a gateway fronts the port.
 
 ## Surfaces

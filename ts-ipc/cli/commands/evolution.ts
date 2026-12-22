@@ -33,6 +33,7 @@ import type {
   TelemetryStatsResult,
 } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { isFlagLike, splitFlagEq } from "../flagParser.js";
 import { formatPromiseNudges } from "./telemetryFmt.js";
 import { evolutionCandidates } from "./evolutionCandidates.js";
 
@@ -63,51 +64,63 @@ export type EvolutionInvocation =
 export function parseEvolutionArgs(args: string): EvolutionInvocation {
   const parts = args.trim().split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? "stats").toLowerCase();
-
-  if (sub === "help" || sub === "-h" || sub === "--help") {
-    return { sub: "help" };
-  }
+  const rest = parts.slice(1);
+  const error = (message: string) => ({ sub: "error" as const, message });
+  if (["help", "-h", "--help"].includes(sub)) return { sub: "help" };
 
   if (sub === "stats") {
-    return { sub: "stats", json: parts.includes("--json") };
+    for (const part of rest) {
+      const [flag, inline] = splitFlagEq(part);
+      if (flag !== "--json" || inline !== undefined)
+        return error(`unknown flag '${part}'`);
+    }
+    return { sub: "stats", json: rest.includes("--json") };
   }
 
   if (sub === "candidates") {
-    const limitIdx = parts.findIndex((p) => p === "--limit");
-    if (limitIdx < 0) return { sub: "candidates" };
-    // Strict digits only (#1071): parseInt alone would silently accept
-    // "5abc" and "5.9" as 5. Oversize values clamp to the daemon's
-    // 200-file store cap instead of failing daemon-side.
-    const raw = parts[limitIdx + 1] ?? "";
-    const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
-    if (!Number.isFinite(n) || n <= 0) {
-      return {
-        sub: "error",
-        message:
-          "candidates --limit needs a positive number: /evolution candidates [--limit N]",
-      };
+    let limit: number | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const [flag, inline] = splitFlagEq(rest[i]);
+      if (flag !== "--limit") return error(`unknown flag '${rest[i]}'`);
+      // Strict digits only (#1071); finite oversize values clamp to the
+      // 200-file cap before any safe-integer rejection, so 1e20 clamps
+      // instead of erroring. Non-numeric values still error.
+      const raw = inline ?? rest[++i] ?? "";
+      const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
+      if (!Number.isFinite(n) || n <= 0)
+        return error("candidates --limit needs a positive number");
+      limit = Math.min(n, 200);
     }
-    return { sub: "candidates", limit: Math.min(n, 200) };
+    return { sub: "candidates", ...(limit !== undefined ? { limit } : {}) };
   }
-
   if (sub === "export") {
-    const rest = parts.slice(1);
-    // Accept `--out <path>` (canonical) and a bare positional path.
-    const flagIdx = rest.findIndex((p) => p === "--out" || p === "-o");
-    const path = flagIdx >= 0 ? (rest[flagIdx + 1] ?? "") : (rest[0] ?? "");
-    if (!path || path.startsWith("--")) {
-      return {
-        sub: "error",
-        message: "export needs a destination: /evolution export --out <path>",
-      };
+    let path: string | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const [flag, inline] = splitFlagEq(rest[i]);
+      if (flag === "--out" || flag === "-o") {
+        const value = inline ?? rest[++i];
+        // Inline `=` values are explicit and accepted even when flag-like
+        // (`--out=-h`), matching the Rust/telemetry parsers; the space form
+        // must not swallow the next flag as its value.
+        if (!value || (inline === undefined && isFlagLike(value)))
+          return error("export needs a destination");
+        if (path !== undefined)
+          return error(`unexpected argument '${rest[i]}'`);
+        path = value;
+      } else if (isFlagLike(rest[i])) {
+        return error(`unknown flag '${rest[i]}'`);
+      } else {
+        if (path !== undefined)
+          return error(`unexpected argument '${rest[i]}'`);
+        path = rest[i];
+      }
     }
+    if (!path) return error("export needs a destination");
     return { sub: "export", path };
   }
-
-  return {
-    sub: "error",
-    message: `unknown subcommand '${parts[0]}' — use /evolution [stats|candidates|export]`,
-  };
+  return error(
+    `unknown subcommand '${parts[0]}' — use /evolution [stats|candidates|export]`,
+  );
 }
 
 /** Human byte count (1024-based, one decimal above a KiB). */
