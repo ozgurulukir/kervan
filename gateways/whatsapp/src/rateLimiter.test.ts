@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { RateLimiter } from "./rateLimiter.js";
 
 // ── Unit Tests ──
@@ -64,8 +64,8 @@ describe("PBT: Property 9 — Rate limiter sliding window", () => {
    * First 20 messages accepted, 21st rejected within a 60s window.
    * After 60s from the first message, the counter resets.
    */
-  test("first 20 accepted, 21st rejected in 60s window", () => {
-    fc.assert(
+  test("first 20 accepted, 21st rejected in 60s window", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 100 }), // number of messages to send
         fc.integer({ min: 0, max: 1_000_000 }), // base timestamp
@@ -102,8 +102,8 @@ describe("PBT: Property 9 — Rate limiter sliding window", () => {
     );
   });
 
-  test("window reset allows new messages after expiry", () => {
-    fc.assert(
+  test("window reset allows new messages after expiry", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 1_000_000 }), // base timestamp
         fc.integer({ min: 60_001, max: 200_000 }), // time after window

@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   formatForWhatsApp,
   splitMessage,
@@ -304,8 +304,8 @@ describe("PBT: Property 5 — Message splitting preserves content", () => {
    * Validates: Requirements 7.4
    * All chunks ≤ maxLength, concatenation equals original.
    */
-  test("all chunks ≤ maxLength and concatenation equals original", () => {
-    fc.assert(
+  test("all chunks ≤ maxLength and concatenation equals original", async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 12000 }),
         fc.integer({ min: 10, max: 4096 }),
@@ -335,7 +335,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
    * Validates: Requirements 7.1, 7.2, 7.3
    * **bold** → *bold*, *italic* → _italic_, code blocks preserved.
    */
-  test("**bold** converts to *bold*", () => {
+  test("**bold** converts to *bold*", async () => {
     // Generate words without *, _, or ` to avoid ambiguity
     const safeWord = fc
       .array(
@@ -348,7 +348,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
       .map((chars) => chars.join(""))
       .filter((s) => s.trim().length > 0);
 
-    fc.assert(
+    await fc.assert(
       fc.property(safeWord, (word) => {
         const input = `**${word}**`;
         const output = formatForWhatsApp(input);
@@ -358,7 +358,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
     );
   });
 
-  test("*italic* converts to _italic_", () => {
+  test("*italic* converts to _italic_", async () => {
     const safeWord = fc
       .array(
         fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789 ".split("")),
@@ -370,7 +370,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
       .map((chars) => chars.join(""))
       .filter((s) => s.trim().length > 0);
 
-    fc.assert(
+    await fc.assert(
       fc.property(safeWord, (word) => {
         const input = `*${word}*`;
         const output = formatForWhatsApp(input);
@@ -380,7 +380,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
     );
   });
 
-  test("code blocks are preserved", () => {
+  test("code blocks are preserved", async () => {
     const safeCode = fc
       .array(
         fc.constantFrom(
@@ -390,7 +390,7 @@ describe("PBT: Property 3 — Markdown formatting", () => {
       )
       .map((chars) => chars.join(""));
 
-    fc.assert(
+    await fc.assert(
       fc.property(safeCode, (code) => {
         const input = "```\n" + code + "\n```";
         const output = formatForWhatsApp(input);

@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { isAllowed, validateE164, normalizeJid } from "./allowlist.js";
 
 // ── Unit Tests ──
@@ -77,7 +77,7 @@ describe("PBT: Property 7 — Allowlist membership check", () => {
    * isAllowed returns true iff the sender (after JID normalization) exactly matches an entry.
    * Empty allowlist rejects all senders.
    */
-  test("isAllowed returns true iff sender in list, empty list rejects all", () => {
+  test("isAllowed returns true iff sender in list, empty list rejects all", async () => {
     const e164Arb = fc
       .tuple(
         fc.integer({ min: 1, max: 999 }),
@@ -86,7 +86,7 @@ describe("PBT: Property 7 — Allowlist membership check", () => {
       .map(([cc, num]) => `+${cc}${num}`)
       .filter((p) => /^\+\d{7,15}$/.test(p));
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         e164Arb,
         fc.array(e164Arb, { minLength: 0, maxLength: 10 }),
@@ -124,11 +124,11 @@ describe("PBT: Property 8 — E.164 validation", () => {
    * Validates: Requirements 8.3
    * validateE164 returns true iff the string matches /^\+\d{7,15}$/
    */
-  test("validateE164 returns true iff /^\\+\\d{7,15}$/", () => {
+  test("validateE164 returns true iff /^\\+\\d{7,15}$/", async () => {
     const E164_REGEX = /^\+\d{7,15}$/;
 
     // Test with arbitrary strings
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ minLength: 0, maxLength: 20 }), (s) => {
         assert.strictEqual(validateE164(s), E164_REGEX.test(s));
       }),
@@ -136,7 +136,7 @@ describe("PBT: Property 8 — E.164 validation", () => {
     );
 
     // Test with strings that look like phone numbers (+ prefix + digits)
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc
           .integer({ min: 1, max: 20 })
