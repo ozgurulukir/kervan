@@ -23,6 +23,7 @@
 use serde_json::Value;
 
 use super::{ApiError, ApiStreamEvent};
+use crate::{api::error_scrub::scrub_error_body, mesh::wire_scrubber::WireScrubber};
 
 mod emit;
 mod handlers;
@@ -92,6 +93,9 @@ struct ToolCallState {
 
 /// Explicit normalization state for one OpenAI SSE stream.
 pub(super) struct Normalizer {
+    /// Configured-secret scrubber for mid-stream provider error frames
+    /// (#1250); installed by `OpenAiSseStream::with_scrubber`.
+    pub(super) scrubber: WireScrubber,
     sent_message_start: bool,
     content_index: u32,
     tool_call_states: Vec<ToolCallState>,
@@ -113,6 +117,7 @@ pub(super) struct Normalizer {
 impl Normalizer {
     pub(super) fn new() -> Self {
         Self {
+            scrubber: WireScrubber::default(),
             sent_message_start: false,
             content_index: 0,
             tool_call_states: Vec::new(),
@@ -158,7 +163,10 @@ impl Normalizer {
                     .get("message")
                     .and_then(|m| m.as_str())
                     .unwrap_or("provider stream error");
-                let truncated: String = raw.chars().take(200).collect();
+                // Scrub before truncating (#1250) so a secret straddling the
+                // 200-char cut cannot leak as a partial fragment.
+                let scrubbed = scrub_error_body(&self.scrubber, raw);
+                let truncated: String = scrubbed.chars().take(200).collect();
                 self.finished = true;
                 events.push(NormalizedEvent::Error(ApiError::HttpError {
                     status: 502,

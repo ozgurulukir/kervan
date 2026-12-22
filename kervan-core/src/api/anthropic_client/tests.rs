@@ -7,7 +7,7 @@ use crate::api::protocol::{ApiError, ApiStreamEvent};
 #[test]
 fn test_parse_sse_event_basic() {
     let mut buffer = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer);
+    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(result.is_some());
     let event = result.unwrap().unwrap();
     match event {
@@ -22,7 +22,7 @@ fn test_parse_sse_event_basic() {
 #[test]
 fn test_parse_sse_event_data_only() {
     let mut buffer = "data: {\"type\":\"ping\"}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer);
+    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(result.is_some());
     let event = result.unwrap().unwrap();
     assert!(matches!(event, ApiStreamEvent::Ping));
@@ -31,14 +31,14 @@ fn test_parse_sse_event_data_only() {
 #[test]
 fn test_parse_sse_event_done_sentinel() {
     let mut buffer = "data: [DONE]\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer);
+    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(result.is_none());
 }
 
 #[test]
 fn test_parse_sse_event_incomplete_buffer() {
     let mut buffer = "event: ping\ndata: {\"type\":\"pi".to_string();
-    let result = parse_next_sse_event(&mut buffer);
+    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(result.is_none());
     // Buffer should be unchanged
     assert_eq!(buffer, "event: ping\ndata: {\"type\":\"pi");
@@ -49,11 +49,11 @@ fn test_parse_sse_event_multiple_events() {
     let mut buffer =
         "data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"message_stop\"}\n\n".to_string();
 
-    let first = parse_next_sse_event(&mut buffer);
+    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(first.is_some());
     assert!(matches!(first.unwrap().unwrap(), ApiStreamEvent::Ping));
 
-    let second = parse_next_sse_event(&mut buffer);
+    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(second.is_some());
     assert!(matches!(
         second.unwrap().unwrap(),
@@ -66,7 +66,7 @@ fn test_parse_sse_event_multiple_events() {
 #[test]
 fn test_parse_sse_event_invalid_json() {
     let mut buffer = "data: {not valid json}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer);
+    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(result.is_some());
     let err = result.unwrap().unwrap_err();
     assert!(matches!(err, ApiError::ParseError(_)));
@@ -76,13 +76,13 @@ fn test_parse_sse_event_invalid_json() {
 fn test_parse_sse_event_empty_lines_skipped() {
     let mut buffer = "\n\nevent: ping\n\ndata: {\"type\":\"ping\"}\n\n".to_string();
     // First double-newline produces an event block with no data line -> None
-    let first = parse_next_sse_event(&mut buffer);
+    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(first.is_none());
     // The "event: ping" block also has no data line
-    let second = parse_next_sse_event(&mut buffer);
+    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(second.is_none());
     // Now the actual data event
-    let third = parse_next_sse_event(&mut buffer);
+    let third = parse_next_sse_event(&mut buffer, &WireScrubber::default());
     assert!(third.is_some());
     assert!(matches!(third.unwrap().unwrap(), ApiStreamEvent::Ping));
 }
@@ -286,6 +286,41 @@ fn eof_surfaces_a_complete_provider_error_without_a_separator() {
     }
 }
 
+/// #1250: the EOF flush shares `parse_event_block`, so a trailing provider
+/// error without a separator must be scrubbed exactly like a framed one.
+#[test]
+fn eof_provider_error_redacts_configured_secret() {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    const SECRET: &str = "corp-internal-token-9f3a2b";
+    let frame =
+        format!(r#"data: {{"error":{{"code":"bad_request","message":"rejected {SECRET}"}}}}"#);
+    let items: Vec<Result<Bytes, reqwest::Error>> = vec![Ok(Bytes::from(frame))];
+    let scrubber = WireScrubber::new(&[SECRET.to_string()]);
+    let mut stream = SseStream::new(futures::stream::iter(items)).with_scrubber(scrubber);
+    let events = futures::executor::block_on(async move {
+        let mut out = Vec::new();
+        while let Some(event) = stream.next().await {
+            out.push(event);
+        }
+        out
+    });
+    assert_eq!(events.len(), 1, "a complete trailing error must surface");
+    match &events[0] {
+        Err(ApiError::BadRequest { message }) => {
+            assert!(
+                message.contains("[REDACTED_SECRET]"),
+                "configured secret must be redacted: {message}"
+            );
+            assert!(
+                !message.contains(SECRET),
+                "raw configured secret leaked into ApiError: {message}"
+            );
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+}
+
 #[test]
 fn eof_drops_a_truncated_data_fragment() {
     use bytes::Bytes;
@@ -309,14 +344,14 @@ fn eof_drops_a_truncated_data_fragment() {
 #[test]
 fn crlf_framed_events_are_parsed_without_stalling() {
     let mut buffer = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_crlf\"}}\r\n\r\ndata: {\"type\":\"ping\"}\r\n\r\n".to_string();
-    let first = parse_next_sse_event(&mut buffer)
+    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default())
         .expect("first event")
         .expect("ok event");
     match first {
         ApiStreamEvent::MessageStart { message } => assert_eq!(message["id"], "msg_crlf"),
         other => panic!("expected MessageStart, got {other:?}"),
     }
-    let second = parse_next_sse_event(&mut buffer)
+    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default())
         .expect("second event")
         .expect("ok event");
     assert!(matches!(second, ApiStreamEvent::Ping));

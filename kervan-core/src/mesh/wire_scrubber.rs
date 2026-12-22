@@ -12,6 +12,7 @@ use std::borrow::Cow;
 pub const REDACTION_MARKER: &str = "[REDACTED_SECRET]";
 
 /// High-throughput wire scrubber scanning outbound mesh packets.
+#[derive(Clone)]
 pub struct WireScrubber {
     aho: Option<AhoCorasick>,
     regexes: Vec<Regex>,

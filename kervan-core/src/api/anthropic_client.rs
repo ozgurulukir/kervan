@@ -247,7 +247,7 @@ impl AnthropicClient {
         }
 
         let byte_stream = response.bytes_stream();
-        Ok(SseStream::new(byte_stream))
+        Ok(SseStream::new(byte_stream).with_scrubber(self.scrubber.clone()))
     }
 }
 

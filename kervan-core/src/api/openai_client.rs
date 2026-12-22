@@ -241,7 +241,7 @@ impl OpenAiClient {
             });
         }
 
-        Ok(OpenAiSseStream::new(response.bytes_stream()))
+        Ok(OpenAiSseStream::new(response.bytes_stream()).with_scrubber(self.scrubber.clone()))
     }
 }
 
