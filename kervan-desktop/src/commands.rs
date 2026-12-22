@@ -11,10 +11,11 @@
 //! The state lock is only ever held to swap/clone a bridge handle — never
 //! across an await.
 
-use std::collections::HashMap;
 use crate::attachment::{AttachmentKind, PickedAttachment};
-use tauri_plugin_dialog::DialogExt;
+use crate::tray;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use tauri_plugin_dialog::DialogExt;
 
 use serde_json::Value;
 use tauri::ipc::Channel;
@@ -111,7 +112,7 @@ pub async fn daemon_connect(
     if let Some(previous) = state.replace(&key, bridge) {
         previous.close();
     }
-    set_window_title(&app, "Kervan — daemon connected");
+    tray::apply_status(&app, &status);
     tokio::spawn(async move {
         while let Some(frame) = frames_rx.recv().await {
             if on_frame.send(frame).is_err() {
@@ -151,7 +152,7 @@ pub async fn daemon_close(
         bridge.close();
     }
     if state.is_empty() {
-        set_window_title(&app, "Kervan — daemon disconnected");
+        tray::apply_status(&app, &DaemonStatus::default());
     }
     Ok(())
 }
