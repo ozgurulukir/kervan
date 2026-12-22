@@ -321,3 +321,38 @@ fn decayed_score_does_not_reapply_maintenance_decay() {
         "ranking must not decay the stored value a second time"
     );
 }
+
+#[test]
+fn decayed_score_agrees_with_maintenance_for_subdaily_anchor() {
+    // #1246: ranking shares `days_since_anchor` with maintenance, so a 7h
+    // anchor must rank with fractional-day decay — and maintenance must
+    // land on exactly that ranked value instead of skipping the pass.
+    let config = DecayConfig {
+        decay_rate: 0.9,
+        archive_threshold: 0.0,
+        cleanup_interval_hours: 7,
+        ..DecayConfig::default()
+    };
+    let mut ranked = entry("mnop3457", "ranked subdaily", MemoryCategory::Fact, 1.0);
+    ranked.created_at = (chrono::Utc::now() - chrono::Duration::hours(7)).to_rfc3339();
+
+    let expected = 0.9_f64.powf(7.0 / 24.0);
+    let before = decayed_score(&ranked, &config);
+    assert!(
+        (before - expected).abs() < 0.001,
+        "7h-old entry must rank at decay_rate^(7/24)={expected}, got {before}"
+    );
+
+    apply_decay(std::slice::from_mut(&mut ranked), &config);
+    assert!(
+        (ranked.importance - before).abs() < 0.001,
+        "maintenance must apply the same sub-daily decay ranking predicted: {} vs {before}",
+        ranked.importance
+    );
+    let after = decayed_score(&ranked, &config);
+    assert!(
+        (after - ranked.importance).abs() < 1e-9,
+        "ranking must not decay the maintained value a second time: {after} vs {}",
+        ranked.importance
+    );
+}
