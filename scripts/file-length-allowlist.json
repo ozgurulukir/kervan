@@ -196,8 +196,8 @@
     "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 641,
-    "reason": "advance recency anchor on maintenance so decay is idempotent (#1189)"
+    "max": 743,
+    "reason": "fractional decay with idempotent recency anchor advancement (#1246)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 793,
