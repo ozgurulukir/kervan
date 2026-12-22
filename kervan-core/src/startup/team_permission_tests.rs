@@ -412,3 +412,102 @@ fn test_parse_cli_options_version_and_help() {
     let h2 = parse_cli_options(&["kervan-core".to_string(), "-h".to_string()]).unwrap();
     assert!(matches!(h2, CliAction::Help));
 }
+
+#[test]
+fn test_parse_cli_options_rejects_empty_inline_values() {
+    for flag in [
+        "--cwd=",
+        "--resume=",
+        "--think=",
+        "--sandbox=",
+        "--config=",
+        "--model=",
+        "--profile=",
+    ] {
+        let err = parse_cli_options(&["kervan-core".to_string(), flag.to_string()]).unwrap_err();
+        assert!(
+            err.to_string().contains("Missing argument"),
+            "{flag}: {err}"
+        );
+    }
+}
+
+#[test]
+fn test_parse_cli_options_does_not_swallow_short_flags_as_values() {
+    for flag in ["--cwd", "--resume", "--config", "--model", "--profile"] {
+        let err = parse_cli_options(&[
+            "kervan-core".to_string(),
+            flag.to_string(),
+            "-h".to_string(),
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Missing argument"),
+            "{flag}: {err}"
+        );
+    }
+    // Optional-value flags leave short flags for the next iteration.
+    assert!(matches!(
+        parse_cli_options(&[
+            "kervan-core".to_string(),
+            "--think".to_string(),
+            "-V".to_string()
+        ])
+        .unwrap(),
+        CliAction::Version
+    ));
+    assert!(matches!(
+        parse_cli_options(&[
+            "kervan-core".to_string(),
+            "--sandbox".to_string(),
+            "-h".to_string()
+        ])
+        .unwrap(),
+        CliAction::Help
+    ));
+}
+
+#[test]
+fn test_parse_cli_options_rejects_invalid_sandbox_modes_consistently() {
+    for args in [
+        vec!["kervan-core".to_string(), "--sandbox=bogus".to_string()],
+        vec![
+            "kervan-core".to_string(),
+            "--sandbox".to_string(),
+            "bogus".to_string(),
+        ],
+    ] {
+        let err = parse_cli_options(&args).unwrap_err();
+        assert!(
+            err.to_string().contains("Unknown sandbox mode 'bogus'"),
+            "{err}"
+        );
+    }
+    // Negative numbers are values, not flags: they must reach validation
+    // rather than silently falling back to the optional flag's default.
+    let err = parse_cli_options(&[
+        "kervan-core".to_string(),
+        "--sandbox".to_string(),
+        "-5".to_string(),
+    ])
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Unknown sandbox mode '-5'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn test_parse_cli_options_last_occurrence_wins() {
+    let args = vec![
+        "kervan-core".to_string(),
+        "--model=first".to_string(),
+        "--model".to_string(),
+        "second".to_string(),
+    ];
+    let opts = match parse_cli_options(&args).unwrap() {
+        CliAction::Run(o) => o,
+        _ => panic!("expected CliAction::Run"),
+    };
+    assert_eq!(opts.cli_model, Some("second".to_string()));
+}

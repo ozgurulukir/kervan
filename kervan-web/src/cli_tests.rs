@@ -70,4 +70,32 @@ fn rejects_missing_values_unknown_flags_and_bad_ports() {
         parse(&args(&["--hostname", "x"])).unwrap_err(),
         ParseError::UnknownArgument("--hostname".to_owned())
     );
+    assert_eq!(
+        parse(&args(&["--help=1"])).unwrap_err(),
+        ParseError::UnknownArgument("--help=1".to_owned())
+    );
+}
+
+#[test]
+fn rejects_empty_inline_values_and_flag_swallowing() {
+    assert_eq!(
+        parse(&args(&["--host="])).unwrap_err(),
+        ParseError::MissingValue("--host")
+    );
+    assert_eq!(
+        parse(&args(&["--port="])).unwrap_err(),
+        ParseError::MissingValue("--port")
+    );
+    assert_eq!(
+        parse(&args(&["--host", "-h"])).unwrap_err(),
+        ParseError::MissingValue("--host")
+    );
+    assert_eq!(
+        parse(&args(&["--port", "--help"])).unwrap_err(),
+        ParseError::MissingValue("--port")
+    );
+    assert_eq!(
+        parse(&args(&["--host", ""])).unwrap_err(),
+        ParseError::MissingValue("--host")
+    );
 }

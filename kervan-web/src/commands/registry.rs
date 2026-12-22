@@ -60,23 +60,36 @@ pub struct ParsedCommand {
     pub args: String,
 }
 
-/// Split a trimmed message into command and arguments, or `None` when the text
-/// is not a slash command. Mirrors the SDK's `parseCommand`.
+/// Whitespace set matching the TypeScript SDK's `/\s/`: Rust's
+/// `char::is_whitespace` plus U+FEFF (BOM), minus U+0085 (NEL), which
+/// Rust counts as whitespace but JS `\s` does not.
+fn is_command_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
+/// Parse a message that starts with `/` into a lowercased command and trimmed
+/// arguments, or `None` when the text is not a slash command. Leading
+/// whitespace disqualifies it, as does a lone `/` with no command name.
+/// Mirrors the SDK's `parseCommand`.
 pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     if !text.starts_with('/') {
         return None;
     }
-    let command = text.trim().strip_prefix('/')?;
-    match command.find(char::is_whitespace) {
-        None => Some(ParsedCommand {
-            command: format!("/{}", command.to_lowercase()),
-            args: String::new(),
-        }),
-        Some(index) => Some(ParsedCommand {
-            command: format!("/{}", command[..index].to_lowercase()),
-            args: command[index..].trim().to_owned(),
-        }),
+    let command = text.trim_matches(is_command_whitespace).strip_prefix('/')?;
+    let (name, args) = match command.find(is_command_whitespace) {
+        None => (command, ""),
+        Some(index) => (
+            &command[..index],
+            command[index..].trim_matches(is_command_whitespace),
+        ),
+    };
+    if name.is_empty() {
+        return None;
     }
+    Some(ParsedCommand {
+        command: format!("/{}", name.to_lowercase()),
+        args: args.to_owned(),
+    })
 }
 
 /// Whether a command name (or a whole message) names a registered command.

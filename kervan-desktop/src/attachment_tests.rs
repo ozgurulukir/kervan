@@ -86,3 +86,14 @@ async fn read_attachment_file_refuses_files_over_the_hard_cap() {
         .expect_err("oversized file must fail");
     assert!(error.contains("25 MB"), "error was: {error}");
 }
+
+#[tokio::test]
+async fn read_capped_never_reads_more_than_cap_plus_one_byte() {
+    let source = b"0123456789";
+    let bytes = read_capped(&source[..], 8).await.expect("bounded read");
+    assert_eq!(bytes, b"012345678", "stops at cap + 1 to detect overflow");
+    assert_eq!(
+        read_capped(&b"abc"[..], 8).await.expect("short read"),
+        b"abc"
+    );
+}

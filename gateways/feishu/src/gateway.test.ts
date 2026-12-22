@@ -234,6 +234,43 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
     assert.equal(userValid?.content, "hello");
   });
 
+  test("parseIncomingEventLine rejects non-object JSON and non-string fields (#1291)", () => {
+    const botId = "ou_bot";
+    const allow = ["oc_ok"];
+    const userAllow = ["ou_user"];
+    for (const line of [
+      "null",
+      "[]",
+      "42",
+      '"hello"',
+      "true",
+      JSON.stringify({
+        type: "im.message.receive_v1",
+        content: 123,
+        chat_id: "oc_ok",
+        sender_id: "ou_user",
+      }),
+      JSON.stringify({
+        type: "im.message.receive_v1",
+        content: "hi",
+        chat_id: 7,
+        sender_id: "ou_user",
+      }),
+      JSON.stringify({
+        type: "im.message.receive_v1",
+        content: "hi",
+        chat_id: "oc_ok",
+        sender_id: null,
+      }),
+    ]) {
+      assert.equal(
+        parseIncomingEventLine(line, botId, allow, userAllow),
+        null,
+        `expected null for ${line}`,
+      );
+    }
+  });
+
   test("unconfigured sender allowlist denies until any-sender opt-in (#1202)", () => {
     const event = JSON.stringify({
       type: "im.message.receive_v1",

@@ -38,7 +38,8 @@ const MANIFESTS = [
   "gateways/whatsapp/package.json",
   "ui/package.json",
 ];
-const CARGO_LOCK_CRATES = ["kervan-core", "kervan-web"];
+const CARGO_LOCK_CRATES = ["kervan-core", "kervan-web", "kervan-desktop"];
+const TAURI_CONF = "kervan-desktop/tauri.conf.json";
 const tmpDirs = [];
 
 after(() => {
@@ -58,6 +59,15 @@ function makeTree() {
   fs.writeFileSync(
     path.join(root, "kervan-web/Cargo.toml"),
     `[package]\nname = "kervan-web"\nversion = "${VERSION}"\n`,
+  );
+  fs.mkdirSync(path.join(root, "kervan-desktop"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "kervan-desktop/Cargo.toml"),
+    `[package]\nname = "kervan-desktop"\nversion = "${VERSION}"\n`,
+  );
+  fs.writeFileSync(
+    path.join(root, TAURI_CONF),
+    `${JSON.stringify({ productName: "Kervan", version: VERSION }, null, 2)}\n`,
   );
   writeCargoLock(root);
   fs.copyFileSync(SCRIPT, path.join(root, "scripts/release-sync-version.sh"));
@@ -79,11 +89,17 @@ function makeTree() {
   return root;
 }
 
-function writeCargoLock(root, core = VERSION, web = VERSION) {
+function writeCargoLock(
+  root,
+  core = VERSION,
+  web = VERSION,
+  desktop = VERSION,
+) {
   fs.writeFileSync(
     path.join(root, "Cargo.lock"),
     `[[package]]\nname = "kervan-core"\nversion = "${core}"\n\n` +
-      `[[package]]\nname = "kervan-web"\nversion = "${web}"\n`,
+      `[[package]]\nname = "kervan-web"\nversion = "${web}"\n\n` +
+      `[[package]]\nname = "kervan-desktop"\nversion = "${desktop}"\n`,
   );
 }
 
@@ -179,10 +195,18 @@ describe("release-sync-version stamping", () => {
 
   test("stamping a drifted tree rewrites every manifest and both lockfiles", () => {
     const root = makeTree();
-    writeCargoLock(root, "0.0.1", "0.0.1");
+    writeCargoLock(root, "0.0.1", "0.0.1", "0.0.1");
     fs.writeFileSync(
       path.join(root, "kervan-web/Cargo.toml"),
       '[package]\nname = "kervan-web"\nversion = "0.0.1"\n',
+    );
+    fs.writeFileSync(
+      path.join(root, "kervan-desktop/Cargo.toml"),
+      '[package]\nname = "kervan-desktop"\nversion = "0.0.1"\n',
+    );
+    fs.writeFileSync(
+      path.join(root, TAURI_CONF),
+      `${JSON.stringify({ productName: "Kervan", version: "0.0.1" }, null, 2)}\n`,
     );
     writeLock(root, (lock) => {
       for (const key of LOCK_KEYS) lock.packages[key] = { version: "0.0.1" };
@@ -200,6 +224,14 @@ describe("release-sync-version stamping", () => {
       fs.readFileSync(path.join(root, "kervan-web/Cargo.toml"), "utf8"),
       /version = "1\.2\.3"/,
     );
+    assert.match(
+      fs.readFileSync(path.join(root, "kervan-desktop/Cargo.toml"), "utf8"),
+      /version = "1\.2\.3"/,
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(root, TAURI_CONF), "utf8")).version,
+      VERSION,
+    );
     for (const crate of CARGO_LOCK_CRATES) {
       assert.equal(cargoLockVersion(root, crate), VERSION);
     }
@@ -213,6 +245,23 @@ describe("release-sync-version stamping", () => {
       );
       assert.equal(pkg.version, VERSION, manifest);
     }
+    const check = runCheck(root);
+    assert.equal(check.status, 0, check.stderr);
+  });
+
+  test("stamps 4-digit CalVer into tauri.conf.json as 2-digit year", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-core/Cargo.toml"),
+      '[package]\nname = "kervan-core"\nversion = "2026.12.2"\n',
+    );
+    const stamp = runStamp(root);
+    assert.equal(stamp.status, 0, stamp.stderr);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(root, TAURI_CONF), "utf8")).version,
+      "26.12.2",
+    );
+    assert.equal(cargoLockVersion(root, "kervan-desktop"), "2026.12.2");
     const check = runCheck(root);
     assert.equal(check.status, 0, check.stderr);
   });
@@ -258,6 +307,7 @@ describe("release-sync-version --check", () => {
         root,
         crate === "kervan-core" ? "0.0.1" : VERSION,
         crate === "kervan-web" ? "0.0.1" : VERSION,
+        crate === "kervan-desktop" ? "0.0.1" : VERSION,
       );
       assertDrift(root, `stale Cargo.lock '${crate}'`);
       assert.match(
@@ -292,6 +342,29 @@ describe("release-sync-version --check", () => {
     );
     assertDrift(root, "stale kervan-web manifest");
     assert.match(runCheck(root).stderr, /DRIFT: kervan-web\/Cargo.toml/);
+  });
+
+  test("a stale kervan-desktop Cargo.toml version is reported as drift", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-desktop/Cargo.toml"),
+      '[package]\nname = "kervan-desktop"\nversion = "0.0.1"\n',
+    );
+    assertDrift(root, "stale kervan-desktop manifest");
+    assert.match(runCheck(root).stderr, /DRIFT: kervan-desktop\/Cargo.toml/);
+  });
+
+  test("a stale tauri.conf.json version is reported as drift", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, TAURI_CONF),
+      `${JSON.stringify({ productName: "Kervan", version: "0.0.1" }, null, 2)}\n`,
+    );
+    assertDrift(root, "stale tauri.conf.json");
+    assert.match(
+      runCheck(root).stderr,
+      /DRIFT: kervan-desktop\/tauri\.conf\.json/,
+    );
   });
 
   test("a missing root version is reported as drift", () => {
