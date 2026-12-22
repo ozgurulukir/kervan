@@ -368,7 +368,7 @@
     "reason": "wake guard-skip feed emit (#1104) + HISTORY_RESULT_SNIPPET_CHARS prompt teaching (#1103)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
-    "max": 656,
+    "max": 482,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/warmup.rs": {
