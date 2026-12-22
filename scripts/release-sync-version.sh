@@ -3,9 +3,11 @@
 # monorepo (see docs/RELEASE.md, "Version Policy").
 #
 # kervan-core/Cargo.toml is the ONE version source. This script reads it,
-# stamps the kervan-web manifest and the root Cargo.lock (both workspace
-# crates), stamps the root and every Node workspace manifest, and refreshes
-# the root package-lock.json for npm. Idempotent: no drift means no writes.
+# stamps the sibling Rust manifests and the root Cargo.lock (all workspace
+# crates), stamps kervan-desktop/tauri.conf.json with the MSI-safe two-digit
+# year form (2026.12.2 -> 26.12.2), stamps the root and every Node workspace
+# manifest, and refreshes the root package-lock.json for npm. Idempotent: no
+# drift means no writes.
 #
 # Modes:
 #   (default)  stamp every manifest, Cargo.lock and the Node lockfile from
@@ -44,15 +46,25 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
+# WiX/MSI rejects a major component > 255, so 4-digit CalVer years drop the
+# century (2026.12.2 -> 26.12.2); smaller semver majors (e.g. 1.2.3) pass through.
+IFS='.' read -r V_MAJOR V_MINOR V_PATCH <<< "$VERSION"
+if (( 10#$V_MAJOR > 255 )); then
+    TAURI_VERSION="$((10#$V_MAJOR % 100)).$V_MINOR.$V_PATCH"
+else
+    TAURI_VERSION="$VERSION"
+fi
+
 if [[ ! -f "$CARGO_LOCK" ]]; then
     echo "error: missing root Cargo.lock: $CARGO_LOCK" >&2
     exit 1
 fi
 
 MANIFESTS=(package.json ts-ipc/package.json gateways/telegram/package.json gateways/web/package.json gateways/feishu/package.json gateways/whatsapp/package.json ui/package.json)
-# The second Rust crate mirrors the core version (#1229); core stays the source.
-RUST_MANIFESTS=(kervan-web/Cargo.toml)
-LOCK_CRATES=(kervan-core kervan-web)
+# Sibling Rust crates mirror the core version (#1229, #1240); core stays the source.
+RUST_MANIFESTS=(kervan-web/Cargo.toml kervan-desktop/Cargo.toml)
+LOCK_CRATES=(kervan-core kervan-web kervan-desktop)
+TAURI_CONF="kervan-desktop/tauri.conf.json"
 # Lockfile keys line up with MANIFESTS: "" is the root package, the rest are
 # the workspace directories the stamping path rewrites too.
 LOCK_KEYS=("" ts-ipc gateways/telegram gateways/web gateways/feishu gateways/whatsapp ui)
@@ -96,6 +108,11 @@ if [[ "${1:-}" == "--check" ]]; then
             drift=1
         fi
     done
+    tauri_version="$(jq -r '.version // empty' "$ROOT/$TAURI_CONF")"
+    if [[ "$tauri_version" != "$TAURI_VERSION" ]]; then
+        echo "DRIFT: $TAURI_CONF is '$tauri_version', expected $TAURI_VERSION (from Cargo.toml $VERSION)" >&2
+        drift=1
+    fi
     if [[ "$drift" -eq 1 ]]; then
         echo "error: version drift detected — run scripts/release-sync-version.sh and commit Cargo.toml, Cargo.lock, manifests and package-lock.json together." >&2
         exit 1
@@ -151,6 +168,10 @@ for manifest in "${MANIFESTS[@]}"; do
     mv "$ROOT/$manifest.tmp" "$ROOT/$manifest"
     echo "  stamped $manifest"
 done
+
+jq --arg v "$TAURI_VERSION" '.version = $v' "$ROOT/$TAURI_CONF" > "$ROOT/$TAURI_CONF.tmp"
+mv "$ROOT/$TAURI_CONF.tmp" "$ROOT/$TAURI_CONF"
+echo "  stamped $TAURI_CONF ($TAURI_VERSION)"
 
 # Refresh the single Node lockfile's shape (--ignore-scripts: npm 11 lifecycle
 # gating, no build side effects). npm 10/11 keep existing workspace versions
