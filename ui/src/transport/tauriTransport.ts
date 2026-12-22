@@ -20,6 +20,10 @@ export type TauriInvoke = (
 ) => Promise<unknown>;
 
 export interface TauriTransportOptions {
+  /** Names this connection's daemon bridge slot in the desktop shell, so
+   * several transports (one per chat tab, plus control channels) coexist
+   * instead of replacing each other. Omitted = the singleton slot. */
+  connectionId?: string;
   /** Defaults to a lazy `@tauri-apps/api/core` import (never at import time,
    * so the web bundle and node tests can load this module safely). */
   invoke?: TauriInvoke;
@@ -144,7 +148,10 @@ export class TauriTransport implements Transport {
       const typed = payload as Record<string, unknown>;
       payload = { ...typed, method: typed.type };
     }
-    void this.invokeCommand("daemon_send", { frame: payload }).catch(() => {
+    void this.invokeCommand(
+      "daemon_send",
+      this.withConnectionId({ frame: payload }),
+    ).catch(() => {
       this.handleDisconnect("daemon_send failed");
     });
   }
@@ -170,10 +177,23 @@ export class TauriTransport implements Transport {
     this.generation += 1;
     this.clearTimer();
     this.channel = null;
-    void this.invokeCommand("daemon_close").catch(() => {
+    void this.invokeCommand(
+      "daemon_close",
+      this.options.connectionId
+        ? { connectionId: this.options.connectionId }
+        : undefined,
+    ).catch(() => {
       // The bridge may already be gone; closing locally is enough.
     });
     this.setState("closed");
+  }
+
+  private withConnectionId(
+    args: Record<string, unknown>,
+  ): Record<string, unknown> {
+    return this.options.connectionId
+      ? { ...args, connectionId: this.options.connectionId }
+      : args;
   }
 
   private async open(state: "connecting" | "reconnecting"): Promise<void> {
@@ -191,7 +211,10 @@ export class TauriTransport implements Transport {
         for (const listener of [...this.frameListeners]) listener(frame);
       };
       this.channel = channel;
-      await this.invokeCommand("daemon_connect", { onFrame: channel });
+      await this.invokeCommand(
+        "daemon_connect",
+        this.withConnectionId({ onFrame: channel }),
+      );
     } catch (error) {
       if (generation !== this.generation || this.manualClose) return;
       this.handleDisconnect(

@@ -1,27 +1,39 @@
-//! Tauri command surface (#1240). Exactly these five commands are
+//! Tauri command surface (#1240). Exactly these four commands are
 //! allowlisted in `build.rs`; capabilities grant only their
-//! `allow-daemon-*` / `allow-pick-attachments` permissions, so the webview
-//! can reach the daemon bridge and the native picker — and nothing else.
-//! In particular the dialog plugin's own commands stay ungranted: the
-//! picker is opened Rust-side (`DialogExt`), never from JS.
+//! `allow-daemon-*` permissions, so the webview can reach the daemon
+//! bridge and nothing else.
 //!
-//! The state lock is only ever held to swap/clone the bridge handle — never
+//! Each webview connection that passes a `connection_id` gets its own
+//! daemon bridge (its own UDS session, mirroring one browser tab's
+//! WebSocket), so chat tabs never share — or replace — each other's
+//! session. Callers that pass no id land on the default slot.
+//!
+//! The state lock is only ever held to swap/clone a bridge handle — never
 //! across an await.
 
+use crate::attachment::{AttachmentKind, PickedAttachment};
+use crate::tray;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use tauri_plugin_dialog::DialogExt;
 
 use serde_json::Value;
 use tauri::ipc::Channel;
-use tauri_plugin_dialog::DialogExt;
+use tauri::Manager;
 use tokio::sync::mpsc;
 
-use crate::attachment::{AttachmentKind, PickedAttachment};
 use crate::bridge::{DaemonBridge, DaemonStatus};
-use crate::tray;
+
+/// Slot for callers that pass no `connection_id` (the singleton transport).
+const DEFAULT_CONNECTION_ID: &str = "";
+
+fn connection_key(connection_id: Option<String>) -> String {
+    connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned())
+}
 
 #[derive(Default)]
 pub struct BridgeState {
-    inner: Mutex<Option<DaemonBridge>>,
+    inner: Mutex<HashMap<String, DaemonBridge>>,
     /// Serializes connects: without it, two concurrent `daemon_connect`
     /// calls can each take/await/store and orphan the first bridge (and
     /// its frame-forwarder task) unreachable. A tokio mutex, held across
@@ -30,42 +42,76 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
-    fn take(&self) -> Option<DaemonBridge> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take()
+    /// Store `bridge` under `key`, returning the displaced bridge (if any)
+    /// so the caller can close it outside the lock.
+    fn replace(&self, key: &str, bridge: DaemonBridge) -> Option<DaemonBridge> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), bridge)
     }
 
-    fn store(&self, bridge: DaemonBridge) {
-        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(bridge);
+    fn take_key(&self, key: &str) -> Option<DaemonBridge> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key)
     }
 
-    fn current(&self) -> Option<DaemonBridge> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    fn current_key(&self, key: &str) -> Option<DaemonBridge> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+}
+
+fn set_window_title(app: &tauri::AppHandle, title: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window.set_title(title) {
+            tracing::warn!("cannot set desktop window title: {error}");
+        }
     }
 }
 
 /// Discover the newest live daemon, connect over UDS/named pipe, and stream
-/// every inbound frame to the webview `Channel`. Reconnecting replaces any
-/// previous bridge.
+/// every inbound frame to the webview `Channel`. Reconnecting under the
+/// same `connection_id` replaces only that connection's previous bridge;
+/// other connections keep their own sessions.
 #[tauri::command]
 pub async fn daemon_connect(
     state: tauri::State<'_, BridgeState>,
     app: tauri::AppHandle,
     on_frame: Channel<Value>,
+    connection_id: Option<String>,
 ) -> Result<DaemonStatus, String> {
+    let key = connection_key(connection_id);
     let _connecting = state.connect_gate.lock().await;
-    if let Some(previous) = state.take() {
+    if let Some(previous) = state.take_key(&key) {
         previous.close();
     }
     let (frames_tx, mut frames_rx) = mpsc::channel::<Value>(64);
     let (bridge, _info) = match DaemonBridge::connect_discovered(frames_tx).await {
         Ok(pair) => pair,
         Err(error) => {
-            tray::apply_status(&app, &DaemonStatus::default());
+            if state.is_empty() {
+                set_window_title(&app, "Kervan — daemon not found");
+            }
             return Err(error);
         }
     };
     let status = bridge.status();
-    state.store(bridge);
+    if let Some(previous) = state.replace(&key, bridge) {
+        previous.close();
+    }
     tray::apply_status(&app, &status);
     tokio::spawn(async move {
         while let Some(frame) = frames_rx.recv().await {
@@ -78,27 +124,49 @@ pub async fn daemon_connect(
 }
 
 /// Send one JSON-RPC frame (request when it carries an `id`, notification
-/// otherwise). Responses arrive on the connect `Channel`.
+/// otherwise) on the connection named by `connection_id`. Responses arrive
+/// on that connection's connect `Channel`.
 #[tauri::command]
-pub async fn daemon_send(state: tauri::State<'_, BridgeState>, frame: Value) -> Result<(), String> {
-    let bridge = state.current().ok_or_else(|| {
+pub async fn daemon_send(
+    state: tauri::State<'_, BridgeState>,
+    frame: Value,
+    connection_id: Option<String>,
+) -> Result<(), String> {
+    let key = connection_key(connection_id);
+    let bridge = state.current_key(&key).ok_or_else(|| {
         "Cannot send because the desktop shell is not connected to a daemon. To fix, call daemon_connect first."
             .to_string()
     })?;
     bridge.send_frame(frame).await
 }
 
-/// Close the current daemon connection, if any.
+/// Close one daemon connection (the default slot when no id is given).
 #[tauri::command]
 pub async fn daemon_close(
     state: tauri::State<'_, BridgeState>,
     app: tauri::AppHandle,
+    connection_id: Option<String>,
 ) -> Result<(), String> {
-    if let Some(bridge) = state.take() {
+    let key = connection_key(connection_id);
+    if let Some(bridge) = state.take_key(&key) {
         bridge.close();
     }
-    tray::apply_status(&app, &DaemonStatus::default());
+    if state.is_empty() {
+        tray::apply_status(&app, &DaemonStatus::default());
+    }
     Ok(())
+}
+
+/// Last known connection snapshot; `connected: false` before any connect.
+#[tauri::command]
+pub fn daemon_status(
+    state: tauri::State<'_, BridgeState>,
+    connection_id: Option<String>,
+) -> DaemonStatus {
+    let key = connection_key(connection_id);
+    state
+        .current_key(&key)
+        .map_or_else(DaemonStatus::default, |bridge| bridge.status())
 }
 
 /// Open the native OS file picker for attachments (#1240 Wave 6) and return
@@ -135,10 +203,6 @@ pub async fn pick_attachments(
     crate::attachment::read_picked_attachments(&paths).await
 }
 
-/// Last known connection snapshot; `connected: false` before any connect.
-#[tauri::command]
-pub fn daemon_status(state: tauri::State<'_, BridgeState>) -> DaemonStatus {
-    state
-        .current()
-        .map_or_else(DaemonStatus::default, |bridge| bridge.status())
-}
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;
