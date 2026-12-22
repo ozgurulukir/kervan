@@ -102,7 +102,7 @@ try {
   assert("libsignal crypto (ESM) loadable", false, `(${err.message})`);
 }
 
-// Test 5: the subpath baileys 7.2.1 imports for legacy sessions
+// Test 5: the subpath baileys 7.2.4 imports for legacy sessions
 try {
   const sessionFormat: any = await import("libsignal/session-format");
   assert(
