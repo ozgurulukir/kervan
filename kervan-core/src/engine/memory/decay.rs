@@ -217,9 +217,12 @@ pub fn decay_score(memory: &MemoryEntry, days: f64, config: &DecayConfig) -> f64
     decayed.clamp(0.0, 1.0)
 }
 
-/// Days since the entry's recency anchor: the last recall if there was one,
-/// else creation. The one rule both maintenance decay and prompt-fragment
-/// ranking must agree on — unparseable or future timestamps count as 0 days.
+/// Fractional days since the entry's recency anchor: the last recall if
+/// there was one, else creation. The one rule both maintenance decay and
+/// prompt-fragment ranking must agree on — unparseable or future timestamps
+/// count as 0 days. Fractional (not whole-day) elapsed time so a sub-daily
+/// maintenance interval (`cleanup_interval_hours` < 24) decays continuously
+/// instead of skipping every pass within 24h of the previous one (#1246).
 /// Maintenance decay advances this anchor after applying the score so the
 /// stored value is not decayed twice (#1189).
 pub fn days_since_anchor(memory: &MemoryEntry) -> f64 {
@@ -228,7 +231,9 @@ pub fn days_since_anchor(memory: &MemoryEntry) -> f64 {
         .as_deref()
         .unwrap_or(&memory.created_at);
     chrono::DateTime::parse_from_rfc3339(anchor)
-        .map(|dt| (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days() as f64)
+        .map(|dt| {
+            (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_seconds() as f64 / 86400.0
+        })
         .unwrap_or(0.0)
         .max(0.0)
 }
@@ -636,6 +641,103 @@ mod tests {
         assert_eq!(
             once, twice,
             "a second maintenance pass must not compound decay"
+        );
+    }
+
+    #[test]
+    fn test_days_since_anchor_is_fractional_for_subday_elapsed() {
+        // #1246: whole-day truncation returned 0 for every anchor <24h old,
+        // so sub-daily maintenance intervals never decayed.
+        for hours in [1_i64, 7, 23, 49] {
+            let mut memory = create_test_memory(1.0);
+            memory.created_at = (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+            let days = days_since_anchor(&memory);
+            let expected = hours as f64 / 24.0;
+            assert!(
+                (days - expected).abs() < 0.001,
+                "{hours}h anchor must be ~{expected} fractional days, got {days}"
+            );
+        }
+
+        // Future and unparseable anchors still count as 0 days.
+        let mut future = create_test_memory(1.0);
+        future.created_at = (chrono::Utc::now() + chrono::Duration::hours(7)).to_rfc3339();
+        assert_eq!(days_since_anchor(&future), 0.0);
+        let mut unparseable = create_test_memory(1.0);
+        unparseable.created_at = "not-a-timestamp".to_string();
+        assert_eq!(days_since_anchor(&unparseable), 0.0);
+    }
+
+    #[test]
+    fn test_apply_decay_subdaily_interval_decays_continuously() {
+        // #1246: with `cleanup_interval_hours = 7`, a pass 7h after the
+        // previous one must apply `decay_rate^(7/24)`, not skip (0 whole
+        // days) or lump a full day's decay.
+        let config = DecayConfig {
+            decay_rate: 0.9,
+            archive_threshold: 0.0,
+            cleanup_interval_hours: 7,
+            ..DecayConfig::default()
+        };
+        let mut memory = create_test_memory(1.0);
+        memory.created_at = (chrono::Utc::now() - chrono::Duration::hours(7)).to_rfc3339();
+        memory.last_recalled_at = Some(memory.created_at.clone());
+        let mut memories = vec![memory];
+
+        apply_decay(&mut memories, &config);
+
+        let expected = 0.9_f64.powf(7.0 / 24.0);
+        assert!(
+            (memories[0].importance - expected).abs() < 0.001,
+            "7h elapsed must decay by decay_rate^(7/24)={expected}, got {}",
+            memories[0].importance
+        );
+        assert!(
+            memories[0].importance < 1.0 && memories[0].importance > 0.9,
+            "sub-daily decay must be partial, not skipped or a full day: {}",
+            memories[0].importance
+        );
+        assert!(
+            days_since_anchor(&memories[0]) < 0.001,
+            "maintenance must advance the anchor to now"
+        );
+
+        // An immediate second pass must not compound another 7h step
+        // (tolerance absorbs a sub-second-to-seconds stall between passes).
+        let once = memories[0].importance;
+        apply_decay(&mut memories, &config);
+        assert!(
+            (memories[0].importance - once).abs() < 0.001,
+            "second pass compounded decay: {once} -> {}",
+            memories[0].importance
+        );
+    }
+
+    #[test]
+    fn test_apply_decay_repeated_subdaily_passes_compound_continuously() {
+        // #1246: three successive 7h maintenance runs (21h total) must
+        // compound to `decay_rate^(21/24)`. Whole-day truncation left the
+        // importance at 1.0 because every pass saw 0 whole days.
+        let config = DecayConfig {
+            decay_rate: 0.9,
+            archive_threshold: 0.0,
+            cleanup_interval_hours: 7,
+            ..DecayConfig::default()
+        };
+        let mut memories = vec![create_test_memory(1.0)];
+
+        for _ in 0..3 {
+            // Simulate the next run occurring 7h after the previous anchor.
+            memories[0].last_recalled_at =
+                Some((chrono::Utc::now() - chrono::Duration::hours(7)).to_rfc3339());
+            apply_decay(&mut memories, &config);
+        }
+
+        let expected = 0.9_f64.powf(21.0 / 24.0);
+        assert!(
+            (memories[0].importance - expected).abs() < 0.001,
+            "three 7h passes must compound to decay_rate^(21/24)={expected}, got {}",
+            memories[0].importance
         );
     }
 }
