@@ -107,4 +107,15 @@ describe("attachments helpers", () => {
     store.clear();
     expect(store.notice()).toBeNull();
   });
+
+  it("surfaces picker failures through showNotice until dismissed", () => {
+    const store = createAttachmentStore({
+      readImage: async () => "data:image/png;base64,QUJD",
+      readBase64: async () => "REVG",
+    });
+    store.showNotice("Cannot attach x because it cannot be read");
+    expect(store.notice()).toBe("Cannot attach x because it cannot be read");
+    store.dismissNotice();
+    expect(store.notice()).toBeNull();
+  });
 });

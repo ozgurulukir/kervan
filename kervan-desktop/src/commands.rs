@@ -1,7 +1,9 @@
-//! Tauri command surface (#1240). Exactly these four commands are
+//! Tauri command surface (#1240). Exactly these five commands are
 //! allowlisted in `build.rs`; capabilities grant only their
-//! `allow-daemon-*` permissions, so the webview can reach the daemon
-//! bridge and nothing else.
+//! `allow-daemon-*` / `allow-pick-attachments` permissions, so the webview
+//! can reach the daemon bridge and the native picker — and nothing else.
+//! In particular the dialog plugin's own commands stay ungranted: the
+//! picker is opened Rust-side (`DialogExt`), never from JS.
 //!
 //! The state lock is only ever held to swap/clone the bridge handle — never
 //! across an await.
@@ -10,10 +12,12 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 use tauri::ipc::Channel;
-use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::mpsc;
 
+use crate::attachment::{AttachmentKind, PickedAttachment};
 use crate::bridge::{DaemonBridge, DaemonStatus};
+use crate::tray;
 
 #[derive(Default)]
 pub struct BridgeState {
@@ -39,14 +43,6 @@ impl BridgeState {
     }
 }
 
-fn set_window_title(app: &tauri::AppHandle, title: &str) {
-    if let Some(window) = app.get_webview_window("main") {
-        if let Err(error) = window.set_title(title) {
-            tracing::warn!("cannot set desktop window title: {error}");
-        }
-    }
-}
-
 /// Discover the newest live daemon, connect over UDS/named pipe, and stream
 /// every inbound frame to the webview `Channel`. Reconnecting replaces any
 /// previous bridge.
@@ -64,13 +60,13 @@ pub async fn daemon_connect(
     let (bridge, _info) = match DaemonBridge::connect_discovered(frames_tx).await {
         Ok(pair) => pair,
         Err(error) => {
-            set_window_title(&app, "Kervan — daemon not found");
+            tray::apply_status(&app, &DaemonStatus::default());
             return Err(error);
         }
     };
     let status = bridge.status();
     state.store(bridge);
-    set_window_title(&app, "Kervan — daemon connected");
+    tray::apply_status(&app, &status);
     tokio::spawn(async move {
         while let Some(frame) = frames_rx.recv().await {
             if on_frame.send(frame).is_err() {
@@ -101,8 +97,42 @@ pub async fn daemon_close(
     if let Some(bridge) = state.take() {
         bridge.close();
     }
-    set_window_title(&app, "Kervan — daemon disconnected");
+    tray::apply_status(&app, &DaemonStatus::default());
     Ok(())
+}
+
+/// Open the native OS file picker for attachments (#1240 Wave 6) and return
+/// the picked files as base64 payloads. Rust-side only: the dialog plugin's
+/// JS commands hold no capability, and no `fs` permission exists — the
+/// webview receives exactly the files the user picked here, already read
+/// under the hard cap in `attachment.rs`. Cancelling the dialog is an
+/// empty vec, not an error.
+#[tauri::command]
+pub async fn pick_attachments(
+    app: tauri::AppHandle,
+    kind: String,
+) -> Result<Vec<PickedAttachment>, String> {
+    let kind = AttachmentKind::parse(&kind)?;
+    let (filter_name, extensions) = kind.dialog_filter();
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Attach files")
+        .add_filter(filter_name, extensions)
+        .blocking_pick_files();
+    let Some(picked) = picked else {
+        return Ok(Vec::new());
+    };
+    let mut paths = Vec::with_capacity(picked.len());
+    for picked_path in picked {
+        let path = picked_path.into_path().map_err(|e| {
+            format!(
+                "Cannot attach because a picked path is not a local file: {e}. To fix, pick the file again."
+            )
+        })?;
+        paths.push(path);
+    }
+    crate::attachment::read_picked_attachments(&paths).await
 }
 
 /// Last known connection snapshot; `connected: false` before any connect.

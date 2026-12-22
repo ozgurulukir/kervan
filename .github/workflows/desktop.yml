@@ -44,5 +44,21 @@ jobs:
           npm run build:ui
       - name: Test the desktop bridge
         run: cargo test -p kervan-desktop --locked
-      - name: Build the desktop shell
-        run: cargo build -p kervan-desktop --locked
+      # Bundle matrix (#1240): the npm Tauri CLI provides the `tauri`
+      # binary (there is no `cargo tauri` subcommand unless cargo-tauri
+      # is installed); `tauri build` produces this runner OS's bundles
+      # (explicit target list in tauri.conf.json; no AppImage, whose
+      # linuxdeploy step needs FUSE the runners cannot offer reliably)
+      # and rebuilds the shared UI bundle via beforeBuildCommand. The
+      # CLI version tracks the pinned tauri crate in kervan-desktop.
+      - name: Install Tauri CLI
+        run: npm install --global @tauri-apps/cli@2.13.1
+      - name: Build the desktop bundle
+        working-directory: kervan-desktop
+        run: tauri build
+      - name: Upload desktop bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: kervan-desktop-${{ matrix.os }}
+          path: kervan-core/target/release/bundle/**
+          if-no-files-found: error

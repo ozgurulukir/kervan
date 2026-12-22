@@ -3,9 +3,11 @@
 //! UDS/named-pipe IPC `kervan-web` uses — no extra HTTP/WebSocket hop, no
 //! browser cookie flow, and no Ed25519 material in the webview.
 
+mod attachment;
 mod bridge;
 mod commands;
 mod frame;
+mod tray;
 mod window_state;
 
 pub use bridge::{DaemonBridge, DaemonStatus};
@@ -29,6 +31,7 @@ fn capture(window: &tauri::Window) -> Option<WindowBounds> {
         y: position.y,
         width: size.width,
         height: size.height,
+        maximized: window.is_maximized().unwrap_or(false),
     })
 }
 
@@ -49,20 +52,29 @@ fn save_throttled(window: &tauri::Window) {
 /// Build and run the desktop shell. Called by the `kervan-desktop` binary.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(BridgeState::default())
         .invoke_handler(tauri::generate_handler![
             commands::daemon_connect,
             commands::daemon_send,
             commands::daemon_close,
-            commands::daemon_status
+            commands::daemon_status,
+            commands::pick_attachments
         ])
         .setup(|app| {
+            // The window starts hidden (`visible: false` in tauri.conf.json)
+            // so restoring bounds never flashes at the wrong rect first.
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(bounds) = window_state::load() {
                     let _ = window.set_position(tauri::PhysicalPosition::new(bounds.x, bounds.y));
                     let _ = window.set_size(tauri::PhysicalSize::new(bounds.width, bounds.height));
+                    if bounds.maximized {
+                        let _ = window.maximize();
+                    }
                 }
+                let _ = window.show();
             }
+            tray::install(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
