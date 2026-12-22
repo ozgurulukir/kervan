@@ -1,6 +1,7 @@
 //! `/projects`, `/project`, `/home` and `/back` navigation command handlers.
 
 use crate::command_dispatch::{call, render, reply, switch_project, usage, words};
+use crate::command_format::format_home_switch;
 use crate::commands::session::{SessionView, StateUpdate};
 use crate::commands::DispatchOutcome;
 use crate::ipc_stream::IpcHandle;
@@ -89,11 +90,11 @@ async fn projects(
 
 async fn home(ipc: &IpcHandle, state: &SessionView) -> Result<DispatchOutcome, String> {
     if state.current_session_id == "home" {
-        return reply("🏠 Already at Home HQ");
+        return reply("Already at Home HQ");
     }
     let result = call(ipc, "projectsSwitch", json!({ "id_prefix": "home" })).await?;
     Ok(DispatchOutcome {
-        reply: Some(format!("🏠 Switched to Home HQ\n{}", render(&result))),
+        reply: Some(format_home_switch(&result)),
         update: Some(StateUpdate::Home {
             previous_session: state.current_session_id.clone(),
         }),

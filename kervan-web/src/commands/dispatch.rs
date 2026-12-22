@@ -97,12 +97,12 @@ where
                     .unwrap_or_else(|| format!("Command `{command}` completed with no output."));
                 (text, true)
             }
-            Err(error) => (format!("❌ **Command error:** {error}"), false),
+            Err(error) => (format!("**Command error:** {error}"), false),
         }
     } else {
         (
             format!(
-                "❌ **Unknown command:** `{command}`\n\nType `/help` to view all available commands."
+                "**Unknown command:** `{command}`\n\nType `/help` to view all available commands."
             ),
             false,
         )

@@ -9,6 +9,7 @@ pub mod auth_throttle;
 pub mod banner;
 pub mod cli;
 pub mod command_dispatch;
+mod command_format;
 pub mod command_panels;
 pub mod command_projects;
 pub mod commands;
