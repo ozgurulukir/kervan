@@ -80,6 +80,9 @@ export type AssistantBlock =
   | { kind: "model_fallback"; id: string; from: string; to: string }
   | { kind: "notice"; id: string; text: string };
 
+export type SystemRowIcon =
+  "compact" | "warning" | "error" | "shield" | "clock" | "info";
+
 export type ChatRow =
   | {
       kind: "user";
@@ -90,7 +93,13 @@ export type ChatRow =
       unsentReason?: string;
     }
   | { kind: "assistant"; id: string; blocks: AssistantBlock[] }
-  | { kind: "system"; id: string; text: string; official?: boolean }
+  | {
+      kind: "system";
+      id: string;
+      text: string;
+      official?: boolean;
+      icon?: SystemRowIcon;
+    }
   | {
       kind: "history";
       id: string;

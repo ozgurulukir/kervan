@@ -17,9 +17,9 @@ export function panelRpc(
     runtime.runMutation(cwd, (target) =>
       addSystemRow(
         target,
-        "\u26D4 " +
-          String(method) +
+        String(method) +
           " needs a connection \u2014 press Retry in the sidebar to reconnect.",
+        "error",
       ),
     );
     return false;

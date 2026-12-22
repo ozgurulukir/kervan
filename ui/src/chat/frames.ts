@@ -100,7 +100,8 @@ function handleInit(
         data.turn_outcome === "error" ? "ended with an error" : "finished";
       addSystemRow(
         tab,
-        "\u2139\uFE0F Previous turn " + outcome + " while reconnecting.",
+        "Previous turn " + outcome + " while reconnecting.",
+        "info",
       );
     }
   }
@@ -177,7 +178,7 @@ function handleSubmitDone(
     resetTurnState(tab, notice);
     tab.isBusy = false;
     if (ctx.isActive) {
-      addSystemRow(tab, "\u26A0 " + notice);
+      addSystemRow(tab, notice, "warning");
       effects.status = { text: notice, tone: "error" };
     } else {
       tab.submitNotice = notice;
@@ -210,11 +211,12 @@ export function handleTabFrame(
       if (ctx.isActive) {
         addSystemRow(
           tab,
-          "\u{1F5DC}\uFE0F Compacted: " +
+          "Compacted: " +
             tokenCountLabel(data.tokens_before) +
             " \u2192 " +
             tokenCountLabel(data.tokens_after) +
             " tokens",
+          "compact",
         );
       }
       break;
@@ -229,25 +231,25 @@ export function handleTabFrame(
     case "trustGranted":
       addSystemRow(
         tab,
-        "\u{1F6E1}\uFE0F Workspace trusted (" +
-          String(data.scope ?? "") +
-          "). Reloading\u2026",
+        "Workspace trusted (" + String(data.scope ?? "") + "). Reloading\u2026",
+        "shield",
       );
       effects.reloadAfterMs = 900;
       break;
     case "trustDenied":
       addSystemRow(
         tab,
-        "\u26D4\uFE0F Workspace trust denied \u2014 this tab stays closed to the agent. Grant from the host later with `kervan trust add <path>`.",
+        "Workspace trust denied \u2014 this tab stays closed to the agent. Grant from the host later with `kervan trust add <path>`.",
+        "error",
       );
       break;
     case "trustError": {
       const remediation = String(data.remediation ?? "");
       addSystemRow(
         tab,
-        "\u26A0\uFE0F " +
-          String(data.message || "Workspace trust grant failed") +
+        String(data.message || "Workspace trust grant failed") +
           (remediation ? " \u2014 " + remediation : ""),
+        "warning",
       );
       break;
     }

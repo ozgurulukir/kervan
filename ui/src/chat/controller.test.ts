@@ -4,6 +4,8 @@ import {
   WORKSPACE_TRUST_CARD_REASON,
 } from "../transport/closeCodes";
 import { createChatController } from "./controller";
+import { addSystemRow } from "./frameModel";
+import { emptyTab } from "./tabModel";
 import { STORAGE_KEY } from "./tabStore";
 import type {
   ConnectionHandle,
@@ -245,8 +247,9 @@ describe("chat controller", () => {
     });
     const row = controller.state.tabs["/a"]?.rows[0];
     expect(row?.kind).toBe("system");
+    expect(row?.kind === "system" && row.icon).toBe("compact");
     expect(row?.kind === "system" && row.text).toBe(
-      "\u{1F5DC}\uFE0F Compacted: 0 \u2192 42 tokens",
+      "Compacted: 0 \u2192 42 tokens",
     );
     conn.transport.emitFrame({
       type: "init",
@@ -355,8 +358,9 @@ describe("chat controller", () => {
     const hostile = '<img src=x onerror="window.__pwned=1">';
     expect(controller.panelRpc(hostile)).toBe(false);
     const last = controller.state.tabs["/a"]?.rows.at(-1);
+    expect(last?.kind === "system" && last.icon).toBe("error");
     expect(last?.kind === "system" && last.text).toContain(
-      "\u26D4 " + hostile + " needs a connection",
+      hostile + " needs a connection",
     );
     expect(controller.state.status).toEqual({
       text: "Not connected \u2014 press Retry",
@@ -412,7 +416,8 @@ describe("chat controller", () => {
       controller.state.tabs["/a"]?.rows.at(-1)?.kind === "system" &&
         controller.state.tabs["/a"]?.rows.at(-1),
     ).toMatchObject({
-      text: "\u26A0 A turn is running \u2014 abort it before sending",
+      icon: "warning",
+      text: "A turn is running \u2014 abort it before sending",
     });
 
     controller.abortActive();
@@ -459,5 +464,25 @@ describe("chat controller", () => {
       tabs: Array<{ cwd: string }>;
     };
     expect(saved.tabs.map((tab) => tab.cwd)).toEqual(["/beta"]);
+  });
+
+  it("normalizes legacy emoji prefixes in addSystemRow into structured icons", () => {
+    const tab = emptyTab("/a");
+    addSystemRow(tab, "\u{1F5DC}\uFE0F Compacted: 1 \u2192 2 tokens");
+    addSystemRow(tab, "\u26A0 Not sent \u2014 busy");
+    addSystemRow(tab, "\u26D4 Disconnected.");
+    addSystemRow(tab, "\u{1F6E1}\uFE0F Trusted");
+    addSystemRow(tab, "\u231B Still connecting");
+    addSystemRow(tab, "\u2139\uFE0F Previous turn finished");
+    expect(
+      tab.rows.map((r) => r.kind === "system" && [r.icon, r.text]),
+    ).toEqual([
+      ["compact", "Compacted: 1 \u2192 2 tokens"],
+      ["warning", "Not sent \u2014 busy"],
+      ["error", "Disconnected."],
+      ["shield", "Trusted"],
+      ["clock", "Still connecting"],
+      ["info", "Previous turn finished"],
+    ]);
   });
 });

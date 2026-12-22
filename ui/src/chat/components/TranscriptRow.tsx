@@ -1,8 +1,35 @@
 import { For, Show } from "solid-js";
-import { IconFileText, IconHistory, IconZap } from "../../components/Icons";
+import {
+  IconAlertTriangle,
+  IconBan,
+  IconClock,
+  IconCompact,
+  IconFileText,
+  IconHistory,
+  IconInfo,
+  IconShield,
+  IconZap,
+} from "../../components/Icons";
 import { BlockView } from "./BlockView";
 import type { PermissionDecision, TrustChoice } from "../cardActions";
-import type { ChatRow, ChatTab, HistoryMessage } from "../types";
+import type { ChatRow, ChatTab, HistoryMessage, SystemRowIcon } from "../types";
+
+function renderSystemIcon(icon: SystemRowIcon) {
+  switch (icon) {
+    case "compact":
+      return <IconCompact size={12} class="loop-header-icon" />;
+    case "warning":
+      return <IconAlertTriangle size={12} class="loop-header-icon" />;
+    case "error":
+      return <IconBan size={12} class="loop-header-icon" />;
+    case "shield":
+      return <IconShield size={12} class="loop-header-icon" />;
+    case "clock":
+      return <IconClock size={12} class="loop-header-icon" />;
+    case "info":
+      return <IconInfo size={12} class="loop-header-icon" />;
+  }
+}
 
 export interface TranscriptRowProps {
   row: ChatRow;
@@ -76,10 +103,35 @@ export function TranscriptRow(props: TranscriptRowProps) {
       </Show>
       <Show when={systemRow()}>
         {(row) => (
-          <div class="msg assistant system">
-            <div class="msg-header">System</div>
-            <div class="msg-body">{row().text}</div>
-          </div>
+          <Show
+            when={row().icon}
+            fallback={
+              <div class="msg assistant system">
+                <div class="msg-header">System</div>
+                <div class="msg-body">{row().text}</div>
+              </div>
+            }
+          >
+            {(icon) => (
+              <div
+                class="loop-header"
+                role={
+                  icon() === "error" || icon() === "warning"
+                    ? "alert"
+                    : "status"
+                }
+              >
+                <span
+                  class={
+                    "loop-header-badge system-badge system-badge-" + icon()
+                  }
+                >
+                  {renderSystemIcon(icon())}
+                  <span>{row().text}</span>
+                </span>
+              </div>
+            )}
+          </Show>
         )}
       </Show>
       <Show when={historyRow()}>

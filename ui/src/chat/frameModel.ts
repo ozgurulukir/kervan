@@ -6,6 +6,7 @@ import type {
   ChatRow,
   ChatTab,
   PermissionCardState,
+  SystemRowIcon,
   ToolCardState,
   TrustCardState,
 } from "./types";
@@ -34,9 +35,46 @@ export function assistantBlocks(tab: ChatTab): AssistantBlock[] {
   return row && row.kind === "assistant" ? row.blocks : [];
 }
 
-export function addSystemRow(tab: ChatTab, text: string): string {
+const SYSTEM_ICON_PREFIXES: ReadonlyArray<readonly [string, SystemRowIcon]> = [
+  ["\u{1F5DC}\uFE0F", "compact"],
+  ["\u{1F5DC}", "compact"],
+  ["\u26A0\uFE0F", "warning"],
+  ["\u26A0", "warning"],
+  ["\u26D4\uFE0F", "error"],
+  ["\u26D4", "error"],
+  ["\u{1F6E1}\uFE0F", "shield"],
+  ["\u{1F6E1}", "shield"],
+  ["\u231B\uFE0F", "clock"],
+  ["\u231B", "clock"],
+  ["\u2139\uFE0F", "info"],
+  ["\u2139", "info"],
+];
+
+function stripSystemPrefix(
+  text: string,
+  explicitIcon?: SystemRowIcon,
+): { text: string; icon?: SystemRowIcon } {
+  if (explicitIcon) return { text, icon: explicitIcon };
+  for (const [prefix, icon] of SYSTEM_ICON_PREFIXES) {
+    if (text.startsWith(prefix)) {
+      return { text: text.slice(prefix.length).trimStart(), icon };
+    }
+  }
+  return { text };
+}
+
+export function addSystemRow(
+  tab: ChatTab,
+  text: string,
+  icon?: SystemRowIcon,
+): string {
   const id = makeId("system");
-  tab.rows.push({ kind: "system", id, text });
+  const normalized = stripSystemPrefix(text, icon);
+  tab.rows.push(
+    normalized.icon
+      ? { kind: "system", id, text: normalized.text, icon: normalized.icon }
+      : { kind: "system", id, text: normalized.text },
+  );
   capTranscriptFor(tab);
   return id;
 }

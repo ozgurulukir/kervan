@@ -358,6 +358,31 @@
   border-left: 1px solid var(--border-subtle);
   opacity: 0.85;
 }
+.system-badge {
+  align-items: flex-start;
+  border-radius: 10px;
+  white-space: normal;
+  max-width: 100%;
+  line-height: 1.45;
+}
+.system-badge .loop-header-icon {
+  margin-top: 2px;
+}
+.system-badge-warning {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+.system-badge-error {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 8%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--red) 28%, transparent);
+}
+.system-badge-shield {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
 .msg-error,
 .msg-warning {
   padding: 8px 12px;

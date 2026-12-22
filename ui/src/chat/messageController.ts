@@ -36,7 +36,7 @@ export function abortActive(runtime: ChatRuntime): void {
     runtime.sendFrame(cwd, { action: "abort" });
   runtime.runMutation(cwd, (tab) => {
     retirePendingTools(tab, "Aborted");
-    addSystemRow(tab, "\u26A0 Aborted");
+    addSystemRow(tab, "Aborted", "warning");
     resetTurnState(tab);
     tab.isBusy = false;
   });
@@ -78,12 +78,14 @@ export function submitPrompt(
         if (target.terminal !== null)
           addSystemRow(
             target,
-            "\u26D4 This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
+            "This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
+            "error",
           );
         else if (connection)
           addSystemRow(
             target,
-            "\u231B Still connecting \u2014 try again in a moment.",
+            "Still connecting \u2014 try again in a moment.",
+            "clock",
           );
       });
       if (tab.terminal !== null)
@@ -96,7 +98,7 @@ export function submitPrompt(
     if (text === "/compact") {
       runtime.sendFrame(cwd, { action: "compact" });
       runtime.runMutation(cwd, (target) =>
-        addSystemRow(target, "\u{1F5DC}\uFE0F Compacting..."),
+        addSystemRow(target, "Compacting...", "compact"),
       );
       return true;
     }
@@ -122,7 +124,8 @@ export function submitPrompt(
     runtime.runMutation(cwd, (target) =>
       addSystemRow(
         target,
-        "\u26A0 A turn is running \u2014 abort it before sending",
+        "A turn is running \u2014 abort it before sending",
+        "warning",
       ),
     );
     runtime.setStatus(

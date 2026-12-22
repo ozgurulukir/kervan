@@ -54,7 +54,7 @@ export function activateTab(runtime: ChatRuntime, cwd: string): void {
     const notice = existing.submitNotice;
     runtime.runMutation(cwd, (tab) => {
       tab.submitNotice = null;
-      addSystemRow(tab, "\u26A0 " + notice);
+      addSystemRow(tab, notice, "warning");
       const parked = restoreParkedRefusal(tab);
       if (parked) tab.draft = mergeComposer(tab.draft, parked);
     });
