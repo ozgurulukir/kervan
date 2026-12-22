@@ -4,9 +4,15 @@ use kervan_core::cli_args::{take_value_flag, ValueOutcome};
 
 /// Ignore SIGPIPE once at process startup so a disconnected CLI does not kill
 /// the daemon (#1289). Kept out of argument parsing so parsers stay pure.
+/// Called at the very top of `kervan-core`'s `main()`, before the
+/// mesh/trust/skills early exits. The `kervan-web` and `kervan-team` binaries
+/// do not call this helper (it lives in the `kervan-core` bin crate, not the
+/// library); they rely on the Rust runtime's default SIGPIPE handling.
 pub(crate) fn ignore_sigpipe() {
     #[cfg(unix)]
-    // SAFETY: SIG_IGN is a valid handler and this runs once before threads spawn.
+    // SAFETY: SIG_IGN is a valid handler and this runs once at the top of
+    // main(). Under `#[tokio::main]` the runtime may already exist, so this
+    // does not claim to run before any thread spawns.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }

@@ -56,7 +56,7 @@ fn pair_fallback_note_names_the_direct_handshake() {
 fn space_form_tier_flag_takes_the_next_argument() {
     assert_eq!(
         parse_tier_flag(&args(&["approve", "pin-123", "--tier", "admin"])),
-        Some("admin".to_string())
+        Ok(Some("admin".to_string()))
     );
 }
 
@@ -64,19 +64,22 @@ fn space_form_tier_flag_takes_the_next_argument() {
 fn equals_form_tier_flag_takes_the_inline_value() {
     assert_eq!(
         parse_tier_flag(&args(&["approve", "pin-123", "--tier=director"])),
-        Some("director".to_string())
+        Ok(Some("director".to_string()))
     );
 }
 
 #[test]
 fn absent_tier_flag_yields_none() {
-    assert_eq!(parse_tier_flag(&args(&["peers"])), None);
-    assert_eq!(parse_tier_flag(&args(&[])), None);
+    assert_eq!(parse_tier_flag(&args(&["peers"])), Ok(None));
+    assert_eq!(parse_tier_flag(&args(&[])), Ok(None));
 }
 
 #[test]
-fn trailing_tier_flag_without_a_value_yields_none() {
-    assert_eq!(parse_tier_flag(&args(&["peers", "--tier"])), None);
+fn trailing_tier_flag_without_a_value_is_an_error() {
+    assert_eq!(
+        parse_tier_flag(&args(&["peers", "--tier"])),
+        Err("Missing argument for --tier".to_string())
+    );
 }
 
 #[test]
@@ -89,7 +92,7 @@ fn duplicate_tier_flags_last_occurrence_wins() {
             "worker",
             "--tier=admin",
         ])),
-        Some("admin".to_string())
+        Ok(Some("admin".to_string()))
     );
     assert_eq!(
         parse_tier_flag(&args(&[
@@ -99,13 +102,20 @@ fn duplicate_tier_flags_last_occurrence_wins() {
             "--tier",
             "worker",
         ])),
-        Some("worker".to_string())
+        Ok(Some("worker".to_string()))
     );
 }
 
 #[test]
 fn empty_tier_flag_value_is_rejected() {
-    assert_eq!(parse_tier_flag(&args(&["peers", "--tier="])), None);
+    assert_eq!(
+        parse_tier_flag(&args(&["peers", "--tier="])),
+        Err("Missing argument for --tier".to_string())
+    );
+    assert_eq!(
+        parse_tier_flag(&args(&["peers", "--tier=worker", "--tier="])),
+        Err("Missing argument for --tier".to_string())
+    );
 }
 
 /// Issue #412: pairing confirmation is skipped only by an explicit

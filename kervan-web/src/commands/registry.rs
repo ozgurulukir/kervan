@@ -61,9 +61,10 @@ pub struct ParsedCommand {
 }
 
 /// Whitespace set matching the TypeScript SDK's `/\s/`: Rust's
-/// `char::is_whitespace` plus U+FEFF (BOM).
+/// `char::is_whitespace` plus U+FEFF (BOM), minus U+0085 (NEL), which
+/// Rust counts as whitespace but JS `\s` does not.
 fn is_command_whitespace(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
 /// Parse a message that starts with `/` into a lowercased command and trimmed

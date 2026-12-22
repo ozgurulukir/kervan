@@ -1141,6 +1141,7 @@ fn bootstrap_home_session(model: &str) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    startup::ignore_sigpipe();
     let args: Vec<String> = std::env::args().collect();
 
     // Process-wide subscriber at the entry point: trust/skills load config
@@ -1202,7 +1203,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.get(1).map(|s| s.as_str()) == Some("skills") {
         std::process::exit(skills_cli::handle(&args[2..]).await);
     }
-    startup::ignore_sigpipe();
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
     let action = match startup::parse_cli_options(&args) {
         Ok(action) => action,

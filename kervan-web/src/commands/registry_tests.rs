@@ -67,6 +67,19 @@ fn parse_command_splits_on_any_whitespace() {
 }
 
 #[test]
+fn parse_command_does_not_split_on_nel_u0085() {
+    // JS `\s` excludes U+0085 (NEL); Rust `char::is_whitespace` includes it,
+    // so the Rust side must exclude it explicitly for parity.
+    assert_eq!(
+        parse_command("/model\u{85}gpt-4o"),
+        Some(super::ParsedCommand {
+            command: "/model\u{85}gpt-4o".to_owned(),
+            args: String::new(),
+        })
+    );
+}
+
+#[test]
 fn is_registered_command_detects_known_commands_and_rejects_inherited_keys() {
     for command in [
         "/tools",

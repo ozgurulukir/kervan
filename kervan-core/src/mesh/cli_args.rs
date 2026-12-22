@@ -1,41 +1,44 @@
 // Pure mesh CLI argument parsing helpers (#412, #918).
 
 use super::peers::parse_projects_value;
-use crate::cli_args::is_flag_like;
+use crate::cli_args::{is_flag_like, take_value_flag, ValueOutcome};
 
-/// A value-taking flag must not swallow the next flag or an empty token as its
-/// value: doing so would silently turn that flag's own value into a positional
-/// target or accept an empty tier/projects list.
-fn space_form_value(args: &[String], index: usize) -> Option<&str> {
-    args.get(index + 1)
-        .map(String::as_str)
-        .filter(|value| !value.is_empty() && !is_flag_like(value))
-}
-
-/// Last occurrence wins, matching the other CLI parsers (#1289).
-pub fn parse_tier_flag(args: &[String]) -> Option<String> {
+/// Last occurrence wins, matching the other CLI parsers (#1289). A present
+/// `--tier` with an empty or missing value is an error, never a silent
+/// default: callers would otherwise widen to the daemon default tier.
+pub fn parse_tier_flag(args: &[String]) -> Result<Option<String>, String> {
     let mut tier = None;
-    for (i, arg) in args.iter().enumerate() {
-        if arg == "--tier" {
-            tier = space_form_value(args, i).map(str::to_string);
-        } else if let Some(stripped) = arg.strip_prefix("--tier=") {
-            tier = (!stripped.is_empty()).then(|| stripped.to_string());
+    for i in 0..args.len() {
+        let Some((outcome, _)) = take_value_flag(args, i, "--tier") else {
+            continue;
+        };
+        match outcome {
+            ValueOutcome::Found(value) => tier = Some(value.to_string()),
+            ValueOutcome::Empty | ValueOutcome::Missing => {
+                return Err("Missing argument for --tier".to_string());
+            }
         }
     }
-    tier
+    Ok(tier)
 }
 
-/// Last occurrence wins, matching the other CLI parsers (#1289).
-pub fn parse_projects_flag(args: &[String]) -> Option<Vec<String>> {
+/// Last occurrence wins, matching the other CLI parsers (#1289). A present
+/// `--projects` with an empty or missing value is an error, never a silent
+/// default: `None` would widen a deny-all list to the daemon default.
+pub fn parse_projects_flag(args: &[String]) -> Result<Option<Vec<String>>, String> {
     let mut projects = None;
-    for (i, arg) in args.iter().enumerate() {
-        if arg == "--projects" {
-            projects = space_form_value(args, i).map(parse_projects_value);
-        } else if let Some(stripped) = arg.strip_prefix("--projects=") {
-            projects = (!stripped.is_empty()).then(|| parse_projects_value(stripped));
+    for i in 0..args.len() {
+        let Some((outcome, _)) = take_value_flag(args, i, "--projects") else {
+            continue;
+        };
+        match outcome {
+            ValueOutcome::Found(value) => projects = Some(parse_projects_value(value)),
+            ValueOutcome::Empty | ValueOutcome::Missing => {
+                return Err("Missing argument for --projects".to_string());
+            }
         }
     }
-    projects
+    Ok(projects)
 }
 
 pub fn has_yes_flag(args: &[String]) -> bool {
@@ -82,7 +85,7 @@ mod tests {
     fn space_form_tier_flag_takes_the_next_argument() {
         assert_eq!(
             parse_tier_flag(&args(&["approve", "pin-123", "--tier", "admin"])),
-            Some("admin".to_string())
+            Ok(Some("admin".to_string()))
         );
     }
 
@@ -90,19 +93,22 @@ mod tests {
     fn equals_form_tier_flag_takes_the_inline_value() {
         assert_eq!(
             parse_tier_flag(&args(&["approve", "pin-123", "--tier=director"])),
-            Some("director".to_string())
+            Ok(Some("director".to_string()))
         );
     }
 
     #[test]
     fn absent_tier_flag_yields_none() {
-        assert_eq!(parse_tier_flag(&args(&["peers"])), None);
-        assert_eq!(parse_tier_flag(&args(&[])), None);
+        assert_eq!(parse_tier_flag(&args(&["peers"])), Ok(None));
+        assert_eq!(parse_tier_flag(&args(&[])), Ok(None));
     }
 
     #[test]
-    fn trailing_tier_flag_without_a_value_yields_none() {
-        assert_eq!(parse_tier_flag(&args(&["peers", "--tier"])), None);
+    fn trailing_tier_flag_without_a_value_is_an_error() {
+        assert_eq!(
+            parse_tier_flag(&args(&["peers", "--tier"])),
+            Err("Missing argument for --tier".to_string())
+        );
     }
 
     #[test]
@@ -115,7 +121,7 @@ mod tests {
                 "worker",
                 "--tier=admin"
             ])),
-            Some("admin".to_string())
+            Ok(Some("admin".to_string()))
         );
         assert_eq!(
             parse_tier_flag(&args(&[
@@ -125,18 +131,28 @@ mod tests {
                 "--tier",
                 "worker"
             ])),
-            Some("worker".to_string())
+            Ok(Some("worker".to_string()))
         );
     }
 
     #[test]
     fn empty_inline_tier_and_projects_values_are_rejected() {
-        assert_eq!(parse_tier_flag(&args(&["peers", "--tier="])), None);
+        assert_eq!(
+            parse_tier_flag(&args(&["peers", "--tier="])),
+            Err("Missing argument for --tier".to_string())
+        );
         assert_eq!(
             parse_tier_flag(&args(&["peers", "--tier=worker", "--tier="])),
-            None
+            Err("Missing argument for --tier".to_string())
         );
-        assert_eq!(parse_projects_flag(&args(&["peers", "--projects="])), None);
+        assert_eq!(
+            parse_projects_flag(&args(&["peers", "--projects="])),
+            Err("Missing argument for --projects".to_string())
+        );
+        assert_eq!(
+            parse_tier_flag(&args(&["peers", "--tier", ""])),
+            Err("Missing argument for --tier".to_string())
+        );
         assert_eq!(
             mesh_positionals(&args(&["--tier", "", "laptop"])),
             vec!["laptop".to_string()]
@@ -146,24 +162,33 @@ mod tests {
     #[test]
     fn projects_flag_never_consumes_a_flag_as_its_value() {
         let mixed = args(&["approve", "--projects", "--tier", "worker", "laptop"]);
-        assert_eq!(parse_projects_flag(&mixed), None);
-        assert_eq!(parse_tier_flag(&mixed), Some("worker".to_string()));
+        assert_eq!(
+            parse_projects_flag(&mixed),
+            Err("Missing argument for --projects".to_string())
+        );
+        assert_eq!(parse_tier_flag(&mixed), Ok(Some("worker".to_string())));
         // `--tier`'s value must not be promoted to the positional target.
         assert_eq!(mesh_positionals(&mixed[1..]), vec!["laptop".to_string()]);
         assert_eq!(
             parse_projects_flag(&args(&["approve", "--projects", "--clear", "laptop"])),
-            None
+            Err("Missing argument for --projects".to_string())
         );
-        assert_eq!(parse_projects_flag(&args(&["approve", "--projects"])), None);
+        assert_eq!(
+            parse_projects_flag(&args(&["approve", "--projects"])),
+            Err("Missing argument for --projects".to_string())
+        );
     }
 
     #[test]
     fn tier_flag_never_consumes_a_flag_as_its_value() {
         let mixed = args(&["approve", "laptop", "--tier", "--projects", "repo-a"]);
-        assert_eq!(parse_tier_flag(&mixed), None);
+        assert_eq!(
+            parse_tier_flag(&mixed),
+            Err("Missing argument for --tier".to_string())
+        );
         assert_eq!(
             parse_projects_flag(&mixed),
-            Some(vec!["repo-a".to_string()])
+            Ok(Some(vec!["repo-a".to_string()]))
         );
     }
 
@@ -180,17 +205,17 @@ mod tests {
     fn projects_flag_and_positionals_handle_flag_before_id() {
         assert_eq!(
             parse_projects_flag(&args(&["approve", "p1", "--projects", "alpha, beta"])),
-            Some(vec!["alpha".to_string(), "beta".to_string()])
+            Ok(Some(vec!["alpha".to_string(), "beta".to_string()]))
         );
         assert_eq!(
             parse_projects_flag(&args(&["approve", "p1", "--projects=*"])),
-            Some(vec!["*".to_string()])
+            Ok(Some(vec!["*".to_string()]))
         );
         assert_eq!(
             parse_projects_flag(&args(&["approve", "p1", "--projects", "none"])),
-            Some(vec![])
+            Ok(Some(vec![]))
         );
-        assert_eq!(parse_projects_flag(&args(&["approve", "p1"])), None);
+        assert_eq!(parse_projects_flag(&args(&["approve", "p1"])), Ok(None));
         assert_eq!(
             mesh_positionals(&args(&["--projects", "repo-a", "laptop"])),
             vec!["laptop".to_string()]
