@@ -10,6 +10,49 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.12.2] — 2026-12-22
+
+A major architecture and UX release replacing the Node/TS web gateway with a native Rust **`kervan-web`** Axum binary, introducing the shared **SolidJS `ui/`** frontend, shipping the **Tauri v2 `kervan-desktop`** shell with multi-platform release bundles, and landing a broad wave of compaction, security, tool-contract, and gateway hardening.
+
+### Breaking / Migration
+
+- **Web gateway runtime replaced by Rust `kervan-web` (#1230–#1235, #1254, #1260, #1262, #1263, #1265–#1267, #1277, #1283).** The Node/TS web server and legacy `gateways/web/public/` tree are retired. `install.sh` and the release archives now ship the compiled `kervan-web` binary alongside `kervan-core` and `kervan-team`, and stage the built `ui/dist` bundle into `$KERVAN_HOME/web/ui/`. Operators upgrading from `2026.12.1` should run `./install.sh` (or `install-release.sh`) and restart `kervan` and `kervan-web-gw` so the stale `~/.local/bin/kervan-web` tsx launcher is replaced.
+- **Chinese documentation removed.** `README.zh-CN.md` was dropped and the remaining deployment READMEs were translated to English to reduce maintenance drift.
+
+### Added
+
+- **Shared SolidJS UI frontend (`ui/`, `kervan-ui`) (#1236–#1239, #1268, #1270–#1272, #1274).** Replaces the legacy static JS frontend with a strict TypeScript + Vite + SolidJS app featuring a `Transport` abstraction (`WebSocketTransport` and `TauriTransport`), `ts-rs`-generated wire types (`npm run generate:ui-types`), CSP-safe vendored assets (`script-src 'self'`), multi-tab chat, streaming transcripts, right-side split panels (Diff, Mailbox, Graph/DAG), and inline SmartUI rendering.
+- **Tauri v2 desktop shell (`kervan-desktop`) (#1240, #1273, #1275, #1276, #1284).** Bridges `ui/dist` directly to `kervan-core` over UDS/named-pipe IPC with least-privilege commands, native file picker, system tray, persisted window bounds, Kervan emblem icons, and a CI release matrix (`.deb`/`.rpm`, `.app`/`.dmg`, `.msi`/NSIS).
+- **Root Cargo workspace (#1229, #1254).** `Cargo.toml` and `Cargo.lock` now live at the repo root covering `kervan-core`, `kervan-web`, and `kervan-desktop` (build output remains in `kervan-core/target/`).
+
+### Changed
+
+- **Unified UI design system across web and desktop.** Redesigned chat shell, sidebar, composer, loop indicator, SmartUI cards, modals, and panels with unified SVG icons, layered CSS tokens, and reactive sidebar project active highlighting.
+- **Release & install packaging (#1278, #1284).** `ci.yml` tag legs (`release-build`, `release-macos`, `release-windows`) publish archives containing `kervan-core`, `kervan-team`, `kervan-web`, and `web/ui/`; `desktop.yml` attaches native desktop bundles to the GitHub Release on `v*.*.*` tags.
+- **Documentation refreshed.** `README.md`, `docs/USAGE.md`, and guides updated for the SolidJS UI, desktop shell, Rust `kervan-web`, and CLI-only phrasing.
+- **Module splits and cleanup (#1243, #1251).** Split daemon `startup` / `shared_client` and tool catalog / executor dispatch into focused modules; removed orphaned legacy CSS test helpers.
+- **Dependencies (#1242, #1257, #1264, #1174–#1176, #1180).** Bumped `mdns-sd` (`0.22.1` → `0.23.0`), `tracing` (`0.1.44` → `0.1.45`), `tracing-subscriber` (`0.3.23` → `0.3.24`), `flate2` (`1.1.9` → `1.1.11`), `rusqlite` (`0.43.0` → `0.44.0`), `semver` (`7.8.5` → `7.8.6`), and `@whiskeysockets/baileys` (`7.2.1`) / `libsignal` (`7.0.1`).
+
+### Fixed
+
+- **Compaction errors now surface visibly in the UI.** Emitted `compactError` frames with actionable error messages from `kervan-web` instead of leaving transcripts stuck on `Compacting...`.
+- **SmartUI list elements and slash-command replies fixed.** Rendered SmartUI list tags via Solid `<Dynamic>` (fixing `e is not a function` runtime errors), unwrapped daemon list envelopes across management panels, aligned panel/modal styles with the design system, and formatted slash-command replies without raw emojis or stray JSON fences.
+- **System notices and loop indicator alignment fixed.** Replaced raw emojis in system rows with icon badges and preserved horizontal centering for standalone loop-header rows.
+- **WebSocket disconnect writer leak resolved.** Fixed a writer leak on disconnect in `kervan-web` and restored UI styles, sidebar, and right-side split panels.
+- **Engine, compaction, and stream hardening (#1172, #1173, #1178, #1183, #1184, #1198, #1207–#1209, #1248, #1252).** Unified compaction split policy and persistence, prevented committing partial summaries on abort/error, flushed trailing SSE events, attributed cached prompt tokens, surfaced dropped tool calls, enforced grace/budget month resets, recorded first-token latency and timeout phases, and bounded live transcripts.
+- **Core, catalog, memory, and IPC hardening (#1182, #1185, #1186, #1190–#1193, #1211, #1213, #1214, #1218, #1219, #1223, #1226, #1244, #1247, #1280).** Locked config RMW cycles and failed loud on corrupt global config; unified NDJSON frame caps; made `ts-ipc` connect lifecycle finite and bounded; fixed DAG slot/schedule bookkeeping and detached engine timeout aborts; folded external catalog writes safely; made memory decay idempotent and archive writes fail loudly; refined RPC error contracts and lock scoping.
+- **Gateways & web hardening (#1164, #1165, #1199–#1202, #1212, #1221, #1224, #1227).** Opened diff panel on demand; derived expiring session cookies and throttled auth/upgrade refusals; hardened Feishu authorization, Telegram result handling, and WhatsApp quoted-media/reconnect handling.
+- **Tool contracts & CI portability (#1177, #1194, #1203, #1222, #1225).** Silenced self-alias warnings, enforced read-only tool contracts and cwd approval spelling, and made shell guards, Windows path checks, and release artifact tests deterministic.
+
+### Security
+
+- **Provider error scrubbing and secret/sandbox containment (#1181, #1187, #1195, #1197, #1210, #1216, #1217, #1228, #1249).** Scrubbed provider errors with all resolved secrets, applied configured scrubbers across telemetry, search, and structured feed paths, canonicalized deny targets, narrowed sandbox mounts, covered credential variants and proxy secrets, used real `gh` argv, and contained discovery/evolution paths.
+
+### Upgrade notes
+
+- Run `./install.sh` (or `scripts/install-release.sh`) and restart **both** `kervan` and `kervan-web-gw` (plus any chat gateways). Because `kervan-web` is now a compiled Rust binary serving `ui/dist`, the old Node launcher must be replaced and the UI bundle staged into `$KERVAN_HOME/web/ui/`.
+- No config migration is required.
+
 ## [2026.12.1] — 2026-12-15
 
 A release about **trust that tells the truth and Windows that installs itself**: fresh installs fail closed, the web sidebar creates and curates workspaces, Windows gained a self-contained destination install and a per-user Scheduled Task default, and a long tail of provider, telemetry, and team-executor hardening landed behind it.

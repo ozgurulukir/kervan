@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "kervan-core"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "kervan-desktop"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "base64 0.23.1",
  "kervan-core",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "kervan-web"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "axum",
  "bytes",

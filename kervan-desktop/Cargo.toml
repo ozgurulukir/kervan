@@ -1,6 +1,6 @@
 [package]
 name = "kervan-desktop"
-version = "2026.12.1"
+version = "2026.12.2"
 edition = "2021"
 rust-version = "1.97"
 description = "Kervan desktop shell — Tauri v2 window over the shared SolidJS UI and direct daemon IPC"

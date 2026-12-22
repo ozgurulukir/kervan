@@ -582,9 +582,9 @@ kervan status --json   # raw health payload
 ```
 
 ```text
-Daemon: up 3h · v2026.12.1 · 2 sessions live, 1 clients attached
+Daemon: up 3h · v2026.12.2 · 2 sessions live, 1 clients attached
 Retention: 7 archived (last 2026-11-30T06:00:00+00:00)
-Last crash: 2026-11-30T21:06:50+00:00 · pid 4242 · v2026.12.1 — deliberate crash
+Last crash: 2026-11-30T21:06:50+00:00 · pid 4242 · v2026.12.2 — deliberate crash
   2 crash artifact(s) on disk
 ```
 
@@ -888,8 +888,8 @@ rm ~/.local/bin/kervan*
 
 ---
 
-**Version**: v2026.12.1  
-**Last updated**: 2026-12-15
+**Version**: v2026.12.2  
+**Last updated**: 2026-12-22
 
 ## See also
 

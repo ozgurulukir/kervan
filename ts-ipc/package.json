@@ -1,6 +1,6 @@
 {
   "name": "kervan-ipc",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Shared IPC client, CLI, and Gateway SDK for the Kervan daemon",
   "private": true,
   "type": "module",
