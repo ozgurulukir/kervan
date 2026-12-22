@@ -2279,7 +2279,11 @@ still applies on top of the Rust 25 MiB read cap). CI
 (`.github/workflows/desktop.yml`) bundles per OS — deb/rpm, app/dmg, msi/nsis
 from the explicit `tauri.conf.json` target list (no AppImage: linuxdeploy
 needs FUSE the runners cannot offer reliably) — and uploads the bundles as
-artifacts; the CLI version pinned there tracks the `=2.13.1` tauri crate.
+artifacts; the CLI version pinned there tracks the `=2.13.1` tauri crate. The
+bundle `version` in `tauri.conf.json` is the two-digit-year form of the
+workspace CalVer (2026.12.1 → 26.12.1): WiX/MSI rejects a major component
+above 255, so the full CalVer cannot be used there, and
+`release-sync-version.sh` does not stamp this file.
 
 On the TypeScript side, `ui/src/transport/tauriTransport.ts` implements the
 shared `Transport` interface over those commands and
