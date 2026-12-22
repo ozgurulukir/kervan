@@ -42,6 +42,12 @@ pub struct MemoryArchive {
     degraded: std::sync::Mutex<Option<String>>,
     /// Maximum number of entries before cleanup.
     max_entries: std::sync::atomic::AtomicUsize,
+    /// Test-only write-failure injection (#1245): `(writes to let succeed,
+    /// writes left to fail)`. Lets a test fail exactly the compensating
+    /// write of a two-file move — the double-failure shape a blocked path
+    /// cannot reach, because the first write must succeed. Always present
+    /// (one mutex) but only ever armed under `cfg(test)`.
+    fail_writes: std::sync::Mutex<Option<(usize, usize)>>,
 }
 
 impl MemoryArchive {
@@ -81,6 +87,7 @@ impl MemoryArchive {
                 "no state root (KERVAN_HOME / HOME) to root memory_archive.jsonl under".into(),
             )),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
+            fail_writes: std::sync::Mutex::new(None),
         }
     }
 
@@ -88,7 +95,16 @@ impl MemoryArchive {
     /// A read error or a malformed line degrades the archive: no partial
     /// snapshot is ever republished (#1189).
     fn bind(file_path: PathBuf, label: &str) -> Self {
-        let (entries, degraded) = match Self::read_file(&file_path) {
+        // Replay a pending two-file journal first (#1245): the archive file
+        // may hold a half-moved state whose pre-images the journal carries.
+        // A failed replay degrades the archive instead of publishing that
+        // half-state as the operator's archive.
+        let read_result = crate::engine::memory::journal::recover_pending_journal(
+            &crate::engine::memory::journal::journal_path_for(&file_path),
+        )
+        .map_err(|e| IoError::new(ErrorKind::InvalidData, e))
+        .and_then(|_| Self::read_file(&file_path));
+        let (entries, degraded) = match read_result {
             Ok(entries) => (entries, None),
             Err(e) => {
                 error!(
@@ -111,6 +127,7 @@ impl MemoryArchive {
             persist: Mutex::new(()),
             degraded: std::sync::Mutex::new(degraded),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
+            fail_writes: std::sync::Mutex::new(None),
         }
     }
 
@@ -139,6 +156,40 @@ impl MemoryArchive {
             }
         };
         Self::bind(file_path, "project memories")
+    }
+
+    /// The archive file this instance writes. Used by the two-file journal
+    /// to record both halves' paths before a move (#1245).
+    pub(crate) async fn file_path(&self) -> PathBuf {
+        self.file_path.lock().await.clone()
+    }
+
+    /// Arm write-failure injection: let `skip` writes succeed, then fail
+    /// `count` writes. Test seam for deterministic double failures (#1245) —
+    /// a blocked path cannot express "first write lands, compensating write
+    /// fails", which is exactly the shape that used to lose entries.
+    #[cfg(test)]
+    pub(crate) fn fail_writes_for_tests(&self, skip: usize, count: usize) {
+        *self.fail_writes.lock().unwrap_or_else(|e| e.into_inner()) = Some((skip, count));
+    }
+
+    /// Replace the whole archive with an exact snapshot, persisting first
+    /// and only then publishing in memory. The rollback half of a two-file
+    /// move (#1245): unlike delete-per-id undo, this also restores entries
+    /// a retention eviction inside the failed operation already removed.
+    pub(crate) async fn replace_all(&self, entries: &[MemoryEntry]) -> IoResult<()> {
+        let _persist = self.persist.lock().await;
+        self.write_all_async(entries).await?;
+        *self.entries.lock().await = entries.to_vec();
+        Ok(())
+    }
+
+    /// Force the in-memory entries without a disk write. Used when a
+    /// two-file rollback's disk write failed: memory returns to the
+    /// pre-operation state and the retained journal owns the disk's
+    /// recovery on the next load (#1245).
+    pub(crate) async fn force_entries(&self, entries: Vec<MemoryEntry>) {
+        *self.entries.lock().await = entries;
     }
 
     /// Why the last read failed, if it did.
@@ -182,6 +233,26 @@ impl MemoryArchive {
     /// Refuse a whole-file rewrite when the archive is degraded or has no
     /// path: the in-memory snapshot is not the operator's archive (#1189).
     async fn write_all_async(&self, entries: &[MemoryEntry]) -> IoResult<()> {
+        // Deterministic double-failure injection (#1245): fail exactly the
+        // compensating write a two-file move depends on. Guard scoped to
+        // this block, never held across the await below.
+        {
+            let mut injected = self.fail_writes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((skip, remaining)) = injected.as_mut() {
+                if *skip > 0 {
+                    *skip -= 1;
+                } else if *remaining > 0 {
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        *injected = None;
+                    }
+                    return Err(IoError::new(
+                        ErrorKind::StorageFull,
+                        "injected archive write failure (test seam, #1245)",
+                    ));
+                }
+            }
+        }
         let fp = self.file_path.lock().await.clone();
         if fp.as_os_str().is_empty() {
             return Err(IoError::new(
