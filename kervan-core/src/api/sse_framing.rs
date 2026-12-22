@@ -86,9 +86,11 @@ pub(crate) fn flush_pending_bytes(pending: &mut Vec<u8>, buffer: &mut String) {
 }
 
 /// Join all non-empty `data:` fields in an SSE block with `\n`, per the SSE
-/// wire format (mirroring `mcp::sse::parse_event_block`). An optional single
-/// leading space after `data:` is stripped and each value is trimmed. Returns
-/// `None` when the block carries no `data:` line.
+/// wire format. An optional single leading space after `data:` is stripped
+/// and each value is trimmed; empty values are skipped. This differs from
+/// `mcp::sse::parse_event_block`, which keeps empty `data:` lines and does
+/// not trim values. Returns `None` when the block carries no non-empty
+/// `data:` line.
 pub(crate) fn join_data_lines(block: &str) -> Option<String> {
     let mut data = String::new();
     for line in block.lines() {

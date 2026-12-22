@@ -10,14 +10,16 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 /// Strict `git branch -vv` upstream tracking bracket: `[remote/branch]` with
-/// optional `: ahead N`, `: behind N`, `: gone` divergence. Commit-message
-/// brackets like `[look ahead] [fix/foo]` must never match (#1288).
+/// optional `: ahead N`, `: behind N`, `: gone` divergence, or a local-branch
+/// upstream (`[main: behind 1]`) which git only prints with divergence.
+/// Plain `[main]` and commit-message brackets like `[look ahead]` must never
+/// match (#1288).
 static TRACKING_RE: OnceLock<Regex> = OnceLock::new();
 
 fn tracking_re() -> &'static Regex {
     TRACKING_RE.get_or_init(|| {
         Regex::new(
-            r"^\[[^\]\s/]+/[^\]\s]+(?::\s*(?:gone|(?:ahead|behind) \d+)(?:,\s*(?:gone|(?:ahead|behind) \d+))*)?\]",
+            r"^\[(?:[^\]\s/]+/[^\]\s]+(?::\s*(?:gone|(?:ahead|behind) \d+)(?:,\s*(?:gone|(?:ahead|behind) \d+))*)?|[^\]\s/:]+:\s*(?:gone|(?:ahead|behind) \d+)(?:,\s*(?:gone|(?:ahead|behind) \d+))*)]",
         )
         .expect("valid tracking bracket regex")
     })
@@ -414,5 +416,37 @@ mod tests {
         assert_eq!(branches[1].name, "feature/foo");
         assert_eq!(branches[1].behind, 1);
         assert_eq!(branches[1].last_commit_msg, "Worktree branch");
+    }
+
+    #[test]
+    fn test_parse_branch_vv_local_tracking_with_divergence() {
+        // Real `git branch -vv` output for a branch tracking a local branch:
+        // `[main: behind 1]` has no slash, so the remote-form regex alone
+        // missed it and left behind=0 with the bracket in the message.
+        let output = "\
+  localtrack 0a76299 [main: behind 1] [fix/foo] initial
+  aheadtrack 1111222 [main: ahead 1, behind 1] Diverged local
+  plainlocal 2222333 [main] [fix/foo] initial
+  lookahead  3333444 [look ahead] not tracking
+";
+        let branches = BranchManager::parse_branch_vv(output);
+        assert_eq!(branches.len(), 4);
+
+        assert_eq!(branches[0].name, "localtrack");
+        assert_eq!((branches[0].ahead, branches[0].behind), (0, 1));
+        assert_eq!(branches[0].last_commit_msg, "[fix/foo] initial");
+
+        assert_eq!(branches[1].name, "aheadtrack");
+        assert_eq!((branches[1].ahead, branches[1].behind), (1, 1));
+        assert_eq!(branches[1].last_commit_msg, "Diverged local");
+
+        // Plain `[main]` (no divergence) is not a tracking bracket.
+        assert_eq!(branches[2].name, "plainlocal");
+        assert_eq!((branches[2].ahead, branches[2].behind), (0, 0));
+        assert_eq!(branches[2].last_commit_msg, "[main] [fix/foo] initial");
+
+        assert_eq!(branches[3].name, "lookahead");
+        assert_eq!((branches[3].ahead, branches[3].behind), (0, 0));
+        assert_eq!(branches[3].last_commit_msg, "[look ahead] not tracking");
     }
 }
