@@ -32,8 +32,15 @@ export function DiffPanel(props: {
       clearTimeout(copyTimer as ReturnType<typeof setTimeout>);
   });
 
-  const sections = createMemo(() => diffFileSections(props.diffText));
+  const hasDiff = createMemo(() => props.diffText.trim().length > 0);
+  const sections = createMemo(() =>
+    hasDiff() ? diffFileSections(props.diffText) : [],
+  );
   const openIdx = createMemo(() => diffOpenIndex(sections()));
+  const fileCountLabel = createMemo(() => {
+    const count = sections().length;
+    return count === 1 ? "1 file" : count + " files";
+  });
 
   const copyDiff = (): void => {
     copyText(
@@ -48,53 +55,66 @@ export function DiffPanel(props: {
 
   return (
     <div class="diff-panel">
-      <div class="diff-head">
-        <span class="diff-title">
-          <Show
-            when={props.title}
-            fallback={
-              <>
-                <IconDiff size={14} class="kv-inline-icon" /> Diff Preview
-              </>
-            }
-          >
-            {props.title}
+      <Show when={hasDiff() || props.title || props.onClose}>
+        <div class="diff-head">
+          <span class="diff-title">
+            <Show
+              when={props.title}
+              fallback={
+                props.onClose ? (
+                  <>
+                    <IconDiff size={14} class="kv-inline-icon" /> Diff Preview
+                  </>
+                ) : (
+                  fileCountLabel()
+                )
+              }
+            >
+              {props.title}
+            </Show>
+          </span>
+          <Show when={hasDiff()}>
+            <button type="button" class="btn-secondary" onClick={copyDiff}>
+              <Show when={copied()} fallback="Copy diff">
+                <IconCheck size={13} class="kv-inline-icon" /> Copied!
+              </Show>
+            </button>
           </Show>
-        </span>
-        <button type="button" class="btn-secondary" onClick={copyDiff}>
-          <Show when={copied()} fallback="Copy diff">
-            <IconCheck size={13} class="kv-inline-icon" /> Copied!
+          <Show when={props.onClose}>
+            <button
+              type="button"
+              class="btn-secondary"
+              onClick={() => props.onClose?.()}
+            >
+              Close
+            </button>
           </Show>
-        </button>
-        <Show when={props.onClose}>
-          <button
-            type="button"
-            class="btn-secondary"
-            onClick={() => props.onClose?.()}
-          >
-            Close
-          </button>
-        </Show>
-      </div>
-      <div class="diff-content">
-        <For each={sections()}>
-          {(sec, idx) => (
-            <details class="diff-file" open={idx() === openIdx()}>
-              <summary class="diff-file-head">
-                <span class="diff-file-name">{sec.path}</span>
-                <span class="diff-file-meta">{diffSectionMeta(sec)}</span>
-              </summary>
-              <For each={sec.lines}>
-                {(line, i) => (
-                  <div class={lineClass(sec.kinds[i()] ?? "meta")}>
-                    {line || " "}
-                  </div>
-                )}
-              </For>
-            </details>
-          )}
-        </For>
-      </div>
+        </div>
+      </Show>
+      <Show
+        when={hasDiff()}
+        fallback={<div class="panel-empty">No diff available</div>}
+      >
+        <div class="diff-content">
+          <For each={sections()}>
+            {(sec, idx) => (
+              <details class="diff-file" open={idx() === openIdx()}>
+                <summary class="diff-file-head">
+                  <span class="diff-file-name">{sec.path}</span>
+                  <span class="diff-file-meta">{diffSectionMeta(sec)}</span>
+                </summary>
+                <For each={sec.lines}>
+                  {(line, i) => (
+                    <div class={lineClass(sec.kinds[i()] ?? "meta")}>
+                      {line || " "}
+                    </div>
+                  )}
+                </For>
+              </details>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }

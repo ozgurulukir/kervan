@@ -67,15 +67,22 @@ export function McpPanel(props: { transport: Transport }) {
             return (
               <div class="panel-item">
                 <div class="panel-item-text">
-                  <div>
-                    <span style={{ color: row.color }}>{"\u25CF"}</span>{" "}
-                    <b>{row.name}</b>{" "}
-                    <span class="panel-item-dim">
-                      [{row.serverType}] [{row.source}]
+                  <div class="panel-row-head">
+                    <span class="panel-item-title">
+                      <span style={{ color: row.color }}>{"\u25CF"}</span>{" "}
+                      <span>{row.name}</span>
+                    </span>
+                    <span class="panel-badges">
+                      <Show when={row.serverType}>
+                        <span class="panel-pill">{row.serverType}</span>
+                      </Show>
+                      <Show when={row.source}>
+                        <span class="panel-pill">{row.source}</span>
+                      </Show>
                     </span>
                   </div>
                   <Show when={row.target}>
-                    <div class="panel-item-id">{row.target}</div>
+                    <div class="panel-item-id panel-mono">{row.target}</div>
                   </Show>
                   <Show when={row.meta}>
                     <div class="panel-item-id">{row.meta}</div>
@@ -98,7 +105,11 @@ export function McpPanel(props: { transport: Transport }) {
         </For>
       </Show>
       <div class="mcp-refresh-all">
-        <button type="button" onClick={() => refresh(null)}>
+        <button
+          type="button"
+          class="btn-secondary"
+          onClick={() => refresh(null)}
+        >
           Refresh All
         </button>
         <span class="panel-item-dim">{status()}</span>

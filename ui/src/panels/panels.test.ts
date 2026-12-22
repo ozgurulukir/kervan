@@ -116,13 +116,23 @@ describe("historyCount and mcpRefreshStatus", () => {
 });
 
 describe("reply normalizers", () => {
-  it("filter malformed rows", () => {
-    expect(memoriesOf([{ id: "1" }, 3])).toEqual([{ id: "1" }]);
+  it("unwrap daemon list envelopes and filter malformed rows", () => {
+    expect(memoriesOf({ memories: [{ id: "1" }, 3], count: 2 })).toEqual([
+      { id: "1" },
+    ]);
+    expect(memoriesOf([{ id: "2" }, null])).toEqual([{ id: "2" }]);
+    expect(memoriesOf({ wrong: [{ id: "x" }] })).toEqual([]);
+    expect(cronJobsOf({ jobs: [{ id: "j1" }, false], count: 2 })).toEqual([
+      { id: "j1" },
+    ]);
     expect(cronJobsOf("nope")).toEqual([]);
     expect(mcpServersOf({ servers: [{ name: "s" }, null] })).toEqual([
       { name: "s" },
     ]);
     expect(mcpServersOf(null)).toEqual([]);
-    expect(tasksOf([{ id: "t" }, "x"])).toEqual([{ id: "t" }]);
+    expect(tasksOf({ tasks: [{ id: "t" }, "x"], count: 2 })).toEqual([
+      { id: "t" },
+    ]);
+    expect(tasksOf([{ id: "t2" }, 1])).toEqual([{ id: "t2" }]);
   });
 });

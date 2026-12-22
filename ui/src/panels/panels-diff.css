@@ -23,6 +23,12 @@
   white-space: nowrap;
 }
 
+.diff-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .diff-file {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

@@ -10,6 +10,7 @@
  * text node.
  */
 import { For, Show, createSignal } from "solid-js";
+import { textOf } from "./model";
 import {
   cronRowModel,
   historyCount,
@@ -31,11 +32,22 @@ export function MemoryPanel(props: { memories: readonly MemoryEntry[] }) {
         <For each={props.memories}>
           {(memory) => {
             const row = memoryRowModel(memory);
+            const id = textOf(memory.id);
+            const category = textOf(memory.category);
             return (
               <div class="panel-item">
                 <div class="panel-item-text">
-                  <div>{row.text}</div>
-                  <div class="panel-item-id">{row.idLine}</div>
+                  <div class="panel-item-body">{row.text}</div>
+                  <Show when={id || category}>
+                    <div class="panel-item-meta">
+                      <Show when={id}>
+                        <span class="panel-id-chip">{id}</span>
+                      </Show>
+                      <Show when={category}>
+                        <span class="panel-pill">{category}</span>
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </div>
             );
@@ -59,10 +71,10 @@ export function CronPanel(props: { jobs: readonly CronJob[] }) {
             return (
               <div class="panel-item">
                 <div class="panel-item-text">
-                  <div>{row.name}</div>
-                  <div class="panel-item-id">
-                    {row.schedule} {"\u00B7"}{" "}
+                  <div class="panel-row-head">
+                    <span class="panel-item-title">{row.name}</span>
                     <span
+                      class="panel-pill"
                       style={{
                         color: row.enabled ? "var(--green)" : "var(--red)",
                       }}
@@ -70,9 +82,14 @@ export function CronPanel(props: { jobs: readonly CronJob[] }) {
                       {row.enabled ? "enabled" : "disabled"}
                     </span>
                   </div>
-                  <div class="panel-item-id panel-item-prompt">
-                    {row.promptPreview}
-                  </div>
+                  <Show when={row.schedule}>
+                    <div class="panel-item-id panel-mono">{row.schedule}</div>
+                  </Show>
+                  <Show when={row.promptPreview}>
+                    <div class="panel-item-id panel-item-prompt">
+                      {row.promptPreview}
+                    </div>
+                  </Show>
                 </div>
               </div>
             );
@@ -99,13 +116,20 @@ export function TasksPanel(props: {
             return (
               <div class="panel-item">
                 <div class="panel-item-text">
-                  <div>{row.description}</div>
-                  <div class="panel-item-id">
-                    {row.id} {"\u00B7"}{" "}
-                    <span style={{ color: taskStatusColor(row.tone) }}>
+                  <div class="panel-row-head">
+                    <span class="panel-item-title">{row.description}</span>
+                    <span
+                      class="panel-pill"
+                      style={{ color: taskStatusColor(row.tone) }}
+                    >
                       {row.status}
                     </span>
                   </div>
+                  <Show when={row.id}>
+                    <div class="panel-item-meta">
+                      <span class="panel-id-chip">{row.id}</span>
+                    </div>
+                  </Show>
                 </div>
                 <div class="panel-item-actions">
                   <Show when={row.canStop}>
@@ -142,7 +166,7 @@ export function HistoryPanel(props: { onTail: (count: number) => void }) {
             onInput={(event) => setCount(event.currentTarget.value)}
           />
         </label>{" "}
-        <button type="button" onClick={load}>
+        <button type="button" class="btn-secondary" onClick={load}>
           Load
         </button>
       </div>

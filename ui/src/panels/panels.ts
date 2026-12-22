@@ -180,12 +180,18 @@ export function mcpRefreshStatus(name: string | null | undefined): string {
 
 // --- Reply normalizers (unknown wire data -> typed rows) ---
 
+function listRowsOf<T>(data: unknown, key: string): T[] {
+  const record = asRecord(data);
+  const rows = record ? asArray(record[key]) : asArray(data);
+  return rows.filter((row): row is T => asRecord(row) !== null);
+}
+
 export function memoriesOf(data: unknown): MemoryEntry[] {
-  return asArray(data).filter((m): m is MemoryEntry => asRecord(m) !== null);
+  return listRowsOf<MemoryEntry>(data, "memories");
 }
 
 export function cronJobsOf(data: unknown): CronJob[] {
-  return asArray(data).filter((j): j is CronJob => asRecord(j) !== null);
+  return listRowsOf<CronJob>(data, "jobs");
 }
 
 export function mcpServersOf(data: unknown): McpServer[] {
@@ -196,5 +202,5 @@ export function mcpServersOf(data: unknown): McpServer[] {
 }
 
 export function tasksOf(data: unknown): BackgroundTask[] {
-  return asArray(data).filter((t): t is BackgroundTask => asRecord(t) !== null);
+  return listRowsOf<BackgroundTask>(data, "tasks");
 }

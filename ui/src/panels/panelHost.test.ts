@@ -83,7 +83,10 @@ describe("PanelHost", () => {
     transport.emit({
       type: "rpcResult",
       method: "memoryList",
-      data: [{ id: "1", content: "hello fact", category: "fact" }],
+      data: {
+        memories: [{ id: "1", content: "hello fact", category: "fact" }],
+        count: 1,
+      },
     });
     await tick();
     expect(container.querySelector("#panel-body")?.textContent).toContain(

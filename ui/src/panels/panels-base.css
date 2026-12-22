@@ -11,31 +11,93 @@
   font-size: 13px;
 }
 
+.panel-list,
+.mcp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .panel-item {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
-  padding: 9px 4px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.panel-item:last-child {
-  border-bottom: none;
+  padding: 11px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
 }
 
 .panel-item-text {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.panel-item-body {
+  color: var(--text);
+  line-height: 1.55;
+}
+
+.panel-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-item-title {
+  color: var(--text-bright);
+  font-weight: 600;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.panel-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.panel-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.panel-id-chip,
+.panel-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.panel-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-dim);
+  flex-shrink: 0;
 }
 
 .panel-item-id {
   color: var(--text-dim);
   font-size: 12px;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 .panel-item-prompt {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .panel-item-actions {
@@ -46,12 +108,15 @@
 
 .panel-item-dim {
   color: var(--text-dim);
+  font-size: 12px;
 }
 
 .panel-empty,
 .empty-msg {
   color: var(--text-dim);
-  padding: 12px 4px;
+  font-size: 13px;
+  text-align: center;
+  padding: 20px 12px;
 }
 
 .panel-error {
@@ -98,12 +163,13 @@
 }
 
 .mcp-refresh-all {
-  margin-top: 12px;
+  margin-top: 4px;
   border-top: 1px solid var(--border-subtle);
   padding-top: 12px;
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
+  justify-content: space-between;
 }
 
 .history-controls {
