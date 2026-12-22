@@ -895,7 +895,13 @@ framing and flushes a complete final event that arrives without a trailing
 separator when the byte stream ends (#1196); a data line cut mid-JSON is
 dropped rather than surfaced as a parse error, and `[DONE]` / event-type lines
 stay swallowed; a complete provider error object at EOF surfaces as a stream
-error instead of ending the turn silently. OpenAI usage chunks forward `prompt_tokens_details.cached_tokens`
+error instead of ending the turn silently. The OpenAI SSE parser flushes
+its trailing separator-less event the same way at EOF (#1253): a complete
+final chunk — usage, `finish_reason`, `[DONE]`, or a provider error
+object — is translated exactly as a delimited chunk, a data line cut
+mid-JSON is dropped, and a bare EOF still stays non-terminal unless a
+`finish_reason` was seen, so a truncated answer still signals ingest to
+retry (#560). OpenAI usage chunks forward `prompt_tokens_details.cached_tokens`
 (or the `input_tokens_details` spelling, since no captured chunk settles which
 dialect a gateway uses) as `cache_read_input_tokens` on the emitted
 `message_delta` usage, which ingest passes to the cost tracker. OpenAI's
