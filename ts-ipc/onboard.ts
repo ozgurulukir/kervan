@@ -18,6 +18,7 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
+import { isFlagLike, splitFlagEq } from "./cli/flagParser.js";
 import { ensureWebToken } from "./webToken.js";
 import { maskSecret } from "./mask.js";
 import {
@@ -34,7 +35,6 @@ import {
   FG_YELLOW,
   RESET,
 } from "./colors.js";
-
 /** One-line warning emitted whenever the credential is taken from argv (#466). */
 export const API_KEY_FLAG_WARNING =
   "Warning: --api-key exposes your key in the process list (world-readable on Linux) and shell history. Prefer an environment variable or stdin.";
@@ -209,35 +209,33 @@ export function parseOnboardArgs(args: string[]): {
     "--context-window",
   ]);
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === "-h" || arg === "--help") {
-      options.help = true;
-      continue;
+    const [flag, inline] = splitFlagEq(args[i]);
+    const wantsValue = valueFlags.has(flag);
+    if (!wantsValue && inline !== undefined) {
+      return { options, error: `Unknown or incomplete flag: ${args[i]}` };
     }
-    if (arg === "-f" || arg === "--force") {
-      options.force = true;
-      continue;
+    const value = wantsValue ? (inline ?? args[++i]) : undefined;
+    if (wantsValue && (!value || isFlagLike(value))) {
+      return { options, error: `Missing value for ${flag}` };
     }
-    if (arg === "--no-probe") {
-      options.noProbe = true;
-      continue;
-    }
-    if (arg === "--strict-probe") {
-      options.strictProbe = true;
-      continue;
-    }
-    if (arg === "--allow-insecure") {
-      options.allowInsecure = true;
-      continue;
-    }
-    if (!valueFlags.has(arg) || i + 1 >= args.length) {
-      return {
-        options,
-        error: `Unknown or incomplete flag: ${arg}`,
-      };
-    }
-    const value = args[++i];
-    switch (arg) {
+    switch (flag) {
+      case "-h":
+      case "--help":
+        options.help = true;
+        break;
+      case "-f":
+      case "--force":
+        options.force = true;
+        break;
+      case "--no-probe":
+        options.noProbe = true;
+        break;
+      case "--strict-probe":
+        options.strictProbe = true;
+        break;
+      case "--allow-insecure":
+        options.allowInsecure = true;
+        break;
       case "--preset":
         options.presetId = value;
         break;
@@ -245,7 +243,7 @@ export function parseOnboardArgs(args: string[]): {
         options.profileName = value;
         break;
       case "--api-type": {
-        const t = value.toLowerCase();
+        const t = value?.toLowerCase();
         if (t !== "anthropic" && t !== "openai") {
           return {
             options,
@@ -275,6 +273,8 @@ export function parseOnboardArgs(args: string[]): {
         options.contextWindow = n;
         break;
       }
+      default:
+        return { options, error: `Unknown or incomplete flag: ${args[i]}` };
     }
   }
   return { options };

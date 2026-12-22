@@ -15,6 +15,9 @@ import { markdownFormatter } from "./formatters/markdown.js";
 describe("Gateway CommandBridge", () => {
   it("parseCommand parses slash command and arguments", () => {
     assert.equal(parseCommand("not a command"), null);
+    assert.equal(parseCommand("  /tools"), null);
+    assert.equal(parseCommand("/"), null);
+    assert.equal(parseCommand("/ args"), null);
     assert.deepEqual(parseCommand("/tools"), { command: "/tools", args: "" });
     assert.deepEqual(parseCommand("/model gpt-4o"), {
       command: "/model",
@@ -24,6 +27,26 @@ describe("Gateway CommandBridge", () => {
       command: "/task",
       args: "run some task",
     });
+  });
+
+  it("parseCommand splits on any whitespace, matching Rust parse_command (#1291)", () => {
+    assert.deepEqual(parseCommand("/model\ngpt-4o"), {
+      command: "/model",
+      args: "gpt-4o",
+    });
+    assert.deepEqual(parseCommand("/model\tgpt-4o"), {
+      command: "/model",
+      args: "gpt-4o",
+    });
+    assert.deepEqual(parseCommand("/model\r\ngpt-4o"), {
+      command: "/model",
+      args: "gpt-4o",
+    });
+    assert.deepEqual(parseCommand("/model\uFEFFgpt-4o"), {
+      command: "/model",
+      args: "gpt-4o",
+    });
+    assert.equal(isRegisteredCommand("/"), false);
   });
 
   it("isRegisteredCommand detects known commands", () => {

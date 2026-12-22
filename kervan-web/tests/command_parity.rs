@@ -60,6 +60,54 @@ fn command_registry_matches_typescript_in_both_directions() {
     );
 }
 
+/// Shared whitespace and lone-`/` expectations between the Rust parser and
+/// the TypeScript SDK parser (`ts-ipc/gateway/commandBridge.ts`), plus a
+/// source check so a TS regression fails this test too (#1291).
+#[test]
+fn parser_whitespace_and_lone_slash_parity_with_typescript() {
+    use kervan_web::commands::{is_registered_command, parse_command};
+
+    for (input, expected) in [
+        ("/model\ngpt-4o", Some(("/model", "gpt-4o"))),
+        ("/model\tgpt-4o", Some(("/model", "gpt-4o"))),
+        ("/model\r\ngpt-4o", Some(("/model", "gpt-4o"))),
+        ("/task run some task", Some(("/task", "run some task"))),
+        ("  /tools", None),
+        ("/", None),
+        ("/ args", None),
+        ("/\targs", None),
+        ("not a command", None),
+    ] {
+        let actual = parse_command(input).map(|p| (p.command, p.args));
+        assert_eq!(
+            actual,
+            expected.map(|(command, args)| (command.to_owned(), args.to_owned())),
+            "input: {input:?}"
+        );
+    }
+    assert!(!is_registered_command("/"));
+
+    let bridge = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ts-ipc/gateway/commandBridge.ts"),
+    )
+    .expect("read commandBridge.ts");
+    let parser = bridge
+        .split("export function parseCommand(")
+        .nth(1)
+        .expect("parseCommand declaration not found")
+        .split("\n}\n")
+        .next()
+        .expect("parseCommand body not found");
+    assert!(
+        parser.contains("/\\s/"),
+        "TS parseCommand must split on any whitespace"
+    );
+    assert!(
+        parser.contains("name === \"/\""),
+        "TS parseCommand must reject a lone slash"
+    );
+}
+
 /// Read the `/...` strings out of `CANONICAL_COMMANDS`.
 fn parse_rust_registry(source: &str) -> BTreeSet<String> {
     let declaration = source

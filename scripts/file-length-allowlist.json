@@ -1,7 +1,7 @@
 {
   "gateways/feishu/src/gateway.ts": {
-    "max": 1039,
-    "reason": "Cap continuation messages with an explicit truncation notice for pathological replies (#1202 review)"
+    "max": 1047,
+    "reason": "restore unallowlisted chat/sender rejection warnings alongside null-safe event parsing (#1291)"
   },
   "gateways/telegram/src/escalations.ts": {
     "max": 324,
@@ -652,8 +652,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/evolution.ts": {
-    "max": 303,
-    "reason": "strict candidates --limit parsing (#1071)"
+    "max": 307,
+    "reason": "harden export --out flag parsing and restore usage hint on unknown subcommand (#1289)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 456,

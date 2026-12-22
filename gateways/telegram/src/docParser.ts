@@ -20,8 +20,9 @@ export async function parsePdf(buffer: Buffer): Promise<ParsedDocument> {
   try {
     const data = await pdf(buffer);
     return { text: data.text, pageCount: data.numpages };
-  } catch (err: any) {
-    return { text: "", error: `PDF parse failed: ${err.message}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { text: "", error: `PDF parse failed: ${message}` };
   }
 }
 
@@ -32,8 +33,9 @@ export async function parseDocx(buffer: Buffer): Promise<ParsedDocument> {
   try {
     const result = await mammoth.extractRawText({ buffer });
     return { text: result.value };
-  } catch (err: any) {
-    return { text: "", error: `DOCX parse failed: ${err.message}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { text: "", error: `DOCX parse failed: ${message}` };
   }
 }
 
@@ -45,7 +47,8 @@ export async function parseDocument(
   mimeType: string,
   fileName: string,
 ): Promise<ParsedDocument> {
-  const ext = fileName.toLowerCase().split(".").pop() || "";
+  const dot = fileName.lastIndexOf(".");
+  const ext = dot === -1 ? "" : fileName.slice(dot + 1).toLowerCase();
   if (mimeType === "application/pdf" || ext === "pdf") {
     return parsePdf(buffer);
   }

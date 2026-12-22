@@ -41,6 +41,29 @@ describe("parseEvolutionArgs candidates (#1053)", () => {
     const parsed = parseEvolutionArgs("canddiates");
     assert.equal(parsed.sub, "error");
   });
+
+  it("supports --flag=value and rejects unknown flags (#1289)", () => {
+    assert.deepEqual(parseEvolutionArgs("candidates --limit=7"), {
+      sub: "candidates",
+      limit: 7,
+    });
+    assert.deepEqual(parseEvolutionArgs("export --out=/tmp/t.jsonl"), {
+      sub: "export",
+      path: "/tmp/t.jsonl",
+    });
+    for (const args of [
+      "stats --jso",
+      "stats --json=true",
+      "candidates --lim 5",
+      "candidates --limit=",
+      "export --out --json",
+      "export -h",
+      "export --out=-h",
+      "export --out /tmp/a --out --json",
+    ]) {
+      assert.equal(parseEvolutionArgs(args).sub, "error", args);
+    }
+  });
 });
 
 describe("formatEvolutionCandidates (#1053)", () => {

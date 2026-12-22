@@ -80,7 +80,7 @@ fn trailing_tier_flag_without_a_value_yields_none() {
 }
 
 #[test]
-fn duplicate_tier_flags_first_occurrence_wins() {
+fn duplicate_tier_flags_last_occurrence_wins() {
     assert_eq!(
         parse_tier_flag(&args(&[
             "approve",
@@ -89,7 +89,7 @@ fn duplicate_tier_flags_first_occurrence_wins() {
             "worker",
             "--tier=admin",
         ])),
-        Some("worker".to_string())
+        Some("admin".to_string())
     );
     assert_eq!(
         parse_tier_flag(&args(&[
@@ -99,8 +99,13 @@ fn duplicate_tier_flags_first_occurrence_wins() {
             "--tier",
             "worker",
         ])),
-        Some("observer".to_string())
+        Some("worker".to_string())
     );
+}
+
+#[test]
+fn empty_tier_flag_value_is_rejected() {
+    assert_eq!(parse_tier_flag(&args(&["peers", "--tier="])), None);
 }
 
 /// Issue #412: pairing confirmation is skipped only by an explicit

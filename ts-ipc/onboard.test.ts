@@ -284,6 +284,36 @@ test("parseOnboardArgs accepts full flag sets and rejects invalid values", () =>
   assert.equal(parseOnboardArgs(["-h"]).options.help, true);
 });
 
+test("parseOnboardArgs supports --flag=value and rejects empty or swallowed values", () => {
+  const parsed = parseOnboardArgs([
+    "--preset=glm",
+    "--model=glm-5.2",
+    "--context-window=1000000",
+    "--force",
+  ]);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.options.presetId, "glm");
+  assert.equal(parsed.options.model, "glm-5.2");
+  assert.equal(parsed.options.contextWindow, 1_000_000);
+  assert.equal(parsed.options.force, true);
+
+  for (const args of [
+    ["--model="],
+    ["--model", ""],
+    ["--model", "--force"],
+    ["--model", "-h"],
+    ["--preset", "--strict-probe"],
+    ["--help=true"],
+  ]) {
+    assert.ok(parseOnboardArgs(args).error !== undefined, args.join(" "));
+  }
+  assert.ok(
+    parseOnboardArgs(["--api-type=gemini"]).error?.includes(
+      "anthropic or openai",
+    ),
+  );
+});
+
 test("resolveOnboardOptions fills missing values from the preset", () => {
   const glm = resolveOnboardOptions(
     parseOnboardArgs(["--preset", "glm"]).options,

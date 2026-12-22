@@ -15,12 +15,25 @@ export {
   formatProjectsMarkdown,
 } from "./projectsFormat.js";
 
-/** Split a slash-command argument string, honoring single and double quotes. */
+/** Split a slash-command argument string, honoring quotes and `\"` escapes. */
 function tokenizeArgs(input: string): string[] {
   const out: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
-  for (const char of input) {
+  let inToken = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (
+      char === "\\" &&
+      i + 1 < input.length &&
+      ((quote !== "'" && input[i + 1] === '"') ||
+        (quote === "'" && input[i + 1] === "'") ||
+        (quote === '"' && input[i + 1] === "\\"))
+    ) {
+      current += input[++i];
+      inToken = true;
+      continue;
+    }
     if (quote) {
       if (char === quote) quote = null;
       else current += char;
@@ -28,16 +41,19 @@ function tokenizeArgs(input: string): string[] {
     }
     if (char === '"' || char === "'") {
       quote = char;
+      inToken = true;
       continue;
     }
     if (/\s/.test(char)) {
-      if (current) out.push(current);
+      if (inToken) out.push(current);
       current = "";
+      inToken = false;
       continue;
     }
     current += char;
+    inToken = true;
   }
-  if (current) out.push(current);
+  if (inToken) out.push(current);
   return out;
 }
 

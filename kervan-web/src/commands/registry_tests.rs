@@ -38,6 +38,32 @@ fn parse_command_splits_name_and_arguments() {
         None,
         "leading whitespace is not a command"
     );
+    assert_eq!(parse_command("/"), None, "lone slash is not a command");
+    assert_eq!(parse_command("/ args"), None, "empty name is not a command");
+    assert_eq!(
+        parse_command("/\targs"),
+        None,
+        "empty name is not a command"
+    );
+}
+
+#[test]
+fn parse_command_splits_on_any_whitespace() {
+    for (input, command, args) in [
+        ("/model\ngpt-4o", "/model", "gpt-4o"),
+        ("/model\tgpt-4o", "/model", "gpt-4o"),
+        ("/model\r\ngpt-4o", "/model", "gpt-4o"),
+        ("/model\u{FEFF}gpt-4o", "/model", "gpt-4o"),
+    ] {
+        assert_eq!(
+            parse_command(input),
+            Some(super::ParsedCommand {
+                command: command.to_owned(),
+                args: args.to_owned(),
+            }),
+            "input: {input:?}"
+        );
+    }
 }
 
 #[test]

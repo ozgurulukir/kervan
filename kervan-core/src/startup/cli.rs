@@ -1,5 +1,16 @@
 // CLI usage text and flag parser (split from startup.rs).
 use super::*;
+use kervan_core::cli_args::{take_value_flag, ValueOutcome};
+
+/// Ignore SIGPIPE once at process startup so a disconnected CLI does not kill
+/// the daemon (#1289). Kept out of argument parsing so parsers stay pure.
+pub(crate) fn ignore_sigpipe() {
+    #[cfg(unix)]
+    // SAFETY: SIG_IGN is a valid handler and this runs once before threads spawn.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
 
 pub(crate) fn print_usage() {
     println!("Kervan Core Daemon and CLI\n");
@@ -20,15 +31,39 @@ pub(crate) fn print_usage() {
     println!("    mesh                     Distributed Fleet Mesh commands");
 }
 
+/// Consume a required value flag (`--flag value` or `--flag=value`).
+/// Returns `Ok(None)` when `args[*i]` does not name `flag`.
+fn required_value<'a>(
+    args: &'a [String],
+    i: &mut usize,
+    flag: &str,
+) -> Result<Option<&'a str>, Box<dyn std::error::Error>> {
+    let Some((outcome, consumed)) = take_value_flag(args, *i, flag) else {
+        return Ok(None);
+    };
+    *i += consumed;
+    match outcome {
+        ValueOutcome::Found(value) => Ok(Some(value)),
+        ValueOutcome::Empty | ValueOutcome::Missing => {
+            Err(format!("Missing argument for {flag}").into())
+        }
+    }
+}
+
+/// Validate a sandbox mode once for both `--sandbox <mode>` and `--sandbox=<mode>`.
+fn parse_sandbox_mode(mode: &str) -> Result<Option<Option<String>>, String> {
+    match mode {
+        "auto" => Ok(Some(None)),
+        "bwrap" | "bubblewrap" | "docker" | "none" | "off" => Ok(Some(Some(mode.to_string()))),
+        _ => Err(format!(
+            "Unknown sandbox mode '{mode}'. Use bwrap, docker, none, or auto."
+        )),
+    }
+}
+
 /// Parse CLI flags: --daemon, --cwd, --resume, --think, --sandbox, etc.
 /// Unknown flags, unknown subcommands, or invalid flag values abort startup with an error.
 pub(crate) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn std::error::Error>> {
-    // CRITICAL: Ignore SIGPIPE so we don't die when CLI disconnects stdout/stderr
-    #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-
     let mut is_daemon = false;
     let mut cwd_opt: Option<String> = None;
     let mut cli_resume_session_id = None;
@@ -48,131 +83,36 @@ pub(crate) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
         } else if arg == "--daemon" {
             is_daemon = true;
             i += 1;
-        } else if arg == "--cwd" {
-            i += 1;
-            if i >= args.len() || args[i].starts_with("--") {
-                return Err("Missing argument for --cwd".into());
-            }
-            cwd_opt = Some(args[i].clone());
-            i += 1;
-        } else if let Some(rest) = arg.strip_prefix("--cwd=") {
-            if rest.is_empty() {
-                return Err("Missing argument for --cwd".into());
-            }
-            cwd_opt = Some(rest.to_string());
-            i += 1;
-        } else if arg == "--resume" {
-            i += 1;
-            if i >= args.len() || args[i].starts_with("--") {
-                return Err("Missing argument for --resume".into());
-            }
-            cli_resume_session_id = Some(args[i].clone());
-            i += 1;
-        } else if let Some(rest) = arg.strip_prefix("--resume=") {
-            if rest.is_empty() {
-                return Err("Missing argument for --resume".into());
-            }
-            cli_resume_session_id = Some(rest.to_string());
-            i += 1;
-        } else if arg == "--think" {
-            i += 1;
-            if i < args.len() && !args[i].starts_with("--") {
-                let budget = args[i]
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid token budget for --think: '{}'", args[i]))?;
-                cli_thinking_config = ThinkingConfig::Enabled {
-                    budget_tokens: budget,
-                };
-                i += 1;
-            } else {
-                cli_thinking_config = ThinkingConfig::Enabled {
+        } else if let Some(value) = required_value(args, &mut i, "--cwd")? {
+            cwd_opt = Some(value.to_string());
+        } else if let Some(value) = required_value(args, &mut i, "--resume")? {
+            cli_resume_session_id = Some(value.to_string());
+        } else if let Some((outcome, consumed)) = take_value_flag(args, i, "--think") {
+            i += consumed;
+            cli_thinking_config = match outcome {
+                ValueOutcome::Found(value) => ThinkingConfig::Enabled {
+                    budget_tokens: value
+                        .parse::<u32>()
+                        .map_err(|_| format!("Invalid token budget for --think: '{value}'"))?,
+                },
+                ValueOutcome::Empty => return Err("Missing argument for --think".into()),
+                ValueOutcome::Missing => ThinkingConfig::Enabled {
                     budget_tokens: 10240,
-                };
-            }
-        } else if let Some(rest) = arg.strip_prefix("--think=") {
-            let budget = rest
-                .parse::<u32>()
-                .map_err(|_| format!("Invalid token budget for --think: '{}'", rest))?;
-            cli_thinking_config = ThinkingConfig::Enabled {
-                budget_tokens: budget,
+                },
             };
-            i += 1;
-        } else if arg == "--sandbox" {
-            i += 1;
-            if i < args.len() && !args[i].starts_with("--") {
-                let mode = &args[i];
-                if mode == "auto" {
-                    sandbox_mode = Some(None);
-                } else {
-                    if !matches!(
-                        mode.as_str(),
-                        "bwrap" | "bubblewrap" | "docker" | "none" | "off"
-                    ) {
-                        return Err(format!(
-                            "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
-                            mode
-                        )
-                        .into());
-                    }
-                    sandbox_mode = Some(Some(mode.clone()));
-                }
-                i += 1;
-            } else {
-                sandbox_mode = Some(None);
-            }
-        } else if let Some(rest) = arg.strip_prefix("--sandbox=") {
-            if rest == "auto" {
-                sandbox_mode = Some(None);
-            } else {
-                if !matches!(rest, "bwrap" | "bubblewrap" | "docker" | "none" | "off") {
-                    return Err(format!(
-                        "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
-                        rest
-                    )
-                    .into());
-                }
-                sandbox_mode = Some(Some(rest.to_string()));
-            }
-            i += 1;
-        } else if arg == "--config" {
-            i += 1;
-            if i >= args.len() || args[i].starts_with("--") {
-                return Err("Missing argument for --config".into());
-            }
-            config_path = Some(PathBuf::from(&args[i]));
-            i += 1;
-        } else if let Some(rest) = arg.strip_prefix("--config=") {
-            if rest.is_empty() {
-                return Err("Missing argument for --config".into());
-            }
-            config_path = Some(PathBuf::from(rest));
-            i += 1;
-        } else if arg == "--model" {
-            i += 1;
-            if i >= args.len() || args[i].starts_with("--") {
-                return Err("Missing argument for --model".into());
-            }
-            cli_model = Some(args[i].clone());
-            i += 1;
-        } else if let Some(rest) = arg.strip_prefix("--model=") {
-            if rest.is_empty() {
-                return Err("Missing argument for --model".into());
-            }
-            cli_model = Some(rest.to_string());
-            i += 1;
-        } else if arg == "--profile" {
-            i += 1;
-            if i >= args.len() || args[i].starts_with("--") {
-                return Err("Missing argument for --profile".into());
-            }
-            cli_profile = Some(args[i].clone());
-            i += 1;
-        } else if let Some(rest) = arg.strip_prefix("--profile=") {
-            if rest.is_empty() {
-                return Err("Missing argument for --profile".into());
-            }
-            cli_profile = Some(rest.to_string());
-            i += 1;
+        } else if let Some((outcome, consumed)) = take_value_flag(args, i, "--sandbox") {
+            i += consumed;
+            sandbox_mode = match outcome {
+                ValueOutcome::Found(value) => parse_sandbox_mode(value)?,
+                ValueOutcome::Empty => return Err("Missing argument for --sandbox".into()),
+                ValueOutcome::Missing => Some(None),
+            };
+        } else if let Some(value) = required_value(args, &mut i, "--config")? {
+            config_path = Some(PathBuf::from(value));
+        } else if let Some(value) = required_value(args, &mut i, "--model")? {
+            cli_model = Some(value.to_string());
+        } else if let Some(value) = required_value(args, &mut i, "--profile")? {
+            cli_profile = Some(value.to_string());
         } else {
             #[cfg(target_os = "windows")]
             if matches!(

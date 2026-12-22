@@ -29,33 +29,30 @@ export type MediaStreamDownloader = (
 export function parseMediaFileLength(raw: unknown): number | null {
   if (raw == null) return null;
   if (typeof raw === "number") {
-    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
   }
   if (typeof raw === "bigint") {
-    if (raw < 0n) return null;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : null;
+    if (raw < 0n || raw > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return Number(raw);
   }
   if (typeof raw === "string") {
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : null;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) ? n : null;
   }
   if (typeof raw === "object") {
-    const obj = raw as {
-      toNumber?: () => number;
-      low?: number;
-      high?: number;
-      unsigned?: boolean;
-    };
+    const obj = raw as Record<string, unknown>;
     if (typeof obj.toNumber === "function") {
-      const n = obj.toNumber();
-      return Number.isFinite(n) && n >= 0 ? n : null;
+      const n = (obj.toNumber as () => number)();
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
     }
     if (typeof obj.low === "number" && typeof obj.high === "number") {
+      if (obj.low < 0) return null;
       const high = obj.unsigned ? obj.high >>> 0 : obj.high;
       const low = obj.low >>> 0;
       const n = high * 0x1_0000_0000 + low;
-      return Number.isFinite(n) && n >= 0 ? n : null;
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
     }
   }
   return null;
