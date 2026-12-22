@@ -432,6 +432,36 @@ describe("chat controller", () => {
     expect(controller.state.tabs["/a"]?.rows).toHaveLength(0);
   });
 
+  it("renders a warning system row and error status on compactError", () => {
+    const { factory, latest } = fakeFactory();
+    const controller = createChatController({ createConnection: factory });
+    controller.createTab("/a");
+    controller.activateTab("/a");
+    const conn = latest("/a");
+    conn.transport.emitFrame({
+      type: "compactError",
+      message: "Summary API returned an empty summary; history left untouched",
+    });
+    const row = controller.state.tabs["/a"]?.rows.at(-1);
+    expect(row?.kind).toBe("system");
+    expect(row?.kind === "system" && row.icon).toBe("warning");
+    expect(row?.kind === "system" && row.text).toBe(
+      "Compaction failed: Summary API returned an empty summary; history left untouched",
+    );
+    expect(controller.state.status).toEqual({
+      text: "Compaction failed: Summary API returned an empty summary; history left untouched",
+      tone: "error",
+    });
+    conn.transport.emitFrame({
+      type: "compactError",
+      message: "Compaction failed",
+    });
+    const fallbackRow = controller.state.tabs["/a"]?.rows.at(-1);
+    expect(fallbackRow?.kind === "system" && fallbackRow.text).toBe(
+      "Compaction failed",
+    );
+  });
+
   it("restores persisted tabs on boot and omits parked tabs from storage", () => {
     const { storage, data } = memoryStorage({
       [STORAGE_KEY]: JSON.stringify({

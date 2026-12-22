@@ -1,4 +1,5 @@
 /** Structural helpers shared by stream and frame handlers. */
+import { tokenCountLabel } from "./format";
 import { makeId } from "./ids";
 import { capTranscriptFor } from "./turnState";
 import type {
@@ -202,4 +203,21 @@ export function addTrustBlock(tab: ChatTab, card: TrustCardState): void {
 
 export function trustCardKey(data: Record<string, unknown>): string {
   return String(data.path_sha256 || data.canonical_path || data.cwd || "");
+}
+
+export function compactDoneText(data: Record<string, unknown>): string {
+  return (
+    "Compacted: " +
+    tokenCountLabel(data.tokens_before) +
+    " \u2192 " +
+    tokenCountLabel(data.tokens_after) +
+    " tokens"
+  );
+}
+
+export function compactErrorText(message: unknown): string {
+  const msg = typeof message === "string" ? message.trim() : "";
+  return msg && msg !== "Compaction failed"
+    ? `Compaction failed: ${msg}`
+    : "Compaction failed";
 }

@@ -179,6 +179,27 @@ describe("GatewayProtocolTransport actions", () => {
     ]);
   });
 
+  it("emits compactError when compact RPC fails", async () => {
+    const { raw, transport, frames } = setup();
+    await openWithInit(raw, transport);
+    frames.length = 0;
+
+    transport.send(JSON.stringify({ action: "compact" }));
+    raw.respondErrorTo("compact", {
+      code: -32000,
+      message: "Summary API returned an empty summary; history left untouched",
+    });
+    await flush();
+
+    expect(frames).toEqual([
+      {
+        type: "compactError",
+        message:
+          "Summary API returned an empty summary; history left untouched",
+      },
+    ]);
+  });
+
   it("translates rpc actions and emits rpcResult", async () => {
     const { raw, transport, frames } = setup();
     await openWithInit(raw, transport);

@@ -58,12 +58,12 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function errorFrame(error: unknown): WireFrame {
-  const info = rpcErrorInfo(error);
-  return {
-    type: "error",
-    message: info.message || "Internal error; see desktop log.",
-  };
+function errorFrame(
+  error: unknown,
+  type = "error",
+  fallback = "Internal error; see desktop log.",
+): WireFrame {
+  return { type, message: rpcErrorInfo(error).message.trim() || fallback };
 }
 
 /** Mirrors `send_submit_rejected` framing in the web gateway. */
@@ -160,7 +160,9 @@ export function handleGatewayAction(
       void ctx
         .requestMain("compact", null)
         .then((result) => ctx.emit({ type: "compactDone", data: result }))
-        .catch((error) => ctx.emit(errorFrame(error)))
+        .catch((error) =>
+          ctx.emit(errorFrame(error, "compactError", "Compaction failed")),
+        )
         .finally(() => ctx.endTurn());
       return;
     }

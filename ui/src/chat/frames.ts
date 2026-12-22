@@ -1,7 +1,12 @@
 /** Frame dispatch for one owning tab (#736, #739, #764, #1200). */
 import { rpcResultError } from "./rpcErrorGuard";
-import { addSystemRow, addTrustBlock, trustCardKey } from "./frameModel";
-import { tokenCountLabel } from "./format";
+import {
+  addSystemRow,
+  addTrustBlock,
+  compactDoneText,
+  compactErrorText,
+  trustCardKey,
+} from "./frameModel";
 import { applyStreamEvent } from "./streamEvents";
 import {
   askForTail,
@@ -208,16 +213,13 @@ export function handleTabFrame(
       handleRpcResult(tab, frame, ctx, effects);
       break;
     case "compactDone":
+      if (ctx.isActive) addSystemRow(tab, compactDoneText(data), "compact");
+      break;
+    case "compactError":
       if (ctx.isActive) {
-        addSystemRow(
-          tab,
-          "Compacted: " +
-            tokenCountLabel(data.tokens_before) +
-            " \u2192 " +
-            tokenCountLabel(data.tokens_after) +
-            " tokens",
-          "compact",
-        );
+        const text = compactErrorText(frame.message);
+        addSystemRow(tab, text, "warning");
+        effects.status = { text, tone: "error" };
       }
       break;
     case "trustCard":
@@ -284,8 +286,6 @@ export function handleTabFrame(
       break;
     case "submitDone":
       handleSubmitDone(tab, frame, ctx, effects);
-      break;
-    default:
       break;
   }
   return effects;

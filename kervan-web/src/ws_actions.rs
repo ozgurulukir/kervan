@@ -10,7 +10,7 @@ use crate::form_channel::handle_form_action;
 use crate::ipc_stream::{IpcHandle, DEFAULT_TIMEOUT};
 
 use crate::permission_gate::{derive_permission_rule, is_permission_decision};
-use crate::ws_actions_support::{arm_busy_settle, send_submit_rejected};
+use crate::ws_actions_support::{arm_busy_settle, compact_error_message, send_submit_rejected};
 use crate::ws_conn::Connection;
 use crate::ws_dispatch::{handle_mailbox_action, handle_rpc_action};
 use crate::ws_frames::{to_string, ErrorFrame};
@@ -123,14 +123,17 @@ async fn handle_abort(conn: Connection) -> Result<(), String> {
 async fn handle_compact(conn: Connection) -> Result<(), String> {
     let run_key = conn.begin_run();
     let outcome = conn.ipc.request("compact", Value::Null, None).await;
+    conn.end_run(&run_key);
     match outcome {
         Ok(result) => conn.send_json(&json!({ "type": "compactDone", "data": result })),
         Err(error) => {
-            conn.end_run(&run_key);
-            return Err(error.to_string());
+            conn.warn(&format!("[web] compact failed: {error}"));
+            conn.send_json(&json!({
+                "type": "compactError",
+                "message": compact_error_message(&error),
+            }));
         }
     }
-    conn.end_run(&run_key);
     Ok(())
 }
 
