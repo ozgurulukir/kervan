@@ -26,6 +26,7 @@ pub(crate) enum ServerFrame {
     Text(String),
     Pong(Vec<u8>),
     Close(u16, String),
+    Shutdown,
 }
 
 #[derive(Clone)]

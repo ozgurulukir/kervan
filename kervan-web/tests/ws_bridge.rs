@@ -229,3 +229,17 @@ async fn trust_card_grant_reports_scope_and_closes_cleanly() {
     assert!(env.daemon.logs.saw_method("trust.add"));
     std::thread::sleep(Duration::from_millis(50));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnecting_clients_release_slots_beyond_max_clients() {
+    let env = TestEnv::start().await;
+    // DEFAULT_MAX_CLIENTS is 32; 35 sequential connect/disconnect cycles
+    // prove that closing a client socket terminates the writer task and
+    // releases its client slot instead of leaking CLOSE-WAIT sockets.
+    for i in 0..35 {
+        let mut ws = env.connect_ws();
+        let init = read_text(&mut ws);
+        assert!(init.contains("\"type\":\"init\""), "cycle {i}: {init}");
+        drop(ws);
+    }
+}

@@ -3,7 +3,11 @@ import { formatFileSize } from "../attachments";
 import type { ChatController } from "../controller";
 import { slashOptionId, createSlashMenuModel } from "../slashMenu";
 import type { SlashCommand } from "../slashCommands";
-import { AttachmentBar, type AttachmentStore } from "./AttachmentBar";
+import {
+  AttachmentBar,
+  AttachmentButtons,
+  type AttachmentStore,
+} from "./AttachmentBar";
 import { SlashMenu } from "./SlashMenu";
 
 export interface ComposerProps {
@@ -118,12 +122,20 @@ export function Composer(props: ComposerProps) {
   };
 
   return (
-    <div class="composer-shell">
+    <div id="input-area" class="composer-shell">
+      <SlashMenu
+        items={items()}
+        activeIndex={activeIndex()}
+        open={open()}
+        onPick={pick}
+      />
       <AttachmentBar store={props.attachments} />
-      <div class="composer-row">
+      <div id="composer-pill" class="composer-row">
+        <AttachmentButtons store={props.attachments} />
         <textarea
           id="input"
           class="composer-input"
+          rows={1}
           role="combobox"
           aria-label="Message Kervan"
           aria-autocomplete="list"
@@ -168,12 +180,6 @@ export function Composer(props: ComposerProps) {
           </button>
         </Show>
       </div>
-      <SlashMenu
-        items={items()}
-        activeIndex={activeIndex()}
-        open={open()}
-        onPick={pick}
-      />
     </div>
   );
 }

@@ -5,3 +5,5 @@
 @import "./themes/tokyo-night.css";
 @import "./themes/classics.css";
 @import "./themes/auto-light.css";
+@import "./app.css";
+@import "./chat-bridge.css";

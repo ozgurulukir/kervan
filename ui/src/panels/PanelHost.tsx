@@ -12,6 +12,7 @@ import {
   onCleanup,
   onMount,
 } from "solid-js";
+import "./panels.css";
 import type { Transport } from "../transport/types";
 import { PanelBody, type PanelDiff, type PanelId } from "./PanelBody";
 import { asRecord, displayOf, textOf } from "./model";
@@ -26,7 +27,13 @@ import {
 } from "./panels";
 import { projectsOf, type ProjectEntry } from "./projects";
 
-export type { PanelDiff } from "./PanelBody";
+export type { PanelDiff, PanelId } from "./PanelBody";
+
+export type SplitPanelId = "graph" | "mailbox" | "diff";
+
+export function isSplitPanel(id: PanelId): id is SplitPanelId {
+  return id === "graph" || id === "mailbox" || id === "diff";
+}
 
 export interface PanelHostProps {
   transport: Transport;
@@ -35,6 +42,9 @@ export interface PanelHostProps {
   currentModel?: string;
   themeKey?: string;
   diff?: PanelDiff | null;
+  activeSplit?: SplitPanelId | null;
+  onToggleSplit?: (id: SplitPanelId) => void;
+  onProjectsChange?: (projects: readonly ProjectEntry[]) => void;
   onOpenProject?: (cwd: string) => void;
   onSubmitPrompt?: (command: string) => boolean | void;
 }
@@ -98,10 +108,13 @@ export function PanelHost(props: PanelHostProps) {
             (record?.ok === false ? "Switch failed." : "Switch sent."),
         );
       }),
-      onRpcResult(props.transport, "projectsList", (d) =>
-        setProjects(projectsOf(d)),
-      ),
+      onRpcResult(props.transport, "projectsList", (d) => {
+        const list = projectsOf(d);
+        setProjects(list);
+        props.onProjectsChange?.(list);
+      }),
     ];
+    sendRpc(props.transport, "projectsList");
     onCleanup(() => offs.forEach((off) => off()));
   });
 
@@ -125,6 +138,20 @@ export function PanelHost(props: PanelHostProps) {
     if (cwd) props.onOpenProject?.(cwd);
   };
 
+  const isActive = (id: PanelId): boolean =>
+    isSplitPanel(id) && props.onToggleSplit
+      ? props.activeSplit === id
+      : open() === id;
+
+  const onRailClick = (id: PanelId): void => {
+    if (isSplitPanel(id) && props.onToggleSplit) {
+      setOpen(null);
+      props.onToggleSplit(id);
+      return;
+    }
+    setOpen(open() === id ? null : id);
+  };
+
   return (
     <>
       <nav id="icon-rail" aria-label="Panels and tools">
@@ -135,11 +162,11 @@ export function PanelHost(props: PanelHostProps) {
           {(entry) => (
             <button
               type="button"
-              class={"rail-btn" + (open() === entry.id ? " active" : "")}
+              class={"rail-btn" + (isActive(entry.id) ? " active" : "")}
               title={entry.title}
               aria-label={entry.label}
-              aria-current={open() === entry.id ? "true" : undefined}
-              onClick={() => setOpen(open() === entry.id ? null : entry.id)}
+              aria-current={isActive(entry.id) ? "true" : undefined}
+              onClick={() => onRailClick(entry.id)}
             >
               <span class="rail-glyph" aria-hidden="true">
                 {entry.glyph}

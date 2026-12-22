@@ -1,10 +1,25 @@
-import { For, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+} from "solid-js";
 import { ChatShell } from "./chat/components/ChatShell";
 import { createRuntimeConnection } from "./chat/tauriConnection";
 import { createChatController } from "./chat/controller";
-import { PanelHost, type PanelDiff } from "./panels/PanelHost";
+import { DiffPanel } from "./panels/DiffPanel";
+import { GraphPanel } from "./panels/GraphPanel";
+import { MailboxPanel } from "./panels/MailboxPanel";
 import {
-  THEMES,
+  PanelHost,
+  type PanelDiff,
+  type SplitPanelId,
+} from "./panels/PanelHost";
+import { sendRpc } from "./panels/panelTransport";
+import type { ProjectEntry } from "./panels/projects";
+import {
   applyTheme,
   defaultThemeTarget,
   loadTheme,
@@ -24,6 +39,8 @@ export default function App(props: { transport?: Transport }) {
   const [theme, setTheme] = createSignal(loadTheme());
   const [daemonState, setDaemonState] = createSignal<TransportState>("idle");
   const [diff, setDiff] = createSignal<PanelDiff | null>(null);
+  const [activeSplit, setActiveSplit] = createSignal<SplitPanelId | null>(null);
+  const [projects, setProjects] = createSignal<readonly ProjectEntry[]>([]);
   applyTheme(theme(), defaultThemeTarget());
 
   // The controller lives in App (#1239) so the panel host can bridge
@@ -49,29 +66,23 @@ export default function App(props: { transport?: Transport }) {
     onCleanup(unsubscribe);
   });
 
+  createEffect(() => {
+    if (props.transport && daemonState() === "open") {
+      sendRpc(props.transport, "projectsList");
+    }
+  });
+
   const chooseTheme = (id: string) => {
     setTheme(applyTheme(id, defaultThemeTarget()));
     saveTheme(id);
   };
 
+  const toggleSplit = (id: SplitPanelId) => {
+    setActiveSplit((cur) => (cur === id ? null : id));
+  };
+
   return (
     <div class="app-root">
-      <header class="app-toolbar">
-        {props.transport ? <span>Daemon: {daemonState()}</span> : null}
-        <label>
-          Theme
-          <select
-            value={theme()}
-            onChange={(event) => chooseTheme(event.currentTarget.value)}
-          >
-            <For each={THEMES}>
-              {(definition) => (
-                <option value={definition.id}>{definition.label}</option>
-              )}
-            </For>
-          </select>
-        </label>
-      </header>
       <div class="app-main">
         {props.transport ? (
           <PanelHost
@@ -81,6 +92,9 @@ export default function App(props: { transport?: Transport }) {
             currentModel={activeTab()?.model || undefined}
             themeKey={theme()}
             diff={diff()}
+            activeSplit={activeSplit()}
+            onToggleSplit={toggleSplit}
+            onProjectsChange={setProjects}
             onOpenProject={(cwd) => controller.openProject(cwd)}
             onSubmitPrompt={(command) => controller.submitPrompt(command)}
           />
@@ -88,8 +102,50 @@ export default function App(props: { transport?: Transport }) {
         <ChatShell
           controller={controller}
           boot
-          onShowDiff={(title, text) => setDiff({ title, diff: text })}
+          projects={props.transport ? projects() : undefined}
+          theme={theme()}
+          onSelectTheme={chooseTheme}
+          onShowDiff={(title, text) => {
+            setDiff({ title, diff: text });
+            setActiveSplit("diff");
+          }}
         />
+        <Show when={props.transport}>
+          {(transport) => (
+            <Show when={activeSplit()}>
+              {(splitId) => (
+                <aside
+                  class="right-split-panel"
+                  aria-label={
+                    splitId() === "graph"
+                      ? "Graph and DAG"
+                      : splitId() === "mailbox"
+                        ? "Mailbox"
+                        : "Diff Preview"
+                  }
+                >
+                  <Show when={splitId() === "graph"}>
+                    <GraphPanel
+                      transport={transport()}
+                      themeKey={theme()}
+                      onClose={() => setActiveSplit(null)}
+                    />
+                  </Show>
+                  <Show when={splitId() === "mailbox"}>
+                    <MailboxPanel transport={transport()} />
+                  </Show>
+                  <Show when={splitId() === "diff"}>
+                    <DiffPanel
+                      title={diff()?.title}
+                      diffText={diff()?.diff ?? ""}
+                      onClose={() => setActiveSplit(null)}
+                    />
+                  </Show>
+                </aside>
+              )}
+            </Show>
+          )}
+        </Show>
       </div>
     </div>
   );

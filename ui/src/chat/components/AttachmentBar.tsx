@@ -12,7 +12,7 @@ export interface AttachmentBarProps {
   store: AttachmentStore;
 }
 
-export function AttachmentBar(props: AttachmentBarProps) {
+export function AttachmentButtons(props: AttachmentBarProps) {
   let imageInput: HTMLInputElement | undefined;
   let docInput: HTMLInputElement | undefined;
   const onFiles = (
@@ -24,9 +24,6 @@ export function AttachmentBar(props: AttachmentBarProps) {
     if (files.length) void props.store.addFiles(files);
     input?.blur();
   };
-  // Desktop (#1240 Wave 6): the native OS picker replaces the in-page
-  // `<input>`; picked files stage through the same store path. Browsers
-  // keep clicking the hidden inputs below.
   const pickNative = async (kind: AttachmentKind) => {
     try {
       const files = await pickAttachmentsNative(kind);
@@ -46,7 +43,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
     else docInput?.click();
   };
   return (
-    <div class="attachments-bar">
+    <div class="attach-btn-group">
       <button
         type="button"
         id="uploadBtn"
@@ -87,79 +84,94 @@ export function AttachmentBar(props: AttachmentBarProps) {
         aria-label="Document files"
         onChange={(event) => onFiles(docInput, event)}
       />
-      <Show when={props.store.images().length > 0}>
-        <div
-          id="imagePreview"
-          class="preview-strip"
-          aria-label="Pending images"
-        >
-          <For each={props.store.images()}>
-            {(image, index) => (
-              <div class="preview-thumb-wrap">
-                <img
-                  class="preview-thumb"
-                  src={image.dataUrl}
-                  alt={image.file.name || "image"}
-                  title={image.file.name || "image"}
-                />
-                <button
-                  type="button"
-                  class="preview-thumb-del"
-                  aria-label={"Remove " + (image.file.name || "image")}
-                  title="Remove attachment"
-                  onClick={() => props.store.removeImage(index())}
-                >
-                  {"\u2715"}
-                </button>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-      <Show when={props.store.documents().length > 0}>
-        <div
-          id="docPreview"
-          class="preview-strip"
-          aria-label="Pending documents"
-        >
-          <For each={props.store.documents()}>
-            {(doc, index) => (
-              <div class="preview-doc-wrap">
-                <span class="preview-doc-icon" aria-hidden="true">
-                  {doc.mediaType === "application/pdf"
-                    ? "\u{1F4D5}"
-                    : "\u{1F4D8}"}
-                </span>
-                <span class="preview-doc-info">
-                  {doc.file.name + " (" + formatFileSize(doc.file.size) + ")"}
-                </span>
-                <button
-                  type="button"
-                  class="preview-thumb-del"
-                  aria-label={"Remove " + doc.file.name}
-                  title="Remove attachment"
-                  onClick={() => props.store.removeDocument(index())}
-                >
-                  {"\u2715"}
-                </button>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-      <Show when={props.store.notice()}>
-        <div class="attachment-notice" role="alert">
-          <span>{props.store.notice()}</span>{" "}
-          <button
-            type="button"
-            class="attachment-notice-dismiss"
-            aria-label="Dismiss attachment notice"
-            onClick={() => props.store.dismissNotice()}
-          >
-            {"\u2715"}
-          </button>
-        </div>
-      </Show>
     </div>
+  );
+}
+
+export function AttachmentBar(props: AttachmentBarProps) {
+  return (
+    <Show
+      when={
+        props.store.images().length > 0 ||
+        props.store.documents().length > 0 ||
+        props.store.notice()
+      }
+    >
+      <div class="attachments-bar">
+        <Show when={props.store.images().length > 0}>
+          <div
+            id="imagePreview"
+            class="preview-strip"
+            aria-label="Pending images"
+          >
+            <For each={props.store.images()}>
+              {(image, index) => (
+                <div class="preview-thumb-wrap">
+                  <img
+                    class="preview-thumb"
+                    src={image.dataUrl}
+                    alt={image.file.name || "image"}
+                    title={image.file.name || "image"}
+                  />
+                  <button
+                    type="button"
+                    class="preview-thumb-del"
+                    aria-label={"Remove " + (image.file.name || "image")}
+                    title="Remove attachment"
+                    onClick={() => props.store.removeImage(index())}
+                  >
+                    {"\u2715"}
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={props.store.documents().length > 0}>
+          <div
+            id="docPreview"
+            class="preview-strip"
+            aria-label="Pending documents"
+          >
+            <For each={props.store.documents()}>
+              {(doc, index) => (
+                <div class="preview-doc-wrap">
+                  <span class="preview-doc-icon" aria-hidden="true">
+                    {doc.mediaType === "application/pdf"
+                      ? "\u{1F4D5}"
+                      : "\u{1F4D8}"}
+                  </span>
+                  <span class="preview-doc-info">
+                    {doc.file.name + " (" + formatFileSize(doc.file.size) + ")"}
+                  </span>
+                  <button
+                    type="button"
+                    class="preview-thumb-del"
+                    aria-label={"Remove " + doc.file.name}
+                    title="Remove attachment"
+                    onClick={() => props.store.removeDocument(index())}
+                  >
+                    {"\u2715"}
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={props.store.notice()}>
+          <div class="attachment-notice" role="alert">
+            <span>{props.store.notice()}</span>{" "}
+            <button
+              type="button"
+              class="attachment-notice-dismiss"
+              aria-label="Dismiss attachment notice"
+              onClick={() => props.store.dismissNotice()}
+            >
+              {"\u2715"}
+            </button>
+          </div>
+        </Show>
+      </div>
+    </Show>
   );
 }

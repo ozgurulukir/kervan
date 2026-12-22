@@ -66,6 +66,7 @@ pub(crate) async fn run(
                         .await;
                     break;
                 }
+                ServerFrame::Shutdown => break,
             }
         }
         let _ = sink.close().await;
@@ -152,8 +153,16 @@ pub(crate) async fn run(
     conn.live.store(false, Ordering::SeqCst);
     conn.stop_hooks();
     let _ = conn.data_close.send(());
+    let _ = conn.out.send(ServerFrame::Shutdown);
+    drop(conn);
     session.close();
-    let _ = writer.await;
+    let writer_abort = writer.abort_handle();
+    if tokio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .is_err()
+    {
+        writer_abort.abort();
+    }
 }
 
 fn mark_disconnected(

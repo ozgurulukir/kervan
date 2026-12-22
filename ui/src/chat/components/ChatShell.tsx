@@ -7,13 +7,18 @@ import { createChatController } from "../controller";
 import { createRuntimeConnection } from "../tauriConnection";
 import { Composer } from "./Composer";
 import { DiffPreviewPanel, ImageModal } from "./Overlays";
+import { SidebarExtras } from "./SidebarExtras";
 import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Transcript } from "./Transcript";
+import type { ProjectEntry } from "../../panels/projects";
 
 export interface ChatShellProps {
   controller?: ChatController;
   boot?: boolean;
+  projects?: readonly ProjectEntry[];
+  theme?: string;
+  onSelectTheme?: (id: string) => void;
   /** Mirrors tool-card diff previews to the host (#1239 Diff panel). */
   onShowDiff?: (title: string, diff: string) => void;
 }
@@ -53,21 +58,10 @@ export function ChatShell(props: ChatShellProps) {
   return (
     <div class="chat-shell">
       <aside id="sidebar" aria-label="Kervan sessions">
-        <h1>Kervan</h1>
-        <StatusBar
-          status={controller.state.status}
-          retryOffer={controller.state.retryOffer}
-          onRetry={() => controller.pressRetry()}
-        />
-        <TabBar
-          tabs={tabs()}
-          activeCwd={controller.state.activeCwd}
-          onActivate={(cwd) => controller.activateTab(cwd)}
-          onClose={(cwd) => controller.closeTab(cwd)}
-        />
+        <div class="logo">{"\u26F5 Kervan"}</div>
         <Show when={activeTab()}>
           {(tab) => (
-            <div id="session-info" class="session-info">
+            <div id="session-info" class="sidebar-section session-info">
               <div>{"Session: " + (tab().sessionId || "?")}</div>
               <div>
                 {"CWD: " +
@@ -83,8 +77,29 @@ export function ChatShell(props: ChatShellProps) {
             </div>
           )}
         </Show>
+        <SidebarExtras
+          projects={props.projects}
+          activeCwd={controller.state.activeCwd || null}
+          activeSessionId={activeTab()?.sessionId ?? null}
+          activeTab={activeTab()}
+          theme={props.theme}
+          onSelectTheme={props.onSelectTheme}
+          onOpenProject={(cwd) => controller.openProject(cwd)}
+          onSubmitPrompt={(command) => controller.submitPrompt(command)}
+        />
+        <StatusBar
+          status={controller.state.status}
+          retryOffer={controller.state.retryOffer}
+          onRetry={() => controller.pressRetry()}
+        />
       </aside>
       <main id="chat-area">
+        <TabBar
+          tabs={tabs()}
+          activeCwd={controller.state.activeCwd}
+          onActivate={(cwd) => controller.activateTab(cwd)}
+          onClose={(cwd) => controller.closeTab(cwd)}
+        />
         <Show when={controller.state.rpcError}>
           {(message) => (
             <div
