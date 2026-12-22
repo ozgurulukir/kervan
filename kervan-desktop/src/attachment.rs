@@ -126,7 +126,10 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
     cap: u64,
 ) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    reader.take(cap + 1).read_to_end(&mut bytes).await?;
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await?;
     Ok(bytes)
 }
 

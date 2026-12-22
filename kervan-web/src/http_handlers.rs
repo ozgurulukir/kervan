@@ -144,7 +144,8 @@ fn query_token(query: Option<&str>, name: &str) -> Option<String> {
     })
 }
 
-/// RFC 7235/6750 auth schemes are case-insensitive.
+/// RFC 7235/6750 auth schemes are case-insensitive. An empty bearer token
+/// counts as no token so the session-cookie fallback in `auth_probe` runs.
 fn bearer(header: Option<&axum::http::HeaderValue>) -> Option<String> {
     const SCHEME: &str = "Bearer ";
     header
@@ -155,6 +156,7 @@ fn bearer(header: Option<&axum::http::HeaderValue>) -> Option<String> {
                 .filter(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
                 .map(|_| value[SCHEME.len()..].trim().to_owned())
         })
+        .filter(|token| !token.is_empty())
 }
 
 fn refusal(

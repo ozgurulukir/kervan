@@ -110,6 +110,14 @@ fn bearer_matches_the_scheme_case_insensitively() {
         bearer(Some(&axum::http::HeaderValue::from_static("Bearer"))),
         None
     );
+    // An empty bearer token must not block the session-cookie fallback.
+    for empty in ["Bearer ", "Bearer   ", "bearer "] {
+        assert_eq!(
+            bearer(Some(&axum::http::HeaderValue::from_static(empty))),
+            None,
+            "{empty:?} must count as no token"
+        );
+    }
 }
 
 #[tokio::test]

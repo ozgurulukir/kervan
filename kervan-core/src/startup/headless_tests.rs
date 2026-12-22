@@ -79,6 +79,33 @@ fn prefixes_failure_when_terminal_result_error_follows_partial_assistant_chunk()
 }
 
 #[test]
+fn prefixes_failure_when_error_status_has_no_structured_error_and_partial_text() {
+    let result = run_events(vec![
+        chunk("Checking PRs..."),
+        EngineEvent::Result(query_result(QueryStatus::Error, None, None)),
+    ]);
+    assert!(
+        result.starts_with("(failed:"),
+        "cron classifies failures by the (failed: prefix, got: {result}"
+    );
+    assert_eq!(
+        result,
+        "(failed: query_error: engine reported failure)\nChecking PRs..."
+    );
+}
+
+#[test]
+fn returns_failure_marker_when_error_status_has_no_structured_error_and_no_text() {
+    let result = run_events(vec![EngineEvent::Result(query_result(
+        QueryStatus::Error,
+        None,
+        None,
+    ))]);
+    assert!(result.starts_with("(failed:"));
+    assert_eq!(result, "(failed: query_error: engine reported failure)");
+}
+
+#[test]
 fn keeps_partial_output_without_failure_prefix_when_no_error() {
     let result = run_events(vec![
         chunk("Checking PRs..."),

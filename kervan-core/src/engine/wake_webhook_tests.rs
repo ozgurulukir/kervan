@@ -160,6 +160,55 @@ fn test_parse_rejects_obs_fold_and_malformed_header_lines() {
 }
 
 #[test]
+fn test_parse_rejects_invalid_field_names_with_400() {
+    for head in [
+        &b"POST /wake/x HTTP/1.1\r\nContent-Length : 5\r\n\r\nhello"[..],
+        b"POST /wake/x HTTP/1.1\r\nContent-Length: 0\r\n\x0bAuthorization: Bearer x\r\n\r\n",
+        b"POST /wake/x HTTP/1.1\r\nContent-Length: 0\r\n: junk\r\n\r\n",
+        b"POST /wake/x HTTP/1.1\r\nContent-Length: 0\r\nBad Header: x\r\n\r\n",
+        b"POST /wake/x HTTP/1.1\r\nContent-Length: 0\r\nTransfer Encoding: chunked\r\n\r\n",
+    ] {
+        assert_eq!(
+            parse_request(head).unwrap_err(),
+            (400, "Bad Request"),
+            "invalid field name in {head:?} must be 400"
+        );
+    }
+}
+
+#[test]
+fn test_parse_rejects_duplicate_auth_headers_with_400() {
+    for headers in [
+        &[("Authorization", "Bearer a"), ("Authorization", "Bearer b")][..],
+        &[("Authorization", "Bearer a"), ("Authorization", "Bearer a")][..],
+        &[("X-Kervan-Token", "a"), ("X-Kervan-Token", "b")][..],
+        &[("X-Kervan-Token", "a"), ("X-Kervan-Token", "a")][..],
+    ] {
+        let mut all: Vec<(&str, &str)> = vec![("Content-Length", "0")];
+        all.extend_from_slice(headers);
+        assert_eq!(
+            request_with("POST", "/wake/x", &all, None).unwrap_err(),
+            (400, "Bad Request"),
+            "duplicate auth headers {headers:?} must be 400"
+        );
+    }
+    // One of each transport is not a duplicate and stays valid.
+    let req = request_with(
+        "POST",
+        "/wake/x",
+        &[
+            ("Content-Length", "0"),
+            ("Authorization", "Bearer a"),
+            ("X-Kervan-Token", "a"),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(req.auth_header.as_deref(), Some("Bearer a"));
+    assert_eq!(req.explicit_token_header.as_deref(), Some("a"));
+}
+
+#[test]
 fn test_parse_rejects_non_chunked_transfer_encoding_with_content_length() {
     let head = b"POST /wake/x HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: gzip\r\n\r\n{}";
     assert_eq!(
@@ -233,6 +282,30 @@ fn test_authorized_accepts_bearer_scheme_case_insensitively() {
     )
     .unwrap();
     assert!(!authorized(&basic, "secret"));
+}
+
+#[test]
+fn test_authorized_ignores_empty_bearer_and_falls_back_to_explicit_header() {
+    let mut req = request_with(
+        "POST",
+        "/wake/x",
+        &[("Content-Length", "0"), ("Authorization", "Bearer ")],
+        None,
+    )
+    .unwrap();
+    // parse_request trims the header value, so set the raw empty-bearer
+    // shapes directly to pin the extractor's own filter.
+    for empty in ["Bearer ", "Bearer   ", "bearer "] {
+        req.auth_header = Some(empty.to_string());
+        assert!(!authorized(&req, "secret"), "{empty:?} must not authorize");
+        assert!(
+            !authorized(&req, ""),
+            "{empty:?} must not mint an empty credential"
+        );
+    }
+
+    req.explicit_token_header = Some("secret".to_string());
+    assert!(authorized(&req, "secret"));
 }
 
 #[test]

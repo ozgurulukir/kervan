@@ -251,6 +251,28 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
 
 type ParseError = (u16, &'static str);
 
+/// RFC 7230 `tchar`: token characters valid in a header field name.
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
 fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
     let head_str = std::str::from_utf8(head).map_err(|_| (400u16, "Bad Request"))?;
     let mut lines = head_str.split("\r\n");
@@ -296,11 +318,28 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
             return Err((400, "Bad Request"));
         }
         let (name, value) = line.split_once(':').ok_or((400, "Bad Request"))?;
-        let name = name.trim().to_ascii_lowercase();
+        // Validate the raw field name as 1*tchar before any normalization:
+        // trimming/lowercasing first would silently repair invalid names
+        // (space before the colon, VT/NBSP prefixes, empty names) that a
+        // front proxy may interpret differently.
+        if name.is_empty() || !name.bytes().all(is_tchar) {
+            return Err((400, "Bad Request"));
+        }
+        let name = name.to_ascii_lowercase();
         let value = value.trim();
         match name.as_str() {
-            "authorization" => auth_header = Some(value.to_string()),
-            "x-kervan-token" => explicit_token_header = Some(value.to_string()),
+            "authorization" => {
+                if auth_header.is_some() {
+                    return Err((400, "Bad Request"));
+                }
+                auth_header = Some(value.to_string());
+            }
+            "x-kervan-token" => {
+                if explicit_token_header.is_some() {
+                    return Err((400, "Bad Request"));
+                }
+                explicit_token_header = Some(value.to_string());
+            }
             "content-length" => {
                 // RFC 7230: Content-Length is 1*DIGIT. Conflicting duplicates
                 // are a request-smuggling vector and must fail closed.
@@ -364,16 +403,24 @@ async fn read_body(
 /// Token match across the accepted header transports. Comparison folds XOR
 /// over the byte pairs so timing does not reveal a prefix match.
 fn authorized(request: &WebRequest, expected: &str) -> bool {
-    let bearer = request.auth_header.as_deref().and_then(|value| {
-        const SCHEME: &str = "Bearer ";
-        value
-            .get(..SCHEME.len())
-            .filter(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
-            .map(|_| value[SCHEME.len()..].trim())
-    });
+    let bearer = request
+        .auth_header
+        .as_deref()
+        .and_then(|value| {
+            const SCHEME: &str = "Bearer ";
+            value
+                .get(..SCHEME.len())
+                .filter(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+                .map(|_| value[SCHEME.len()..].trim())
+        })
+        .filter(|token| !token.is_empty());
     [
         bearer,
-        request.explicit_token_header.as_deref().map(str::trim),
+        request
+            .explicit_token_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty()),
     ]
     .into_iter()
     .flatten()
