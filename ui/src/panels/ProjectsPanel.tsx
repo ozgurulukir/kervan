@@ -67,30 +67,30 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
   };
 
   const row = (p: ProjectEntry) => {
-    const model = projectRowModel(p, props.activeTab);
+    const model = createMemo(() => projectRowModel(p, props.activeTab));
     const badge = trustBadge(p);
     return (
       <div
         class={
           "project-item" +
-          (model.isActive ? " active" : "") +
-          (model.isMissing ? " is-unopenable" : "") +
-          (model.isMissing && deadCollapsed() ? " is-collapsed" : "")
+          (model().isActive ? " active" : "") +
+          (model().isMissing ? " is-unopenable" : "") +
+          (model().isMissing && deadCollapsed() ? " is-collapsed" : "")
         }
-        data-cwd={model.cwd}
-        aria-disabled={model.isMissing ? "true" : undefined}
+        data-cwd={model().cwd}
+        aria-disabled={model().isMissing ? "true" : undefined}
         title={
-          model.isMissing
-            ? "Not openable from the daemon: " + model.cwd
-            : model.cwd
+          model().isMissing
+            ? "Not openable from the daemon: " + model().cwd
+            : model().cwd
         }
-        role={model.isMissing ? undefined : "button"}
-        tabindex={model.isMissing ? undefined : 0}
+        role={model().isMissing ? undefined : "button"}
+        tabindex={model().isMissing ? undefined : 0}
         onClick={() => {
-          if (!model.isMissing) props.onOpenProject?.(p);
+          if (!model().isMissing) props.onOpenProject?.(p);
         }}
         onKeyDown={(event) => {
-          if (model.isMissing) return;
+          if (model().isMissing) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             props.onOpenProject?.(p);
@@ -98,12 +98,12 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
         }}
       >
         <span class="proj-badge" aria-hidden="true">
-          {initialOf(model.name)}
+          {initialOf(model().name)}
         </span>
         <div class="proj-body">
           <div class="proj-head">
-            <span class="proj-name">{model.name}</span>
-            <Show when={model.isMissing}>
+            <span class="proj-name">{model().name}</span>
+            <Show when={model().isMissing}>
               <span class="proj-unopenable">missing</span>
             </Show>
             <Show when={badge}>
@@ -114,17 +114,17 @@ export function ProjectsPanel(props: ProjectsPanelProps) {
               )}
             </Show>
           </div>
-          <div class="proj-path">{model.shortenedCwd}</div>
+          <div class="proj-path">{model().shortenedCwd}</div>
         </div>
         <button
           type="button"
           class="project-remove"
-          disabled={model.removeBlocked}
-          title={model.removeTitle}
-          aria-label={model.removeLabel}
+          disabled={model().removeBlocked}
+          title={model().removeTitle}
+          aria-label={model().removeLabel}
           onClick={(event) => {
             event.stopPropagation();
-            removeProject(p, model);
+            removeProject(p, model());
           }}
         >
           <IconClose size={13} />
