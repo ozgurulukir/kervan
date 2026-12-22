@@ -45,8 +45,12 @@ and checks auth, cookies, CSP, static assets, WS upgrades, RPC allowlist and
 the 1012 restart close over a real socket. Tests inject tempdir roots, sinks
 and submit callbacks, so they never touch the operator's `~/.kervan`.
 
-Since #1235 the Node/TS `gateways/web/src/server.ts` runtime is retired; its
-frontend test suites stay active until the SolidJS cutover (#1239). Deploy the
+Since #1235 the Node/TS `gateways/web/src/server.ts` runtime is retired; the
+SolidJS cutover (#1239) then retired the legacy `gateways/web/public/` tree. The
+installed name stays `kervan-web` (no `-rs` alias): the installers replace or
+remove the stale TS launcher at that path, and the tag release jobs ship the
+Rust binary as the third release asset alongside `kervan-core` and
+`kervan-team` (#1255; see [`RELEASE.md`](RELEASE.md)). Deploy the
 Rust binary through `scripts/install-binary.sh` (mode 0755, never group-writable)
 and follow the SIGTERM verification steps in `deploy/systemd/README.md` (#808).
 

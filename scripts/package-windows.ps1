@@ -2,7 +2,7 @@
 #
 # Bundles the release binaries + pre-bundled CLI + the first-party skills into
 # dist/kervan-<ver>-x86_64-windows.zip:
-#   kervan-core.exe + kervan-team.exe + kervan.mjs + INSTALL.txt + skills\
+#   kervan-core.exe + kervan-team.exe + kervan-web.exe + kervan.mjs + INSTALL.txt + skills\
 # The version is read from kervan-core/Cargo.toml (single source of truth).
 #
 # Zip layout (#372): the built-in skills are staged as `skills\` at the zip
@@ -11,8 +11,8 @@
 # `kervan-core.exe skills install --bundled --source <extracted>\skills`.
 # Keep the two in sync: the layout is documented in INSTALL.txt as well.
 #
-# Usage (from anywhere; run after `cargo build --release --locked` in kervan-core/
-# and `npm run build` in ts-ipc/):
+# Usage (from anywhere; run after `cargo build --release --locked -p kervan-core
+# -p kervan-web` at the repo root and `npm run build` in ts-ipc/):
 #   PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 # Upload with: gh release upload v<ver> dist/kervan-<ver>-x86_64-windows.zip
 
@@ -29,13 +29,14 @@ $RepoPath = (Resolve-Path -LiteralPath $RepoPath).Path
 
 $coreExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-core.exe'
 $teamExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-team.exe'
+$webExe  = Join-Path $RepoPath 'kervan-core\target\release\kervan-web.exe'
 $mjs     = Join-Path $RepoPath 'ts-ipc\dist\kervan.mjs'
 $skills  = Join-Path $RepoPath '.kervan\skills'
 $distDir = Join-Path $RepoPath 'dist'
 
-foreach ($f in $coreExe, $teamExe, $mjs) {
+foreach ($f in $coreExe, $teamExe, $webExe, $mjs) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {
-        Write-Error "Missing artifact: $f — build first (cargo build --release --locked in kervan-core/, npm run build in ts-ipc/)."
+        Write-Error "Missing artifact: $f — build first (cargo build --release --locked -p kervan-core -p kervan-web at the repo root, npm run build in ts-ipc/)."
         exit 1
     }
 }
@@ -101,6 +102,7 @@ try {
 
     Copy-Item $coreExe $staging
     Copy-Item $teamExe $staging
+    Copy-Item $webExe $staging
     Copy-Item $mjs (Join-Path $staging 'kervan.mjs')
     # `skills\` at the zip root (NOT nested under a subdir): install.ps1 points
     # --source straight at it. The marker file (.kervan-bundled.json) is NOT part
@@ -111,8 +113,8 @@ try {
 Kervan v$ver - Windows x86_64
 ==============================
 
-Contents: kervan-core.exe (daemon), kervan-team.exe, kervan.mjs (CLI),
-          skills\ (the first-party built-in skills).
+Contents: kervan-core.exe (daemon), kervan-team.exe, kervan-web.exe (web
+          gateway), kervan.mjs (CLI), skills\ (the first-party built-in skills).
 
 Built-in skills (#372): install.ps1 runs
   kervan-core.exe skills install --bundled --source <extracted>\skills

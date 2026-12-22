@@ -59,30 +59,41 @@ release — the tag version-parity gate and the release build — fire only on
 commit carries `[skip ci]`, run the equivalents locally after tagging:
 confirm `git describe --tags --exact-match HEAD` prints the release tag,
 confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
-`cargo build --release --locked -p kervan-core` from the repo root for the artifact.
+`cargo build --release --locked -p kervan-core -p kervan-web` from the repo root
+for the artifacts.
 
 ## Tag release artifacts
 
 Pushing a `v*` tag runs the `release-build` job in `.github/workflows/ci.yml`.
-It builds both Rust binaries with `--locked`, fails if either is missing, and
+It builds all three Rust binaries with `--locked`, fails if any is missing, and
 creates (or updates) the GitHub Release for that tag with these assets:
 
 - `kervan-core` — the daemon
 - `kervan-team` — the multi-agent team CLI
+- `kervan-web` — the browser web gateway (Rust runtime since the #1235 cutover)
 - `SHA256SUMS` — SHA-256 checksums for the release binaries (`sha256sum -c SHA256SUMS`)
 - `release-metadata.txt` — version, commit, platform and toolchain versions
 
 The job declares `contents: write` scoped to itself; every other job keeps the
-global `contents: read`. The two binaries are one release unit — `install.sh`
-copies the pair and the Windows package contains both — so the job fails rather
-than publish a daemon without its team CLI (#574). The offline test
+global `contents: read`. The three binaries are one release unit — `install.sh`
+copies all three and the Windows package contains all three — so the job fails
+rather than publish a daemon without its team CLI (#574) or a web gateway
+without the Rust `kervan-web` binary (#1255). The offline test
 `scripts/release-artifacts.test.mjs` asserts the workflow's artifact list still
-names both binaries.
+names all three binaries.
+
+**Installed name**: the Rust gateway keeps the name `kervan-web` — there is no
+`kervan-web-rs` alias. The cutover point was #1235: the TS server and its
+`~/.local/bin/kervan-web` tsx launcher were retired, and `install.sh` replaces
+that path with a symlink to the installed Rust binary (the Windows installer
+removes a stale `kervan-web.cmd` the same way), so the two surfaces cannot both
+claim the command. Release assets therefore ship the binary under its final
+installed name.
 
 The tag-only `release-windows` job runs after `release-build` succeeds on
 `windows-latest`. It builds native `.exe` binaries with `--locked`, bundles the
 CLI, packages them with `scripts/package-windows.ps1`, checks the zip contains
-both binaries plus `kervan.mjs`, `INSTALL.txt` and `skills/`, publishes
+all three binaries plus `kervan.mjs`, `INSTALL.txt` and `skills/`, publishes
 `SHA256SUMS-windows` for the zip (`Get-FileHash`), uploads the zip as a workflow
 artifact and attaches both files to the same GitHub Release with
 `gh release upload --clobber`. Its `contents: write` permission is scoped to the
@@ -113,10 +124,10 @@ release flow. The commands below are for local rehearsal on a Windows host, or
 for repairing a failed tag leg; CI remains the authority:
 
 ```powershell
-# Prerequisites: cargo build --release --locked -p kervan-core (repo root) + npm run build:cli (root)
+# Prerequisites: cargo build --release --locked -p kervan-core -p kervan-web (repo root) + npm run build:cli (root)
 PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 # → dist/kervan-<ver>-x86_64-windows.zip (kervan-core.exe, kervan-team.exe,
-#   kervan.mjs, INSTALL.txt)
+#   kervan-web.exe, kervan.mjs, INSTALL.txt)
 
 gh release upload v<ver> dist/kervan-<ver>-x86_64-windows.zip
 ```
