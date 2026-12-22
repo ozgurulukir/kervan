@@ -1,274 +1,263 @@
 # Kervan Windows Service
 
-Kervan 可以作为 Windows Service（或交互桌面上的每用户计划任务）运行，实现开机自启、后台常驻、统一管理。`install.ps1` 是 Windows onboarding 的主入口：注册服务/计划任务的同时固定一个**共享的会合目录**（`KERVAN_SOCKET_DIR`），保证服务（可能以 LocalSystem 运行）与用户会话中的 CLI/网关解析到**同一个命名管道与发现元数据**。交互桌面默认（`-Mode Auto`）注册**无需管理员权限**的每用户 `ScheduledTask`（#940）；`MachineService` 仅用于无头/开机常驻场景。
+Kervan can run as a Windows Service (or as a per-user scheduled task on interactive desktops) for automatic startup, background persistence, and centralized management. `install.ps1` is the primary Windows onboarding entry point: when registering the service or scheduled task, it pins a **shared rendezvous directory** (`KERVAN_SOCKET_DIR`) so the service (which may run as `LocalSystem`) and CLI/gateway processes in the user session resolve the **same named pipe and discovery metadata**. On interactive desktops, the default (`-Mode Auto`) registers a per-user `ScheduledTask` that **requires no administrator privileges** (#940); `MachineService` is only for headless/boot-persistent deployments.
 
-## 前置条件
+## Prerequisites
 
-- Windows 10 / 11 或 Windows Server 2016+
-- PowerShell 5.1+（管理员权限仅在 `-Mode MachineService` 或卸载已注册服务时需要；默认 `ScheduledTask` 无需提升）
-- `kervan-core.exe`：仓库构建产物 **或** release asset 解压产物（见下）
-- Node.js 22.19+（仅客户端 CLI/网关需要；见根 `package.json` 的 `engines`）
+- Windows 10 / 11 or Windows Server 2016+
+- PowerShell 5.1+ (administrator privileges are only required for `-Mode MachineService` or uninstalling an already registered service; the default `ScheduledTask` does not require elevation)
+- `kervan-core.exe`: repository build output **or** an extracted release asset (see below)
+- Node.js 22.19+ (only required for client CLI/gateways; see `engines` in the root `package.json`)
 
-## 获取 daemon 可执行文件
+## Obtaining the Daemon Executable
 
-安装脚本按以下顺序解析 `kervan-core.exe`：
+The installer resolves `kervan-core.exe` in the following order:
 
-1. `-DaemonPath <path>` — 显式指定（构建产物或解压的 release asset）
-2. 仓库构建输出：`kervan-core\target\release\kervan-core.exe`
-3. `PATH` 上的 `kervan-core.exe`
+1. `-DaemonPath <path>` — explicitly specified (build output or extracted release asset)
+2. Repository build output: `kervan-core\target\release\kervan-core.exe`
+3. `kervan-core.exe` on `PATH`
 
-三者皆无时，脚本会打印 release 指引（下载 asset → 解压 → 用 `-DaemonPath` 重跑）。Release asset 的自动下载是已记录的 follow-up；首个 Windows release 发布前，asset 文件名以 releases 页面为准。
+If none of these are found, the script prints release instructions (download the asset, extract it, and re-run with `-DaemonPath`). Automatic download of release assets is a recorded follow-up; before the first Windows release is published, check the releases page for exact asset filenames.
 
-开发构建：
+Development build:
 
 ```powershell
 cd kervan-core
 cargo build --release
 ```
 
-> 已安装的 `KervanDaemon` 若正从构建输出运行（`DaemonPath` 解析顺序第 2 项，源码构建安装的默认路径），运行中的服务会以内核镜像锁持有 `kervan-core.exe`，`cargo build --release` 的链接步骤会先于安装器失败：`error: failed to remove file ...\kervan-core.exe` / `Access is denied. (os error 5)`。升级前先 `Stop-Service KervanDaemon`，构建完成后再重跑 `install.ps1 -NonInteractive`（它会重启服务）；安装器自身的复制步骤在解压 asset 升级路径（服务从非构建位置运行）下仍保持锁感知，见[升级](#升级)一节。
+> If an installed `KervanDaemon` is running directly from the build output (item 2 in the `DaemonPath` resolution order, the default path for source-build installs), the running service holds a kernel image lock on `kervan-core.exe`, and `cargo build --release` will fail at the link step before the installer runs: `error: failed to remove file ...\kervan-core.exe` / `Access is denied. (os error 5)`. Run `Stop-Service KervanDaemon` before rebuilding, then re-run `install.ps1 -NonInteractive` (which restarts the service). The installer's own copy step remains lock-aware for extracted-asset upgrades (where the service runs from a non-build location); see [Upgrading](#upgrading).
 
-## 一键安装（推荐）
+## One-Step Install (Recommended)
 
-普通（非提升）PowerShell 即可 —— 交互桌面默认注册每用户 `ScheduledTask`，无需管理员权限：
+A regular (non-elevated) PowerShell prompt is enough — interactive desktops default to a per-user `ScheduledTask` with no admin privileges required:
 
 ```powershell
 cd C:\path\to\Kervan
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 ```
 
-只有显式选择无头 Windows 服务（`-Mode MachineService`）或卸载已注册服务时才需要**管理员身份**：
+**Administrator privileges** are only required when explicitly selecting the headless Windows Service (`-Mode MachineService`) or uninstalling an already registered service:
 
 ```powershell
 cd C:\path\to\Kervan
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Mode MachineService
 ```
 
-### 参数
+### Parameters
 
-| 参数                                        | 说明                                                                                                |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `-DaemonPath <path>`                        | 直接指定 `kervan-core.exe`（构建或 release asset 解压均可）                                         |
-| `-Mode Auto\|ScheduledTask\|MachineService` | 托管模式：默认 `Auto`（交互桌面为每用户 `ScheduledTask`；非交互/显式 `-RunAs` 为 `MachineService`） |
-| `-RunAs LocalSystem\|CurrentUser`           | 仅 `-Mode MachineService` 有效，默认 `LocalSystem`（见"服务账户与凭据范围"一节）                    |
-| `-NonInteractive`                           | 全自动：不再 `Read-Host` 询问；已存在的服务/任务直接替换；需要密码的模式会明确报错                  |
-| `-Uninstall`                                | 单脚本双模式：转调 `uninstall.ps1`（`-Purge` 一并透传）                                             |
-| `-Purge`                                    | 仅配合 `-Uninstall`：连数据目录一起删除                                                             |
+| Parameter                                   | Description                                                                                                                              |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `-DaemonPath <path>`                        | Explicitly specify `kervan-core.exe` (build output or extracted release asset)                                                           |
+| `-Mode Auto\|ScheduledTask\|MachineService` | Hosting mode: default `Auto` (per-user `ScheduledTask` on interactive desktops; `MachineService` when non-interactive/explicit `-RunAs`) |
+| `-RunAs LocalSystem\|CurrentUser`           | Applies only to `-Mode MachineService`, default `LocalSystem` (see "Service Account and Credential Scope" below)                         |
+| `-NonInteractive`                           | Fully automated: skips `Read-Host` prompts; replaces existing service/task directly; errors clearly if a password is required            |
+| `-Uninstall`                                | Dual-mode flag: delegates to `uninstall.ps1` (forwards `-Purge`)                                                                         |
+| `-Purge`                                    | Only with `-Uninstall`: also removes data directories                                                                                    |
 
-> **交互桌面默认模式（#940）**：`ScheduledTask` 注册以当前操作员身份运行的登录计划任务（`At log on`, `Interactive` 令牌）：**无需管理员权限或密码**，与 CLI 共享 `%USERPROFILE%\.kervan`（跳过下文 `MachineService` 第 3–5 步服务注册与 ProgramData 加固），且工具 shell 原生可用 Windows Credential Manager（如 `gh auth`）。`MachineService`（`LocalSystem`）适合无头/开机常驻服务端。已注册 `KervanDaemon` 服务时，`-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改为每用户计划任务，先用管理员权限运行 `uninstall.ps1` 移除服务。
+> **Interactive desktop default (#940)**: `ScheduledTask` registers a logon scheduled task running as the current operator (`At log on`, `Interactive` token): **no admin privileges or password required**, shares `%USERPROFILE%\.kervan` with the CLI (skipping `MachineService` steps 3–5 for service registration and ProgramData hardening below), and tool shells can natively use Windows Credential Manager (such as `gh auth`). `MachineService` (`LocalSystem`) is intended for headless or boot-persistent servers. When a `KervanDaemon` service is already registered, `-Mode Auto` stays on `MachineService` (including during self-elevated upgrades, #943); to switch to the per-user scheduled task, first run `uninstall.ps1` as administrator to remove the service.
 
-### 脚本会自动
+### What the Script Does
 
-1. 按上述顺序定位 `kervan-core.exe`
-2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`（作用域变量在服务注册**成功后**才落盘 —— 安装中止/失败不会留下指向空目录的残留变量）：
-   - `LocalSystem` 模式：`C:\ProgramData\kervan\sockets`，写入 **Machine** 作用域环境变量
-   - `CurrentUser` 模式：`<你的 TEMP>\kervan-sockets`，写入 **User** 作用域环境变量
-   - `LocalSystem` 模式下，`C:\ProgramData\kervan` 根目录在创建任何子目录**之前**先加固：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据 `kervan.json` 要能被用户会话扫描——#831 威胁的是**写入**，不是读）并关闭继承；若该路径已存在但是 reparse point（junction/符号链接）或**外来属主**的未加固目录，安装会**失败关闭**并给出修复指引（#831）。已存在的子目录里若藏着 junction，同样失败关闭并点名该子目录。`verify-install.ps1` 的 `HARDENING` 步骤会断言这一点。
-   - **升级路径**：属主为 SYSTEM/Administrators 的已存在根目录（即 #831 之前由本安装器创建的目录——标准用户无法创建属主为这些组的 ProgramData 子目录）会被**原位加固**并复检，不再要求删除整个目录（删除会连带服务配置 `config.json`、会话与技能）。只有外来属主或 reparse point 仍然拒绝。
-3. 通过二进制自带的 `--install-service` 注册服务（binPath 对空格路径正确加引号，`start=auto`，含描述）
-4. 配置崩溃自动恢复：`sc.exe failure ... actions= restart/5000/...`（前三次失败 5 秒后重启，稳定一天后计数清零）
-5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `HOME=C:\ProgramData\kervan\home` 与 `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` —— 两族解析器都落在同一数据根，见下）
-6. 启动服务并轮询发现元数据（`kervan.json`）确认就绪
-7. 打印安装摘要（服务状态、管道名、配置位置、后续步骤）
+1. Locates `kervan-core.exe` using the order above
+2. Creates the shared rendezvous directory and sets `KERVAN_SOCKET_DIR` (the scoped environment variable is persisted **only after** service registration succeeds, so aborted/failed installs do not leave stale variables pointing at an empty directory):
+   - `LocalSystem` mode: `C:\ProgramData\kervan\sockets`, written to the **Machine** scope
+   - `CurrentUser` mode: `<your TEMP>\kervan-sockets`, written to the **User** scope
+   - In `LocalSystem` mode, `C:\ProgramData\kervan` is hardened **before** any subdirectories are created: owner `Administrators`, protected DACL granting `SYSTEM` + `Administrators` full control and `Users` read-only (`(OI)(CI)RX` so user sessions can scan discovery metadata `kervan.json` — #831 protects against **writes**, not reads), with inheritance disabled. If the path already exists as a reparse point (junction/symlink) or an unhardened directory with a **foreign owner**, installation **fails closed** with remediation instructions (#831). Junctions hidden inside existing subdirectories also fail closed and name the offending subdirectory. `verify-install.ps1` asserts this in its `HARDENING` step.
+   - **Upgrade path**: an existing root directory owned by `SYSTEM`/`Administrators` (created by this installer before #831 — standard users cannot create ProgramData subdirectories owned by those groups) is **hardened in place** and re-checked rather than requiring deletion of the entire directory (which would lose `config.json`, sessions, and skills). Foreign owners and reparse points are still rejected.
+3. Registers the service via the binary's built-in `--install-service` (`binPath` properly quoted for spaces, `start=auto`, with description)
+4. Configures automatic crash recovery: `sc.exe failure ... actions= restart/5000/...` (restarts after 5 seconds for the first three failures, resets the counter after one stable day)
+5. Writes **service-level `Environment`** (`HKLM\...\Services\KervanDaemon\Environment`, merged by SCM on every service start): `KERVAN_SOCKET_DIR` (and in `LocalSystem` mode, `HOME=C:\ProgramData\kervan\home` and `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` so both resolver families land on the same data root; see below)
+6. Starts the service and polls discovery metadata (`kervan.json`) to confirm readiness
+7. Prints an installation summary (service status, pipe name, config location, next steps)
 
-### 为什么需要 KERVAN_SOCKET_DIR
+### Why `KERVAN_SOCKET_DIR` Is Needed
 
-LocalSystem 的 `%TEMP%` 是 `C:\Windows\Temp`，`~` 是 systemprofile —— 服务把发现元数据写到 `C:\Windows\Temp\kervan-sockets\`，而用户 CLI 在自己的 `%TEMP%\kervan-sockets\` 里扫描，永远找不到。固定 `KERVAN_SOCKET_DIR` 后，`kervan-core`（`paths::socket_dir`）与 `ts-ipc`（`getSocketDir`）在所有平台优先读取该变量，服务与客户端必然在同一个目录/管道上会合。未设置该变量时，Unix 行为与历史完全一致（Linux 固定 socket 仍 rooted 于 `$XDG_RUNTIME_DIR`）。
+For `LocalSystem`, `%TEMP%` is `C:\Windows\Temp` and `~` is `systemprofile` — the service writes discovery metadata to `C:\Windows\Temp\kervan-sockets\`, while the user CLI scans its own `%TEMP%\kervan-sockets\` and never finds it. Pinning `KERVAN_SOCKET_DIR` makes both `kervan-core` (`paths::socket_dir`) and `ts-ipc` (`getSocketDir`) prefer that variable on all platforms, guaranteeing the service and clients meet at the same directory and pipe. When unset, Unix behavior is unchanged (Linux's fixed socket remains rooted at `$XDG_RUNTIME_DIR`).
 
-同理，服务的配置/trust/记忆主目录通过服务级 `HOME` **和** `KERVAN_HOME` 固定：`brand::home_opt()` **原样返回**（trim 后）`KERVAN_HOME`，而记忆、cron、evolution、session 等所有状态路径都走同一个解析器（不再有直接读 `$HOME` 的子系统），因此 `KERVAN_HOME` 一个变量即可把整个状态根钉在 `C:\ProgramData\kervan\home\.kervan`；`HOME` 仍被钉在父目录，作为解析器在 `KERVAN_HOME` 缺失时的回退，而不是 systemprofile 或 `C:\tmp`。
+Similarly, the service's config/trust/memory home is pinned via service-level `HOME` **and** `KERVAN_HOME`: `brand::home_opt()` returns `KERVAN_HOME` verbatim (trimmed), and all state paths (memory, cron, evolution, sessions, etc.) go through the same resolver (no subsystem reads `$HOME` directly anymore), so `KERVAN_HOME` alone pins the entire state root to `C:\ProgramData\kervan\home\.kervan`. `HOME` is still pinned to the parent directory as a fallback if `KERVAN_HOME` is absent, instead of `systemprofile` or `C:\tmp`.
 
-## 验证服务运行
+## Verifying the Service
 
 ```powershell
-# 服务状态
+# Service status
 Get-Service KervanDaemon
 
-# 会合目录里有发现元数据（路径即 KERVAN_SOCKET_DIR）
-Get-Content "C:\ProgramData\kervan\sockets\kervan.json"   # LocalSystem 模式
+# Discovery metadata exists in the rendezvous directory (path is KERVAN_SOCKET_DIR)
+Get-Content "C:\ProgramData\kervan\sockets\kervan.json"   # LocalSystem mode
 ```
 
-然后**开一个新终端**（环境变量只对新 shell 生效；新装 LocalSystem 服务会把安装用户 SID 钉进管道 DACL，普通终端即可直连 —— #906；未钉 SID 的旧安装需管理员终端），做一次 round-trip：
+Then **open a new terminal** (environment variables only take effect in new shells; newly installed `LocalSystem` services pin the installing operator's SID into the pipe DACL so a regular terminal can connect directly — #906; older installs without a pinned SID require an elevated terminal) and run a round-trip check:
 
 ```powershell
-# 若已构建 ts-ipc
+# If ts-ipc is built
 node C:\path\to\Kervan\ts-ipc\dist\kervan.mjs health
 
-# 否则
+# Otherwise
 npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 ```
 
-`health` 成功即证明 CLI 连上了服务的命名管道 `\\.\pipe\kervan-kervan.sock`（管道名只由 socket 文件名派生，跨用户上下文有效）。**注意 #906**：管道以 daemon token 的默认 DACL 创建（SYSTEM + Administrators），标准（非提升）会话里的客户端会得到 `connect EPERM` —— 提升终端可用；需要普通会话直连时用 `-RunAs CurrentUser`。**新装LocalSystem服务会额外把安装用户的 SID 钉进管道 DACL**（服务级环境变量 `KERVAN_PIPE_CLIENT_SID`，daemon bind 时生成对应 ACE）：操作员的普通终端因此能直连，其余本地账户仍被内核拒绝；未钉 SID 的既有安装与被覆盖的手工环境变量遵循上一句的规则（提升终端 / CurrentUser）。**会合目录**这一层则由上面的 `kervan.json` 验证：meta 扫描型发现（CLI、各网关）依赖 `KERVAN_SOCKET_DIR` 指向同一目录 —— 没有它，这些客户端扫的是自己的 `%TEMP%\kervan-sockets\`，永远看不到服务的元数据。发现的存活探测（`process.kill(pid, 0)`）将 `EPERM` 视为存活；格式良好的探测只可能回答 `ESRCH`（已不存在）或 `EPERM`（存活但无权发信号），其余失败（含 Node 拒绝探测的畸形 pid）一律视为死亡（#915）：非提升客户端因此能认出 SYSTEM 服务的 meta，而不是把它当死进程丢弃、再 spawn 一个注定失败的引擎（其管道 bind 会立即以 "Access is denied" 失败）。
+A successful `health` call proves the CLI connected to the service's named pipe `\\.\pipe\kervan-kervan.sock` (the pipe name is derived solely from the socket filename and works across user contexts). **Note (#906)**: by default, the pipe is created with the daemon token's default DACL (`SYSTEM` + `Administrators`), so clients in a standard (non-elevated) session get `connect EPERM` — use an elevated terminal, or install with `-RunAs CurrentUser` if regular sessions must connect directly. **Newly installed `LocalSystem` services also pin the installing operator's SID into the pipe DACL** (via service-level env var `KERVAN_PIPE_CLIENT_SID`, which the daemon turns into an ACE on bind): the operator's regular terminal can connect directly while other local accounts remain denied by the kernel. Existing installs without a pinned SID and overridden manual env vars follow the previous rule (elevated terminal / `CurrentUser`). The **rendezvous directory** layer is verified by `kervan.json` above: metadata-scanning discovery (CLI, gateways) relies on `KERVAN_SOCKET_DIR` pointing at the same directory — without it, those clients scan their own `%TEMP%\kervan-sockets\` and never see the service's metadata. Liveness probing (`process.kill(pid, 0)`) treats `EPERM` as alive; a well-formed probe can only return `ESRCH` (gone) or `EPERM` (alive but no permission to signal), and all other failures (including malformed pids rejected by Node) are treated as dead (#915). Non-elevated clients can therefore recognize the `SYSTEM` service's metadata instead of discarding it as dead and spawning a doomed engine whose pipe bind immediately fails with "Access is denied".
 
-## 服务账户与凭据范围
+## Service Account and Credential Scope
 
-|                                | `-Mode ScheduledTask`（交互桌面默认，#940）          | `-Mode MachineService -RunAs LocalSystem`                                                                        | `-Mode MachineService -RunAs CurrentUser`                              |
-| ------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 管理员/密码                    | 不需要                                               | 需要管理员权限（无需密码）                                                                                       | 需要管理员权限 + 账户真实密码（Windows Hello PIN 会报 1069/7038/7000） |
-| 状态根 & 工作区                | `%USERPROFILE%\.kervan`（与 CLI 共享，操作员可读写） | `C:\ProgramData\kervan\home\.kervan`（配置/秘密仅 SYSTEM+Admins；`workspace\` 对安装操作员开放 `RX`）            | `%USERPROFILE%\.kervan`（与 CLI 共享）                                 |
-| Credential Manager / `gh auth` | **可用**（真实交互令牌）                             | **不可用**（tool shell 以 `NT AUTHORITY\SYSTEM` 运行；`GITHUB_TOKEN`/`GH_TOKEN` 亦被 `SENSITIVE_ENV_KEYS` 剥离） | 脆弱（服务令牌不一定加载完整用户凭据库）                               |
-| 适用场景                       | 个人开发机 / 需要 `gh auth` 等用户凭据               | 无头服务器 / 无人值守开机常驻                                                                                    | 需要以特定账户开机常驻                                                 |
+|                                | `-Mode ScheduledTask` (interactive desktop default, #940)         | `-Mode MachineService -RunAs LocalSystem`                                                                                       | `-Mode MachineService -RunAs CurrentUser`                                            |
+| ------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Admin / password               | Not required                                                      | Admin required (no password)                                                                                                    | Admin required + real account password (Windows Hello PIN fails with 1069/7038/7000) |
+| State root & workspace         | `%USERPROFILE%\.kervan` (shared with CLI, operator read/write)    | `C:\ProgramData\kervan\home\.kervan` (config/secrets `SYSTEM`+`Admins` only; `workspace\` grants installing operator `RX`)      | `%USERPROFILE%\.kervan` (shared with CLI)                                            |
+| Credential Manager / `gh auth` | **Available** (real interactive token)                            | **Unavailable** (tool shells run as `NT AUTHORITY\SYSTEM`; `GITHUB_TOKEN`/`GH_TOKEN` are also stripped by `SENSITIVE_ENV_KEYS`) | Fragile (service token may not load the full user credential store)                  |
+| Best for                       | Personal dev machines / workflows needing `gh auth` or user creds | Headless servers / unattended boot-persistent hosts                                                                             | Boot-persistent hosts that must run under a specific account                         |
 
-> **状态根与目录权限说明（#939）**：`LocalSystem` 模式下，`C:\ProgramData\kervan\home` 与 `.kervan` 使用独立 ACL（禁止 `Users` 继承读取明文密钥），安装与升级时会自动通过 `Repair-OperatorWorkspaceAcl` 为安装操作员的 SID 授予 `home` / `.kervan` 遍历权限以及 `home\.kervan\workspace` 的继承只读（`(OI)(CI)RX`），并在安装摘要输出 `Home workspace: ... (operator-readable: yes/no)`。
-> 若复制 `config.json` 进服务目录后需要手工收紧密钥 ACL，请**仅收紧 `config.json` 文件本身**——切勿对整个 `.kervan` 目录执行 `/inheritance:r` 而把 `workspace` 一并锁死：
+> **State root and directory permissions (#939)**: In `LocalSystem` mode, `C:\ProgramData\kervan\home` and `.kervan` use separate ACLs (blocking `Users` inheritance so plaintext secrets cannot be read). On install and upgrade, `Repair-OperatorWorkspaceAcl` automatically grants the installing operator's SID traverse permission on `home` / `.kervan` and inherited read-only (`(OI)(CI)RX`) on `home\.kervan\workspace`, printing `Home workspace: ... (operator-readable: yes/no)` in the install summary.
+> If you copy `config.json` into the service directory and need to tighten its secret ACL manually, **tighten only `config.json` itself** — never run `/inheritance:r` on the entire `.kervan` directory, which would also lock out `workspace`:
 >
 > ```powershell
 > icacls 'C:\ProgramData\kervan\home\.kervan\config.json' /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F'
 > ```
 >
-> 服务侧配置是快照：更换 provider 或轮换密钥后需重新复制并 `Restart-Service KervanDaemon`（守护进程只在启动时读取）。
-> **无特权往返校验（#830）**：`deploy\windows\verify-install.ps1` 的 `ROUNDTRIP` 步骤现通过 `runas /trustlevel:0x20000` 主动降权至 Medium Mandatory Level（`S-1-16-8192`）执行 `kervan health`，真实验证标准用户会话经 `KERVAN_PIPE_CLIENT_SID` 访问 `LocalSystem` 命名管道。
+> Service-side config is a snapshot: after changing providers or rotating keys, copy it again and run `Restart-Service KervanDaemon` (the daemon reads config only at startup).
+> **Unprivileged round-trip verification (#830)**: The `ROUNDTRIP` step in `deploy\windows\verify-install.ps1` now drops privileges to Medium Mandatory Level (`S-1-16-8192`) via `runas /trustlevel:0x20000` and runs `kervan health`, really verifying standard-user access to the `LocalSystem` named pipe via `KERVAN_PIPE_CLIENT_SID`.
 
-## 升级
+## Upgrading
 
-重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），新二进制仍要先复制到服务路径——若 daemon 正从构建输出运行（见上文「获取 daemon 可执行文件」一节的注意事项），原地重编时锁更早就生效：`cargo build --release` 的链接步骤同样会被挡住——运行中的服务锁着该文件，所以照样走下一节的锁处理（脚本自动停止/恢复，或手动停止后复制），再 `Restart-Service KervanDaemon` 加载。
+Re-run `install.ps1` (that is the upgrade path): an existing service is replaced (automatically under `-NonInteractive`, after confirmation in interactive mode), then re-registered and started. If the exe path is unchanged (in-place rebuild or re-extract), the new binary still has to be copied over the service path first — if the daemon is running from the build output (see the note under "Obtaining the Daemon Executable" above), the lock bites earlier during in-place rebuilds: `cargo build --release`'s link step is blocked too because the running service locks the file. Follow the lock handling below (automatic stop/resume via the script, or manual stop before copying), then `Restart-Service KervanDaemon` to load the new binary.
 
-**运行中的服务会锁住二进制**：服务以内核镜像锁持有 `kervan-core.exe`（binPath 通常正是 `%USERPROFILE%\.kervan\bin\kervan-core.exe`）。仓库根目录的 `install.ps1` 在复制前会探测锁——管理员 shell 下先 `Stop-Service KervanDaemon` 再复制并在结束时恢复运行；非管理员交互 shell 会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示；提升后的运行停下服务复制、结束后重启并做 `health` 往返验证），`-NonInteractive` 则在此停下、提示先手动停止，而不是复制中途报错退出（`-InstallService` 的最后一步本来就会启动服务）。直接调用本脚本（`deploy\windows\install.ps1 -DaemonPath <exe>`）升级时，请自行先停止服务，或让 `-DaemonPath` 指向未被锁定的新文件。
+**A running service locks its binary**: the service holds a kernel image lock on `kervan-core.exe` (binPath is usually `%USERPROFILE%\.kervan\bin\kervan-core.exe`). The repo-root `install.ps1` probes for the lock before copying — in an admin shell it stops `KervanDaemon`, copies, and restores it at the end; in a non-admin interactive shell it prompts for a self-elevated re-run (`[Y/n]`, one UAC prompt; the elevated run stops the service, copies, restarts it, and runs a `health` round-trip); `-NonInteractive` stops here and tells you to stop the service manually instead of failing mid-copy (the last step of `-InstallService` starts the service anyway). When upgrading by calling this script directly (`deploy\windows\install.ps1 -DaemonPath <exe>`), stop the service yourself first or point `-DaemonPath` at an unlocked new file.
 
-#831 之前安装的机器重跑 `install.ps1` 时，已有的 `C:\ProgramData\kervan` 根（属主 SYSTEM/Administrators、继承式 DACL）会被**原位加固**，数据（config、会话、技能）不受影响；只有 reparse point、外来属主或已存在子目录里的 junction 会失败关闭并给出定向修复指引（无需删除整个目录）。
+When re-running `install.ps1` on a host installed before #831, an existing `C:\ProgramData\kervan` root (owned by `SYSTEM`/`Administrators` with inherited DACL) is **hardened in place** without affecting config, sessions, or skills; only reparse points, foreign owners, or junctions inside existing subdirectories fail closed with targeted remediation instructions (no full directory deletion required).
 
-## 管理命令
+## Management Commands
 
 ```powershell
 Start-Service KervanDaemon
 Stop-Service KervanDaemon
 Restart-Service KervanDaemon
 Get-Service KervanDaemon
-sc qc KervanDaemon    # 查看详细配置（含失败恢复策略）
+sc qc KervanDaemon    # Detailed configuration (including failure recovery policy)
 ```
 
-也可以通过 `services.msc`（在开始菜单搜索 "services"）图形化管理。
+You can also manage the service graphically via `services.msc` (search "services" in the Start menu).
 
-## 崩溃后 `daemon.lock` 的自动回收
+## Automatic Recovery of `daemon.lock` After a Crash
 
-Windows 没有 `flock`，daemon 改用 `LockFileEx` 在 `daemon.lock` 的一个越界字节上持有独占锁；锁由内核在进程退出（包括崩溃、`Stop-Process -Force`、服务被杀）时自动释放。文件里的 pid 只是给人看的提示，因此残留的 `daemon.lock` 不会阻止下一次启动，也不需要人工删除。第二个 daemon 仍会被内核锁拒绝。
+Windows has no `flock`, so the daemon holds an exclusive lock on an out-of-range byte of `daemon.lock` via `LockFileEx`; the kernel releases the lock automatically when the process exits (including crashes, `Stop-Process -Force`, and service termination). The pid stored in the file is only a human-readable hint, so a stale `daemon.lock` does not block the next startup and does not need to be deleted manually. A second daemon is still rejected by the kernel lock.
 
-若启动仍提示锁被占用，先确认是否真的还有 daemon 在运行：
+If startup still reports the lock is held, check whether another daemon process is actually running:
 
 ```powershell
 Get-Process kervan-core -ErrorAction SilentlyContinue
 ```
 
-有进程时请先停止它；没有进程却仍被拒绝属于异常，请保留 `daemon.lock` 并报告，不要直接删除后强行启动。
+If one is running, stop it first; if none is running and startup is still rejected, treat that as a bug — keep `daemon.lock` and report it rather than deleting it and forcing startup.
 
-## 卸载
+## Uninstall
 
 ```powershell
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
 
-# 连数据一起删除（服务配置 + 个人数据）
+# Also remove data (service config + personal data)
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 -Purge
 
-# 或：install.ps1 -Uninstall [-Purge]
+# Or: install.ps1 -Uninstall [-Purge]
 ```
 
-卸载脚本会：停止并删除服务（exe 缺失时回退 `sc.exe delete`）、清理 **Machine 与 User 作用域**的 `KERVAN_SOCKET_DIR`、然后列出（或用 `-Purge` 删除）遗留数据：
+The uninstall script stops and deletes the service (falling back to `sc.exe delete` when the exe is missing), removes `KERVAN_SOCKET_DIR` from both **Machine and User scopes**, and lists (or deletes with `-Purge`) leftover data:
 
-- `C:\ProgramData\kervan` — 服务数据（config home、sockets；安装时自动加固，见第 2 步）
-- `%USERPROFILE%\.kervan` — 你的个人数据（**没有 `-Purge` 绝不触碰**）
-- `C:\Windows\System32\config\systemprofile\.kervan` — 早期安装遗留的 LocalSystem profile 数据（若存在）
+- `C:\ProgramData\kervan` — service data (config home, sockets; automatically hardened during install, see step 2)
+- `%USERPROFILE%\.kervan` — your personal data (**never touched without `-Purge`**)
+- `C:\Windows\System32\config\systemprofile\.kervan` — legacy `LocalSystem` profile data from earlier installs (if present)
 
-## 日志说明
+## Logging
 
-daemon 默认将运行日志输出到 `stderr`；在 Windows Service（或 `--daemon` 脱离终端启动）模式下，父进程/守护进程会把 `stderr` 写入 `<state root>\logs\daemon.log`（8 MiB 上限，最多保留 3 代 `.1`..`.3` 轮转）：
+The daemon logs to `stderr` by default; in Windows Service mode (or detached `--daemon` startup), the parent/daemon redirects `stderr` to `<state root>\logs\daemon.log` (8 MiB cap, up to 3 rotated generations `.1`..`.3`):
 
-- 使用 `kervan doctor` 或 `health` RPC 查看实际日志文件位置与大小（`log_sink` / `log_path` / `log_bytes`）
-- 服务启动/停止控制面错误仍记录在 **Event Viewer → Windows Logs → Application**
-- 需要实时前台观察时，可直接前台启动而不加 `--daemon`：`kervan-core.exe`（`--daemon` 会重定向日志到 `<state root>\logs\daemon.log`）
+- Use `kervan doctor` or the `health` RPC to inspect the actual log location and size (`log_sink` / `log_path` / `log_bytes`)
+- Service start/stop control-plane errors are still logged in **Event Viewer → Windows Logs → Application**
+- For live foreground observation, start without `--daemon`: `kervan-core.exe` (`--daemon` redirects logs to `<state root>\logs\daemon.log`)
 
-## 故障排查
+## Troubleshooting
 
-### 服务无法启动
+### Service Cannot Start
 
-1. **Event Viewer**：Windows Logs → Application，查找 KervanDaemon 相关错误。
-2. `sc query KervanDaemon` — `STOPPED` 且 `WIN32_EXIT_CODE` 非零说明启动失败。
-3. `sc qc KervanDaemon` — 确认 binPath 正确且包含 `--run-as-service`。
-4. 前台直接运行定位问题：`.\kervan-core.exe --daemon`
-5. `CurrentUser` 模式报 **1069** 或 **Event ID 7038 / 7000**（`The user name or password is incorrect`）：
-   - **Windows Hello PIN 不是服务登录密码**：`CurrentUser` 模式需要真实的本地账户或 Microsoft 账户密码，不能输入 PIN。
-   - 若账户启用了「无密码 Microsoft 账户 / 仅 Windows Hello 登录」，Windows 服务无法以该账户登录，请改用默认 `LocalSystem`。
-   - 也可在 `services.msc` → **Kervan AI Coding Assistant** → **登录（Log On）** 选项卡重新输入真实密码并应用（系统会自动授予「作为服务登录」权限），或直接通过 `secpol.msc` 授予权限。
+1. **Event Viewer**: Windows Logs → Application, look for `KervanDaemon` errors.
+2. `sc query KervanDaemon` — `STOPPED` with non-zero `WIN32_EXIT_CODE` indicates startup failure.
+3. `sc qc KervanDaemon` — confirm `binPath` is correct and includes `--run-as-service`.
+4. Run directly in the foreground to diagnose: `.\kervan-core.exe --daemon`
+5. `CurrentUser` mode fails with **1069** or **Event ID 7038 / 7000** (`The user name or password is incorrect`):
+   - **Windows Hello PIN is not a service login password**: `CurrentUser` mode requires a real local or Microsoft account password, not a PIN.
+   - If the account uses a passwordless Microsoft account / Windows Hello-only login, Windows Services cannot log in as that account — use the default `LocalSystem`.
+   - You can also open `services.msc` → **Kervan AI Coding Assistant** → **Log On** tab, re-enter the real password and apply (the system automatically grants "Log on as a service"), or grant the right directly via `secpol.msc`.
 
-### 客户端连不上 daemon
+### Clients Cannot Connect to the Daemon
 
-1. 确认服务正在运行：`Get-Service KervanDaemon`
-2. 确认**会合目录**里有 `kervan.json`（`LocalSystem` 模式在 `C:\ProgramData\kervan\sockets\`）。若没有：服务的环境变量未生效 —— 重跑 install.ps1 或重启后再试（机器级环境变量对服务可能要重启才生效；服务级 Environment 则每次启动都会读取）。
-3. 确认你的终端是**新开的**（旧 shell 继承旧环境）。
-4. 前台调试：先 `Stop-Service KervanDaemon`（前台 daemon 与服务争用同一机器全局管道），并在该 shell 中 `Remove-Item Env:\KERVAN_SOCKET_DIR` —— LocalSystem 安装后它是**机器级**变量，新 shell 会继承它，前台 daemon 会落在服务的会合目录而非 `%TEMP%\kervan-sockets`。
+1. Confirm the service is running: `Get-Service KervanDaemon`
+2. Confirm `kervan.json` exists in the **rendezvous directory** (`LocalSystem` mode: `C:\ProgramData\kervan\sockets\`). If missing: the service's environment variable did not take effect — re-run `install.ps1` or reboot and try again (Machine-level env vars may require a reboot for services; service-level `Environment` is read on every start).
+3. Confirm your terminal is **newly opened** (old shells inherit old environments).
+4. Foreground debugging: first `Stop-Service KervanDaemon` (a foreground daemon competes for the same machine-global pipe), and in that shell run `Remove-Item Env:\KERVAN_SOCKET_DIR` — after a `LocalSystem` install it is a **Machine-level** variable that new shells inherit, so the foreground daemon would land in the service's rendezvous directory instead of `%TEMP%\kervan-sockets`.
 
-### 服务卡在 START_PENDING
+### Service Stuck in `START_PENDING`
 
-服务宿主进程会拉起 `--daemon` 子进程；子进程启动失败会超时。检查 Event Viewer。
+The service host process spawns the `--daemon` child process; if the child fails to start, it times out. Check Event Viewer.
 
-## Socket 路径说明
+## Socket Paths
 
-| 平台    | 会合目录（元数据）                                                                 | 传输                                       |
-| ------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
-| Windows | `KERVAN_SOCKET_DIR`，默认 `<TEMP>\kervan-sockets`                                  | 命名管道 `\\.\pipe\kervan-<socket 文件名>` |
-| Linux   | `$XDG_RUNTIME_DIR/kervan-sockets`（固定 socket 为 `$XDG_RUNTIME_DIR/kervan.sock`） | UDS                                        |
-| macOS   | `/tmp/kervan-sockets`                                                              | UDS                                        |
+| Platform | Rendezvous directory (metadata)                                                    | Transport                                      |
+| -------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Windows  | `KERVAN_SOCKET_DIR`, default `<TEMP>\kervan-sockets`                               | Named pipe `\\.\pipe\kervan-<socket filename>` |
+| Linux    | `$XDG_RUNTIME_DIR/kervan-sockets` (fixed socket is `$XDG_RUNTIME_DIR/kervan.sock`) | UDS                                            |
+| macOS    | `/tmp/kervan-sockets`                                                              | UDS                                            |
 
-所有客户端（CLI、Web UI、Telegram Bot 等）与 daemon 在同一目录/管道上会合，共享会话状态。注意：管道名只由 socket 文件名派生（机器全局），会合目录决定的是**发现元数据**放哪里 —— 这正是 LocalSystem 陷阱的根源。
+All clients (CLI, Web UI, Telegram Bot, etc.) rendezvous with the daemon on the same directory/pipe and share session state. Note: the pipe name is derived solely from the socket filename (machine-global), while the rendezvous directory determines where **discovery metadata** lives — which is the root cause of the `LocalSystem` trap.
 
-## 与其他客户端的兼容性
+## Compatibility with Other Clients
 
-Kervan 采用**单 daemon + 多客户端**架构：
+Kervan adopts a **single-daemon + multi-client** architecture:
 
-```
+```text
                     ┌──────────────┐
                     │ KervanDaemon │ (Windows Service / systemd / launchd)
-                    │  (常驻进程)   │
+                    │  (resident)  │
                     └──────┬───────┘
                            │ IPC (Unix domain socket / Named pipe)
           ┌────────────────┼────────────────┐
           │                │                │
     ┌─────┴─────┐   ┌─────┴─────┐   ┌─────┴─────┐
     │  CLI      │   │  Web UI   │   │ Telegram  │
-    │ (kervan)  │   │ (浏览器)  │   │   Bot     │
+    │ (kervan)  │   │ (browser) │   │   Bot     │
     └───────────┘   └───────────┘   └───────────┘
 ```
 
-## 技术实现与已知限制
+## Technical Implementation and Known Limitations
 
-- 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM 交互；服务宿主进程（管理 SCM 连接）+ `--daemon` 子进程。
-- **停止是强制的**：SCM Stop 只置位服务宿主进程内的 shutdown 标志，宿主随后 `child.kill()`（`TerminateProcess`）——子进程的优雅持久化路径（`is_shutdown_requested`）在子进程内看不到该标志，依赖周期性保存兜底。（文档旧版声称"子进程优雅退出"，与代码不符，已更正；graceful 传播是 follow-up。）
-- 服务宿主直接将子进程 stderr 重定向到状态根目录 `<state root>\logs\daemon.log`（`Stdio::null()` stdout），避免未排空管道阻塞。
-- 服务根目录已加固（#831）：`install.ps1` 在创建子目录前把 `C:\ProgramData\kervan` 设为属主 `Administrators`、受保护 DACL（SYSTEM + Administrators 完全控制、`Users` 只读 `(OI)(CI)RX` 以保住发现元数据的用户会话扫描、关闭继承），拒绝 reparse point、外来属主目录与 junction 子目录；属主为 SYSTEM/Administrators 的已存在根目录原位加固。命名管道本身的 ACL 仍是默认（`perms.rs` 在 Windows 上是 no-op），`-RunAs CurrentUser` 的 `<TEMP>\kervan-sockets` 仍对 Users 可写 —— 多用户机器上这两处隔离是 follow-up。
-- 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。
+- Uses the [`windows-service`](https://crates.io/crates/windows-service) crate to interact with Windows SCM; service host process (manages SCM connection) + `--daemon` child process.
+- **Stop is forced**: SCM Stop only sets the shutdown flag inside the service host process, and the host then calls `child.kill()` (`TerminateProcess`) — the child's graceful persistence path (`is_shutdown_requested`) cannot see that flag, so it relies on periodic saves as a safety net. (An older version of this doc claimed the child exits gracefully, which did not match the code and has been corrected; graceful propagation is a follow-up.)
+- The service host redirects the child's `stderr` directly to `<state root>\logs\daemon.log` (`Stdio::null()` stdout), avoiding blocked un-drained pipes.
+- The service root is hardened (#831): `install.ps1` sets `C:\ProgramData\kervan` owner to `Administrators` and applies a protected DACL (`SYSTEM` + `Administrators` full control, `Users` read-only `(OI)(CI)RX` to preserve user-session discovery scans, inheritance disabled) before creating subdirectories; it rejects reparse points, foreign-owned directories, and junction subdirectories, and hardens existing roots owned by `SYSTEM`/`Administrators` in place. The named pipe's own ACL is still the default (`perms.rs` is a no-op on Windows), and `<TEMP>\kervan-sockets` under `-RunAs CurrentUser` remains writable by `Users` — isolating both on multi-user machines is a follow-up.
+- Conditional compilation: `#[cfg(target_os = "windows")]`, so Linux/macOS compilation is unaffected.
 
-## 内置技能（Built-in skills，#372）
+## Built-in Skills (#372)
 
-`install.ps1` 的第 2b 步会安装内置技能，与 Unix `install.sh` 调用**同一个**
-子命令（不重复实现）：
+`install.ps1` step 2b installs built-in skills using the **same** subcommand as Unix `install.sh` (no duplicate implementation):
 
 ```powershell
-kervan-core.exe skills install --bundled --source <解压目录>\skills
+kervan-core.exe skills install --bundled --source <extract-dir>\skills
 ```
 
-- **来源**：优先 release zip 根目录的 `skills\`（由 `scripts/package-windows.ps1`
-  打包，与 `kervan-core.exe` 同级）；仓库内运行时回退到 `.kervan\skills`。
-- **目标**：`$env:KERVAN_HOME\skills`（默认 `$HOME\.kervan\skills`）。
-  `LocalSystem` 模式下**额外**写入服务级根 `C:\ProgramData\kervan\home\.kervan\skills`，
-  因为 daemon 进程读的是服务级 `KERVAN_HOME`（否则服务看不到任何技能）。
-- **标记文件**：`<skills>\.kervan-bundled.json`
-  （`{ version, skills: { <name>: { kind, sha256 } } }`）。它让
-  `kervan-core skills status` 把这些条目报告为 `source: builtin`，也是**保护你编辑**的依据：
-  内容与标记不符的技能会被**跳过**并备份到
-  `skills\.bundled-backup\<时间戳>\<name>`，绝不会被静默覆盖。
-- **`--force-bundled`**（等价 `--force`）：无视标记与编辑，先备份再覆盖：
-  `kervan-core.exe skills install --bundled --source <解压目录>\skills --force-bundled`
-- **降级行为**：找不到技能目录或子命令失败时，脚本用 `[!]` 警告说明
-  「未安装内置技能 / 无标记 / 无溯源」并**继续**安装服务（服务注册不因此中断），
-  摘要里的 `Skills:` 一行会显示实际写入的根目录。
+- **Source**: prefers `skills\` at the root of the release zip (packaged by `scripts/package-windows.ps1`, alongside `kervan-core.exe`); falls back to `.kervan\skills` when running from a repository checkout.
+- **Target**: `$env:KERVAN_HOME\skills` (default `$HOME\.kervan\skills`). In `LocalSystem` mode it **also** writes to the service-level root `C:\ProgramData\kervan\home\.kervan\skills`, because the daemon process reads the service-level `KERVAN_HOME` (otherwise the service would see no skills).
+- **Marker file**: `<skills>\.kervan-bundled.json` (`{ version, skills: { <name>: { kind, sha256 } } }`). This reports these entries as `source: builtin` in `kervan-core skills status` and protects your edits: skills whose content differs from the marker are **skipped** and backed up to `skills\.bundled-backup\<timestamp>\<name>`, and never silently overwritten.
+- **`--force-bundled`** (equivalent to `--force`): ignores the marker and edits, backing up first: `kervan-core.exe skills install --bundled --source <extract-dir>\skills --force-bundled`
+- **Degraded behavior**: if the skills directory is not found or the subcommand fails, the script warns with `[!]` explaining that built-in skills were not installed (no marker / no provenance) and continues installing the service (service registration is not aborted). The `Skills:` line in the summary shows the actual root written.
 
-### KERVAN_HOME 布局（含技能）
+### KERVAN_HOME Layout (with Skills)
 
-```
-%USERPROFILE%\.kervan\            # 用户侧（CurrentUser 模式与服务共享）
-  skills\                          # 内置技能 + 你自己写的技能
-    .kervan-bundled.json           # 安装器标记（provenance）
-    .bundled-backup\<ts>\          # 被保留的已编辑技能副本
+```text
+%USERPROFILE%\.kervan\            # User side (shared with service in CurrentUser mode)
+  skills\                          # Built-in skills + your own skills
+    .kervan-bundled.json           # Installer marker (provenance)
+    .bundled-backup\<ts>\          # Backup copies of edited skills
     team-orchestration\SKILL.md
   config.json
 
-C:\ProgramData\kervan\home\.kervan\   # LocalSystem 模式的服务级根（同样含 skills\）
+C:\ProgramData\kervan\home\.kervan\   # Service-level root in LocalSystem mode (also contains skills\)
 ```

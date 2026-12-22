@@ -25,4 +25,3 @@ This directory contains the user manuals, architectural references, and operatio
 ## See also
 
 - [Root README](../README.md)
-- [Chinese Documentation](README.zh-CN.md)

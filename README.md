@@ -4,8 +4,6 @@
 
 **An AI coding agent with persistent memory, multi-client access, multi-agent teams, a distributed fleet mesh, and experimental self-improvement.**
 
-[English](#english) · [中文](docs/README.zh-CN.md)
-
 ---
 
 ## Documentation
@@ -32,11 +30,6 @@
 - [Security & trust model](SECURITY.md) — workspace trust model, vulnerability reporting
 - [Contributing](CONTRIBUTING.md) — workflow and conventions
 - [Changelog](CHANGELOG.md) — notable changes per release
-
-**中文（Chinese）** — [docs/README.zh-CN.md](docs/README.zh-CN.md)
-
-The English documentation above is authoritative and kept current; the
-Chinese translation may lag behind it.
 
 ---
 
