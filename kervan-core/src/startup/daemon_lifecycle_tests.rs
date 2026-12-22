@@ -80,17 +80,19 @@ fn headless_runner_config_inherits_kit_permission_bridge() {
     }));
     let build = |kit: &engine::kit::HeadlessEngineKit| {
         headless_runner_config(
-            PathBuf::from("/tmp"),
-            vec![],
-            Arc::clone(&api_client),
-            "test-model".to_string(),
-            ThinkingConfig::Disabled,
-            None,
-            "cron-test".to_string(),
-            "cron",
+            HeadlessRunSpec {
+                cwd: PathBuf::from("/tmp"),
+                tools: vec![],
+                api_client: Arc::clone(&api_client),
+                model: "test-model".to_string(),
+                thinking_config: ThinkingConfig::Disabled,
+                append_system_prompt: None,
+                session_id: "cron-test".to_string(),
+                label: "cron",
+                max_turns: CRON_MAX_TURNS,
+                max_budget_usd: CRON_MAX_BUDGET_USD,
+            },
             kit,
-            CRON_MAX_TURNS,
-            CRON_MAX_BUDGET_USD,
         )
     };
 

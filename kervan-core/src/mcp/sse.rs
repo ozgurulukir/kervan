@@ -5,7 +5,11 @@
 //! while MCP's legacy HTTP+SSE transport routes on them (`endpoint`
 //! announces the POST URL) and joins multi-line `data:` fields per the SSE
 //! wire format. Keeping this separate leaves the model-streaming path
-//! untouched.
+//! untouched. The UTF-8 chunk recovery helper is shared with the API clients
+//! via `crate::api::sse_framing`, while the caps and CRLF normalization here
+//! remain MCP-specific.
+
+use crate::api::sse_framing::decode_utf8_chunk;
 
 /// One server-sent event: the `event:` name (if any) and the joined `data:`
 /// payload.
@@ -59,25 +63,12 @@ impl SseParser {
         if self.poisoned {
             return;
         }
-        self.pending_bytes.extend_from_slice(chunk);
-        match std::str::from_utf8(&self.pending_bytes) {
-            Ok(text) => {
-                push_normalized(&mut self.buffer, text);
-                self.pending_bytes.clear();
-            }
-            Err(e) => {
-                let valid = e.valid_up_to();
-                if valid > 0 {
-                    let text =
-                        std::str::from_utf8(&self.pending_bytes[..valid]).expect("validated slice");
-                    push_normalized(&mut self.buffer, text);
-                    self.pending_bytes.drain(..valid);
-                }
-                if self.pending_bytes.len() > SSE_MAX_PENDING_BYTES {
-                    self.pending_bytes.clear();
-                }
-            }
-        }
+        decode_utf8_chunk(
+            &mut self.pending_bytes,
+            chunk,
+            SSE_MAX_PENDING_BYTES,
+            |text| push_normalized(&mut self.buffer, text),
+        );
         if self.buffer.len() > SSE_MAX_EVENT_BYTES {
             // Poison instead of silently dropping the event (#565): its reply
             // is gone, so the in-flight request must be failed right away.
@@ -203,6 +194,17 @@ mod tests {
         let events = collect(&mut p);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "x");
+    }
+
+    #[test]
+    fn invalid_utf8_byte_does_not_drop_valid_tail() {
+        let mut p = SseParser::new();
+        let mut chunk = vec![0xFF];
+        chunk.extend_from_slice(b"data: ok\n\n");
+        p.feed(&chunk);
+        let events = collect(&mut p);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "ok");
     }
 
     #[test]

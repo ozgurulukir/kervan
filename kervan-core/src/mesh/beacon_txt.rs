@@ -84,11 +84,11 @@ pub fn parse_beacon_txt_fields(
     };
     let sig = input
         .raw_sig
-        .map(str::to_string)
+        .map(|s| s.trim().to_string())
         .ok_or_else(|| parse_err("Missing TXT sig".to_string()))?;
     let ts = input
         .raw_ts
-        .and_then(|t| t.parse::<u64>().ok())
+        .and_then(|t| t.trim().parse::<u64>().ok())
         .ok_or_else(|| parse_err("Missing or invalid TXT ts".to_string()))?;
 
     Ok(DiscoveryBeaconPayload {
@@ -102,4 +102,27 @@ pub fn parse_beacon_txt_fields(
         ts,
         sig,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_proto_ts_and_sig_txt_fields() {
+        let beacon = parse_beacon_txt_fields(RawBeaconTxt {
+            node_id: "node",
+            node_urn: "urn:kervan:mesh:node",
+            alias: "alias",
+            port: 1234,
+            caps: vec![],
+            raw_proto: Some(" 1 "),
+            raw_sig: Some(" deadbeef "),
+            raw_ts: Some(" 1700000000 "),
+        })
+        .unwrap();
+        assert_eq!(beacon.proto, Some(1));
+        assert_eq!(beacon.sig, "deadbeef");
+        assert_eq!(beacon.ts, 1_700_000_000);
+    }
 }

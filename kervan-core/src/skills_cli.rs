@@ -1,22 +1,16 @@
 // #333 — `kervan-core skills status`: the operator-facing view of skill
-// discovery.
-//
-// Discovery reports skip/hide reasons to stderr only, which is invisible in
-// daemon mode (no TTY). This subcommand re-runs the SAME pipeline through
-// `discover_skills_diagnostic` (v1 is re-scan based: it does not query the
-// running daemon) and prints, per scan root, what loaded and what did not —
-// with a machine-readable reason for every skip. `--json` is the
-// machine-readable form.
-//
-// Daemon-IPC aggregation of the last daemon-side scan is a documented
-// follow-up; a re-scan is correct if slightly redundant.
+// discovery. Discovery reports skip/hide reasons to stderr only (invisible in
+// daemon mode), so this subcommand re-runs the SAME pipeline through
+// `discover_skills_diagnostic` and prints, per scan root, what loaded and what
+// did not — with a machine-readable reason for every skip (`--json`).
 //
 // #372 — `kervan-core skills install --bundled`: the bundled-skill installer.
 // The algorithm (marker, hash comparison, preserve/backup/force semantics)
 // lives in `kervan_core::skills_install` so the Unix and Windows installers
 // share one implementation; this module only parses the flags and renders the
-// report. PR 2 of #372 wires `install.sh` / `install.ps1` / packaging to it.
+// report.
 
+use kervan_core::cli_args::{take_value_flag, ValueOutcome};
 use kervan_core::config;
 use kervan_core::discovery::skills::{
     discover_skills_diagnostic, ScanRoot, SkillDiagnostics, SkipReason,
@@ -86,14 +80,15 @@ pub fn parse_install_args(args: &[String]) -> Result<InstallArgs, String> {
             force = true;
         } else if arg == "--json" {
             json = true;
-        } else if arg == "--source" {
-            i += 1;
-            match args.get(i) {
-                Some(value) => source = Some(PathBuf::from(value)),
-                None => return Err("skills install: --source requires a directory".to_string()),
+        } else if let Some((outcome, consumed)) = take_value_flag(args, i, "--source") {
+            i += consumed;
+            match outcome {
+                ValueOutcome::Found(value) => source = Some(PathBuf::from(value)),
+                ValueOutcome::Empty | ValueOutcome::Missing => {
+                    return Err("skills install: --source requires a directory".to_string());
+                }
             }
-        } else if let Some(value) = arg.strip_prefix("--source=") {
-            source = Some(PathBuf::from(value));
+            continue;
         } else {
             return Err(format!("skills install: unexpected argument '{arg}'"));
         }
@@ -209,9 +204,10 @@ pub fn render_install_report(report: &InstallReport) -> String {
         }
     ));
     for skill in &report.skills {
-        let kind = match skill.kind {
-            SkillKind::Dir => "dir",
-            SkillKind::File => "file",
+        let kind = if skill.kind == SkillKind::Dir {
+            "dir"
+        } else {
+            "file"
         };
         out.push_str(&format!(
             "  {:<10} {} ({kind})\n",
@@ -257,17 +253,16 @@ async fn run_status(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         if arg == "--json" {
             json = true;
-        } else if arg == "--cwd" {
-            i += 1;
-            match args.get(i) {
-                Some(value) => cwd = PathBuf::from(value),
-                None => {
+        } else if let Some((outcome, consumed)) = take_value_flag(args, i, "--cwd") {
+            i += consumed;
+            match outcome {
+                ValueOutcome::Found(value) => cwd = PathBuf::from(value),
+                ValueOutcome::Empty | ValueOutcome::Missing => {
                     eprintln!("skills status: --cwd requires a path\n{USAGE}");
                     return 2;
                 }
             }
-        } else if let Some(value) = arg.strip_prefix("--cwd=") {
-            cwd = PathBuf::from(value);
+            continue;
         } else {
             eprintln!("skills status: unexpected argument '{arg}'\n{USAGE}");
             return 2;
@@ -762,3 +757,7 @@ mod tests {
         assert_eq!(json["skills"][0]["outcome"], "installed");
     }
 }
+
+#[cfg(test)]
+#[path = "skills_cli_tests.rs"]
+mod cli_arg_tests;

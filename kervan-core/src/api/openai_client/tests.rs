@@ -814,3 +814,87 @@ fn cached_prompt_tokens_reach_the_usage_sample() {
     assert_eq!(alternate_usage["input_tokens"], 5);
     assert_eq!(alternate_usage["cache_read_input_tokens"], 4);
 }
+
+fn text_deltas(events: &[ApiStreamEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ApiStreamEvent::ContentBlockDelta { delta, .. } => delta["text"].as_str(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn delta_frame(text: &str) -> String {
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\n"
+    )
+}
+
+/// #1285: an invalid byte must not stop decoding the rest of the same chunk.
+#[test]
+fn invalid_byte_does_not_drop_complete_event_in_same_chunk() {
+    let mut chunk = b"\xff".to_vec();
+    chunk.extend_from_slice(delta_frame("ok").as_bytes());
+    assert_eq!(text_deltas(&collect_events(vec![chunk])), vec!["ok"]);
+}
+
+/// #1285: recovery must hold when EOF immediately follows the invalid byte.
+#[test]
+fn invalid_byte_does_not_drop_complete_event_at_eof() {
+    let mut chunk = b"\xff".to_vec();
+    chunk.extend_from_slice(delta_frame("ok").trim_end().as_bytes());
+    assert_eq!(text_deltas(&collect_events(vec![chunk])), vec!["ok"]);
+}
+
+/// #1285: recovery in one chunk must not corrupt subsequent chunks.
+#[test]
+fn invalid_byte_recovery_continues_into_subsequent_chunks() {
+    let mut first = b"\xff".to_vec();
+    first.extend_from_slice(delta_frame("first").as_bytes());
+    let events = collect_events(vec![first, delta_frame("second").into_bytes()]);
+    assert_eq!(text_deltas(&events), vec!["first", "second"]);
+}
+
+/// #1285: an incomplete UTF-8 tail at EOF must not swallow the preceding event.
+#[test]
+fn eof_incomplete_utf8_tail_does_not_drop_preceding_event() {
+    let mut chunk = delta_frame("ok").into_bytes();
+    chunk.extend_from_slice(b"\xc3");
+    assert_eq!(text_deltas(&collect_events(vec![chunk])), vec!["ok"]);
+}
+
+/// #1285: a long invalid-byte stream must not accumulate pending bytes or
+/// prevent a later valid event from parsing.
+#[test]
+fn invalid_byte_stream_does_not_stall_later_events() {
+    let mut junk = vec![0xFFu8; 100_000];
+    junk.extend_from_slice(delta_frame("ok").as_bytes());
+    assert_eq!(text_deltas(&collect_events(vec![junk])), vec!["ok"]);
+}
+
+/// #1285: multi-line `data:` fields join with `\n` per the SSE wire format.
+#[test]
+fn multiline_data_block_joins_with_newline() {
+    let frame = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"multi\"},\n",
+        "data: \"finish_reason\":null}]}\n\n"
+    );
+    assert_eq!(
+        text_deltas(&collect_events(vec![frame.as_bytes().to_vec()])),
+        vec!["multi"]
+    );
+}
+
+/// #1285: multi-line `data:` blocks also join on the EOF flush path.
+#[test]
+fn multiline_data_block_at_eof_joins_with_newline() {
+    let frame = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"multi\"},\n",
+        "data: \"finish_reason\":null}]}"
+    );
+    assert_eq!(
+        text_deltas(&collect_events(vec![frame.as_bytes().to_vec()])),
+        vec!["multi"]
+    );
+}

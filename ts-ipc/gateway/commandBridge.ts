@@ -127,20 +127,20 @@ export interface IpcTarget {
 
 /**
  * Parse a message text into command name and arguments.
- * Returns null if the text is not a slash command.
+ * Returns null if the text is not a slash command (leading whitespace or a
+ * lone `/` with no command name disqualifies it).
  */
 export function parseCommand(
   text: string,
 ): { command: string; args: string } | null {
   if (!text || !text.startsWith("/")) return null;
   const trimmed = text.trim();
-  const spaceIdx = trimmed.indexOf(" ");
-  if (spaceIdx === -1) {
-    return { command: trimmed.toLowerCase(), args: "" };
-  }
+  const wsIdx = trimmed.search(/\s/);
+  const name = (wsIdx === -1 ? trimmed : trimmed.slice(0, wsIdx)).toLowerCase();
+  if (name === "/") return null;
   return {
-    command: trimmed.slice(0, spaceIdx).toLowerCase(),
-    args: trimmed.slice(spaceIdx + 1).trim(),
+    command: name,
+    args: wsIdx === -1 ? "" : trimmed.slice(wsIdx + 1).trim(),
   };
 }
 

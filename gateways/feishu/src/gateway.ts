@@ -355,15 +355,23 @@ export function parseIncomingEventLine(
   userAllowlist?: string[],
   allowAnySender = false,
 ): FeishuEvent | null {
-  let event: FeishuEvent;
+  let raw: unknown;
   try {
-    event = JSON.parse(line.trim());
+    raw = JSON.parse(line.trim());
   } catch {
     return null;
   }
-  if (event.type !== "im.message.receive_v1") return null;
-  if (event.sender_id === botOpenId) return null;
-  if (!event.content?.trim()) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const event = raw as Partial<FeishuEvent>;
+  if (
+    event.type !== "im.message.receive_v1" ||
+    typeof event.content !== "string" ||
+    typeof event.chat_id !== "string" ||
+    typeof event.sender_id !== "string" ||
+    event.sender_id === botOpenId ||
+    !event.content.trim()
+  )
+    return null;
   if (!isAllowedChat(event.chat_id, allowlist)) {
     logger.warn(`Rejected message from unallowlisted chat ${event.chat_id}`);
     return null;
@@ -374,7 +382,7 @@ export function parseIncomingEventLine(
     );
     return null;
   }
-  return event;
+  return event as FeishuEvent;
 }
 
 // ── Subprocess: lark-cli event consumer ───────────────────────────────────

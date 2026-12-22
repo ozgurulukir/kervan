@@ -30,6 +30,7 @@ export default [
       "node_modules/",
       ".husky/",
       "target/",
+      "kervan-core/target/",
       "dist/",
       "ui/public/vendor/",
     ],

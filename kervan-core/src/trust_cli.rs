@@ -6,6 +6,7 @@
 // resolves. The TS `kervan` CLI forwards `trust` to this binary instead of
 // reimplementing canonicalization, keeping one hashing implementation.
 
+use kervan_core::cli_args::{is_flag_like, take_value_flag, ValueOutcome};
 use kervan_core::config;
 use kervan_core::engine::trust::{self, TrustGrantVia, TrustScope};
 use std::path::Path;
@@ -74,22 +75,32 @@ pub fn handle(args: &[String]) -> i32 {
 fn parse_add_args(args: &[String]) -> Result<(std::path::PathBuf, TrustScope), String> {
     let mut scope = TrustScope::Full;
     let mut path: Option<std::path::PathBuf> = None;
+    let mut end_of_flags = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if let Some(value) = arg.strip_prefix("--scope=") {
-            scope = parse_scope(value).ok_or_else(|| {
-                format!("trust add: invalid --scope '{value}' (expected full or read-only)")
-            })?;
-        } else if arg == "--scope" {
-            i += 1;
-            let value = args.get(i).ok_or("trust add: --scope requires a value")?;
-            scope = parse_scope(value).ok_or_else(|| {
-                format!("trust add: invalid --scope '{value}' (expected full or read-only)")
-            })?;
-        } else if arg.starts_with('-') {
-            return Err(format!("trust add: unrecognized flag '{arg}'"));
-        } else if path.is_none() {
+        if !end_of_flags {
+            if arg == "--" {
+                end_of_flags = true;
+                i += 1;
+                continue;
+            }
+            if let Some((outcome, consumed)) = take_value_flag(args, i, "--scope") {
+                i += consumed;
+                let value = match outcome {
+                    ValueOutcome::Found(value) => value,
+                    _ => return Err("trust add: --scope requires a value".to_string()),
+                };
+                scope = parse_scope(value).ok_or_else(|| {
+                    format!("trust add: invalid --scope '{value}' (expected full or read-only)")
+                })?;
+                continue;
+            }
+            if is_flag_like(arg) {
+                return Err(format!("trust add: unrecognized flag '{arg}'"));
+            }
+        }
+        if path.is_none() {
             path = Some(std::path::PathBuf::from(arg));
         } else {
             return Err("trust add: exactly one path expected".to_string());
@@ -260,5 +271,27 @@ mod tests {
         assert!(output.contains(&format!("config: {}", cfg_path.display())));
         assert!(output.contains("gate enabled: true"));
         assert!(cfg_path.exists(), "load creates defaults");
+    }
+
+    #[test]
+    fn add_accepts_end_of_flags_separator_for_dash_prefixed_paths() {
+        let args = ["--scope=read-only", "--", "--weird-workspace"].map(str::to_string);
+        let (path, scope) = parse_add_args(&args).unwrap();
+        assert_eq!(path, std::path::PathBuf::from("--weird-workspace"));
+        assert_eq!(scope, TrustScope::ReadOnly);
+        assert!(parse_add_args(&["--weird-workspace".to_string()]).is_err());
+    }
+
+    #[test]
+    fn add_rejects_empty_scope_and_flag_like_scope_values() {
+        for bad in [
+            vec!["/ws", "--scope="],
+            vec!["/ws", "--scope", "--json"],
+            vec!["/ws", "--scope", "-h"],
+        ] {
+            let bad: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            let err = parse_add_args(&bad).unwrap_err();
+            assert!(err.contains("--scope requires a value"), "{err}");
+        }
     }
 }

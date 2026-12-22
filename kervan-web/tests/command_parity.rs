@@ -4,6 +4,13 @@
 //! Adding a command to either side without the other fails this test, the same
 //! way `kervan-core/tests/ipc_schema_parity.rs` guards the IPC method set.
 //! Sanity bounds catch a parser/format drift without pinning a magic count.
+//!
+//! What this file actually pins: it executes the Rust `parse_command` and
+//! reads the TypeScript sources as text. The parser-whitespace test below is
+//! a Rust-behavior test plus a TS source-shape guard (the TS `parseCommand`
+//! body must still split on `/\s/` and reject a lone `/`); it does not execute
+//! TypeScript. TS-side `parseCommand` behavior is pinned by its own suite in
+//! `ts-ipc/gateway/commandBridge.test.ts`.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -57,6 +64,57 @@ fn command_registry_matches_typescript_in_both_directions() {
     assert!(
         missing_in_rust.is_empty(),
         "Commands in CANONICAL_COMMAND_REGISTRY but missing in Rust registry: {missing_in_rust:?}"
+    );
+}
+
+/// Rust `parse_command` behavior for shared whitespace and lone-`/` cases,
+/// plus a source-shape guard on the TypeScript SDK parser
+/// (`ts-ipc/gateway/commandBridge.ts`) so a TS source regression fails this
+/// test too (#1291). This executes Rust only; it does not run the TS parser —
+/// TS behavior is pinned in `commandBridge.test.ts`.
+#[test]
+fn parser_whitespace_and_lone_slash_parity_with_typescript() {
+    use kervan_web::commands::{is_registered_command, parse_command};
+
+    for (input, expected) in [
+        ("/model\ngpt-4o", Some(("/model", "gpt-4o"))),
+        ("/model\tgpt-4o", Some(("/model", "gpt-4o"))),
+        ("/model\r\ngpt-4o", Some(("/model", "gpt-4o"))),
+        ("/model\u{85}gpt-4o", Some(("/model\u{85}gpt-4o", ""))),
+        ("/task run some task", Some(("/task", "run some task"))),
+        ("  /tools", None),
+        ("/", None),
+        ("/ args", None),
+        ("/\targs", None),
+        ("not a command", None),
+    ] {
+        let actual = parse_command(input).map(|p| (p.command, p.args));
+        assert_eq!(
+            actual,
+            expected.map(|(command, args)| (command.to_owned(), args.to_owned())),
+            "input: {input:?}"
+        );
+    }
+    assert!(!is_registered_command("/"));
+
+    let bridge = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ts-ipc/gateway/commandBridge.ts"),
+    )
+    .expect("read commandBridge.ts");
+    let parser = bridge
+        .split("export function parseCommand(")
+        .nth(1)
+        .expect("parseCommand declaration not found")
+        .split("\n}\n")
+        .next()
+        .expect("parseCommand body not found");
+    assert!(
+        parser.contains("/\\s/"),
+        "TS parseCommand must split on any whitespace"
+    );
+    assert!(
+        parser.contains("name === \"/\""),
+        "TS parseCommand must reject a lone slash"
     );
 }
 

@@ -112,7 +112,7 @@ async fn handle_conn(
         }};
     }
 
-    let request = match parse_request(&head) {
+    let request = match parse_request(&head[..head_len]) {
         Ok(request) => request,
         Err((status, reason)) => {
             let body = serde_json::json!({ "error": reason.to_lowercase() }).to_string();
@@ -251,13 +251,42 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
 
 type ParseError = (u16, &'static str);
 
+/// RFC 7230 `tchar`: token characters valid in a header field name.
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
 fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
     let head_str = std::str::from_utf8(head).map_err(|_| (400u16, "Bad Request"))?;
     let mut lines = head_str.split("\r\n");
     let request_line = lines.next().ok_or((400, "Bad Request"))?;
+    if request_line.starts_with(char::is_whitespace) {
+        return Err((400, "Bad Request"));
+    }
     let mut parts = request_line.split_whitespace();
-    let method = parts.next().ok_or((400, "Bad Request"))?.to_string();
+    let method = parts.next().ok_or((400, "Bad Request"))?;
     let target_with_query = parts.next().ok_or((400, "Bad Request"))?;
+    let version = parts.next().ok_or((400, "Bad Request"))?;
+    if parts.next().is_some() || (version != "HTTP/1.1" && version != "HTTP/1.0") {
+        return Err((400, "Bad Request"));
+    }
 
     if method != "POST" {
         return Err((405, "Method Not Allowed"));
@@ -278,31 +307,61 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
     let mut auth_header = None;
     let mut explicit_token_header = None;
     let mut content_length = None;
-    let mut chunked = false;
     for line in lines {
+        // Headers end at the first blank line; anything after it is body.
         if line.is_empty() {
-            continue;
+            break;
         }
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let name = name.trim().to_ascii_lowercase();
+        // Obs-fold and header lines without a colon are malformed (or a
+        // parser-differential vector with front proxies that unfold them).
+        if line.starts_with([' ', '\t']) || !line.contains(':') {
+            return Err((400, "Bad Request"));
+        }
+        let (name, value) = line.split_once(':').ok_or((400, "Bad Request"))?;
+        // Validate the raw field name as 1*tchar before any normalization:
+        // trimming/lowercasing first would silently repair invalid names
+        // (space before the colon, VT/NBSP prefixes, empty names) that a
+        // front proxy may interpret differently.
+        if name.is_empty() || !name.bytes().all(is_tchar) {
+            return Err((400, "Bad Request"));
+        }
+        let name = name.to_ascii_lowercase();
         let value = value.trim();
         match name.as_str() {
-            "authorization" => auth_header = Some(value.to_string()),
-            "x-kervan-token" => explicit_token_header = Some(value.to_string()),
+            "authorization" => {
+                if auth_header.is_some() {
+                    return Err((400, "Bad Request"));
+                }
+                auth_header = Some(value.to_string());
+            }
+            "x-kervan-token" => {
+                if explicit_token_header.is_some() {
+                    return Err((400, "Bad Request"));
+                }
+                explicit_token_header = Some(value.to_string());
+            }
             "content-length" => {
-                content_length = value.parse::<usize>().ok();
+                // RFC 7230: Content-Length is 1*DIGIT. Conflicting duplicates
+                // are a request-smuggling vector and must fail closed.
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err((400, "Bad Request"));
+                }
+                let parsed = value
+                    .parse::<usize>()
+                    .map_err(|_| (400u16, "Bad Request"))?;
+                if let Some(existing) = content_length {
+                    if existing != parsed {
+                        return Err((400, "Bad Request"));
+                    }
+                }
+                content_length = Some(parsed);
             }
-            "transfer-encoding" => {
-                chunked = value.to_ascii_lowercase().contains("chunked");
-            }
+            // Only Content-Length framed bodies are supported; any
+            // Transfer-Encoding combined with Content-Length is a smuggling
+            // shape (RFC 7230 §3.3.3) and must fail closed.
+            "transfer-encoding" => return Err((400, "Chunked Encoding Not Supported")),
             _ => {}
         }
-    }
-
-    if chunked {
-        return Err((400, "Chunked Encoding Not Supported"));
     }
     if content_length.is_none() {
         return Err((411, "Length Required"));
@@ -344,15 +403,24 @@ async fn read_body(
 /// Token match across the accepted header transports. Comparison folds XOR
 /// over the byte pairs so timing does not reveal a prefix match.
 fn authorized(request: &WebRequest, expected: &str) -> bool {
-    let bearer = request.auth_header.as_deref().and_then(|value| {
-        let stripped = value
-            .strip_prefix("Bearer ")
-            .or_else(|| value.strip_prefix("bearer "))?;
-        Some(stripped.trim())
-    });
+    let bearer = request
+        .auth_header
+        .as_deref()
+        .and_then(|value| {
+            const SCHEME: &str = "Bearer ";
+            value
+                .get(..SCHEME.len())
+                .filter(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+                .map(|_| value[SCHEME.len()..].trim())
+        })
+        .filter(|token| !token.is_empty());
     [
         bearer,
-        request.explicit_token_header.as_deref().map(str::trim),
+        request
+            .explicit_token_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty()),
     ]
     .into_iter()
     .flatten()
@@ -410,247 +478,5 @@ fn http_response(status: u16, reason: &str, body: &str) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn request_with(
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        query: Option<&str>,
-    ) -> Result<WebRequest, ParseError> {
-        let query_part = query.map(|q| format!("?{q}")).unwrap_or_default();
-        let mut head = format!("{method} {path}{query_part} HTTP/1.1\r\nHost: localhost\r\n");
-        for (name, value) in headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        head.push_str("\r\n");
-        parse_request(head.as_bytes())
-    }
-
-    #[test]
-    fn test_parse_valid_post() {
-        let req = request_with(
-            "POST",
-            "/wake/pr-review",
-            &[("Content-Length", "12"), ("Authorization", "Bearer tok")],
-            None,
-        )
-        .unwrap();
-        assert_eq!(req.target, "pr-review");
-        assert_eq!(req.content_length, Some(12));
-        assert_eq!(req.auth_header.as_deref(), Some("Bearer tok"));
-    }
-
-    #[test]
-    fn test_parse_rejects_wrong_method_and_path() {
-        assert_eq!(
-            request_with("GET", "/wake/x", &[("Content-Length", "0")], None).unwrap_err(),
-            (405, "Method Not Allowed")
-        );
-        assert_eq!(
-            request_with("POST", "/other/x", &[("Content-Length", "0")], None).unwrap_err(),
-            (404, "Not Found")
-        );
-        assert_eq!(
-            request_with("POST", "/wake/", &[("Content-Length", "0")], None).unwrap_err(),
-            (404, "Not Found")
-        );
-    }
-
-    #[test]
-    fn test_parse_requires_length_and_rejects_chunked() {
-        assert_eq!(
-            request_with("POST", "/wake/x", &[], None).unwrap_err(),
-            (411, "Length Required")
-        );
-        assert_eq!(
-            request_with(
-                "POST",
-                "/wake/x",
-                &[("Transfer-Encoding", "chunked"), ("Content-Length", "3")],
-                None
-            )
-            .unwrap_err(),
-            (400, "Chunked Encoding Not Supported")
-        );
-    }
-
-    #[test]
-    fn test_authorized_transports() {
-        let mut req = request_with(
-            "POST",
-            "/wake/x",
-            &[("Content-Length", "0"), ("Authorization", "Bearer secret")],
-            None,
-        )
-        .unwrap();
-        assert!(authorized(&req, "secret"));
-        assert!(!authorized(&req, "other"));
-
-        req.auth_header = None;
-        req.explicit_token_header = Some("secret".to_string());
-        assert!(authorized(&req, "secret"));
-
-        req.explicit_token_header = None;
-        assert!(!authorized(&req, "secret"));
-
-        // The query string is not a token transport — URLs leak verbatim
-        // into proxies and access logs.
-        let query_req = request_with(
-            "POST",
-            "/wake/x",
-            &[("Content-Length", "0")],
-            Some("token=secret"),
-        )
-        .unwrap();
-        assert!(!authorized(&query_req, "secret"));
-    }
-
-    #[test]
-    fn test_effective_token_ignores_empty_and_whitespace() {
-        assert_eq!(effective_token(None), None);
-        assert_eq!(effective_token(Some(String::new())), None);
-        assert_eq!(effective_token(Some("   ".to_string())), None);
-        assert_eq!(
-            effective_token(Some(" hush ".to_string())),
-            Some("hush".to_string())
-        );
-    }
-
-    #[test]
-    fn test_percent_decode() {
-        assert_eq!(percent_decode("pr-review"), "pr-review");
-        assert_eq!(percent_decode("my%20sub"), "my sub");
-        assert_eq!(percent_decode("100%"), "100%");
-    }
-
-    #[test]
-    fn test_timing_safe_eq() {
-        assert!(timing_safe_eq(b"abc", b"abc"));
-        assert!(!timing_safe_eq(b"abc", b"abd"));
-        assert!(!timing_safe_eq(b"abc", b"abcd"));
-    }
-
-    #[tokio::test]
-    async fn test_webhook_end_to_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let wake = Arc::new(WakeManager::new_with_path(dir.path().join("wake.json")));
-        wake.add_subscription(
-            "gh-pr".to_string(),
-            "team.completed".to_string(),
-            "review the PR".to_string(),
-            None,
-            Some(0),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-
-        let fired = Arc::new(AtomicUsize::new(0));
-        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let prompts_clone = Arc::clone(&prompts);
-        let fired_clone = Arc::clone(&fired);
-        let runner: crate::engine::wake::WakeRunner = Arc::new(move |prompt: String, _| {
-            fired_clone.fetch_add(1, Ordering::SeqCst);
-            prompts_clone.lock().unwrap().push(prompt);
-            tokio::spawn(async move { "ok".to_string() })
-        });
-        wake.set_runner(runner);
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(serve(listener, Some("hush".to_string()), Arc::clone(&wake)));
-
-        // Authorized POST fires the subscription.
-        let body = b"{\"action\": \"opened\", \"number\": 7}";
-        let mut req = format!(
-            "POST /wake/gh-pr HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer hush\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        req.extend_from_slice(body);
-
-        let mut sock = TcpStream::connect(addr).await.unwrap();
-        sock.write_all(&req).await.unwrap();
-        let response = read_response(&mut sock).await;
-        assert!(response.starts_with("HTTP/1.1 202"), "got: {response}");
-        assert!(response.contains("\"triggered\":true"));
-
-        for _ in 0..100 {
-            if fired.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(fired.load(Ordering::SeqCst), 1);
-        assert!(prompts.lock().unwrap()[0].contains("\"number\": 7"));
-
-        // Wrong token → 401.
-        let bad = b"POST /wake/gh-pr HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer nope\r\nContent-Length: 2\r\n\r\n{}";
-        let mut sock2 = TcpStream::connect(addr).await.unwrap();
-        sock2.write_all(bad).await.unwrap();
-        let response2 = read_response(&mut sock2).await;
-        assert!(response2.starts_with("HTTP/1.1 401"), "got: {response2}");
-
-        // Query-string tokens are not a transport → 401 even with the right
-        // secret in the URL.
-        let via_query =
-            b"POST /wake/gh-pr?token=hush HTTP/1.1\r\nHost: t\r\nContent-Length: 2\r\n\r\n{}";
-        let mut sock3 = TcpStream::connect(addr).await.unwrap();
-        sock3.write_all(via_query).await.unwrap();
-        let response3 = read_response(&mut sock3).await;
-        assert!(response3.starts_with("HTTP/1.1 401"), "got: {response3}");
-    }
-
-    #[tokio::test]
-    async fn test_webhook_without_token_fails_closed_403() {
-        let dir = tempfile::tempdir().unwrap();
-        let wake = Arc::new(WakeManager::new_with_path(dir.path().join("wake.json")));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(serve(listener, None, Arc::clone(&wake)));
-
-        let req = b"POST /wake/whatever HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer guess\r\nContent-Length: 2\r\n\r\n{}";
-        let mut sock = TcpStream::connect(addr).await.unwrap();
-        sock.write_all(req).await.unwrap();
-        let response = read_response(&mut sock).await;
-        assert!(response.starts_with("HTTP/1.1 403"), "got: {response}");
-        assert!(response.contains("webhook token not configured"));
-    }
-
-    #[tokio::test]
-    async fn test_webhook_empty_token_behaves_like_unset() {
-        let dir = tempfile::tempdir().unwrap();
-        let wake = Arc::new(WakeManager::new_with_path(dir.path().join("wake.json")));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        // A set-but-empty token must not become a valid empty credential.
-        tokio::spawn(serve(listener, Some(String::new()), Arc::clone(&wake)));
-
-        let empty_bearer =
-            b"POST /wake/x HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer \r\nContent-Length: 2\r\n\r\n{}";
-        let mut sock = TcpStream::connect(addr).await.unwrap();
-        sock.write_all(empty_bearer).await.unwrap();
-        let response = read_response(&mut sock).await;
-        assert!(response.starts_with("HTTP/1.1 403"), "got: {response}");
-    }
-
-    /// Read until the server closes the connection (Connection: close).
-    async fn read_response(sock: &mut TcpStream) -> String {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 512];
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(tokio::time::Instant::now() < deadline, "no response");
-            match tokio::time::timeout(Duration::from_secs(2), sock.read(&mut chunk)).await {
-                Ok(Ok(0)) | Err(_) => break,
-                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
-                Ok(Err(_)) => break,
-            }
-        }
-        String::from_utf8_lossy(&buf).to_string()
-    }
-}
+#[path = "wake_webhook_tests.rs"]
+mod tests;
