@@ -1,6 +1,6 @@
 // Guards the tag-release artifact set — `node --test scripts/release-artifacts.test.mjs`
 //
-// A future workflow edit must not silently drop one half of the release unit.
+// A future workflow edit must not silently drop a release binary (#1255).
 // The Windows zip is wired through a real tag leg, so its steps are pinned too:
 // deleting the packaging or upload step fails here (#1203). These tests read
 // the workflow text rather than executing it, so they run offline and need no
@@ -17,6 +17,11 @@ const CI = fs.readFileSync(
 );
 const CORE = "kervan-core/target/release/kervan-core";
 const TEAM = "kervan-core/target/release/kervan-team";
+const WEB = "kervan-core/target/release/kervan-web";
+const PKG = fs.readFileSync(
+  path.resolve(import.meta.dirname, "package-windows.ps1"),
+  "utf8",
+);
 const METADATA = "artifacts/release-metadata.txt";
 
 /** Returns the body of the step whose `- name:` matches `name`. */
@@ -54,22 +59,30 @@ function literalBlock(block, key) {
 }
 
 describe("tag release artifact set", () => {
-  test("the uploaded artifact contains both binaries, checksums, and metadata", () => {
+  test("the uploaded artifact contains all three binaries, checksums, and metadata", () => {
     const paths = literalBlock(stepBlock("Upload release artifact"), "path");
-    assert.deepEqual(paths, [CORE, TEAM, "artifacts/SHA256SUMS", METADATA]);
+    assert.deepEqual(paths, [
+      CORE,
+      TEAM,
+      WEB,
+      "artifacts/SHA256SUMS",
+      METADATA,
+    ]);
   });
 
-  test("the missing-binary guard checks both binaries", () => {
+  test("the missing-binary guard checks all three binaries and checksums them", () => {
     const guard = stepBlock("Verify release binaries");
-    assert.match(guard, /for bin in kervan-core kervan-team/);
+    assert.match(guard, /for bin in kervan-core kervan-team kervan-web/);
     assert.match(guard, /path="kervan-core\/target\/release\/\$bin"/);
     assert.match(guard, /if \[ ! -f "\$path" \]/);
+    assert.match(guard, /sha256sum kervan-core kervan-team kervan-web/);
   });
 
-  test("the GitHub Release attaches both binaries", () => {
+  test("the GitHub Release attaches all three binaries", () => {
     const release = stepBlock("Create or update GitHub Release");
     assert.ok(release.includes(CORE), "release must attach the core binary");
     assert.ok(release.includes(TEAM), "release must attach the team binary");
+    assert.ok(release.includes(WEB), "release must attach the web binary");
     assert.ok(release.includes(METADATA), "release must attach the metadata");
     assert.match(release, /gh release create/);
     assert.match(release, /gh release upload/);
@@ -99,10 +112,14 @@ describe("Windows tag release asset", () => {
     assert.match(job, /if:\s*startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   });
 
-  test("the real packager builds both native binaries and checks the zip", () => {
+  test("the real packager builds all three native binaries and checks the zip", () => {
     assert.match(
       stepBlock("Build Windows release binaries"),
-      /cargo build .*--locked --bin kervan-core --bin kervan-team/,
+      /cargo build .*--locked -p kervan-core -p kervan-web/,
+    );
+    assert.match(
+      stepBlock("Verify Windows release binaries"),
+      /kervan-web\.exe/,
     );
     assert.match(
       stepBlock("Package Windows asset"),
@@ -112,12 +129,16 @@ describe("Windows tag release asset", () => {
     for (const member of [
       "kervan-core.exe",
       "kervan-team.exe",
+      "kervan-web.exe",
       "kervan.mjs",
       "INSTALL.txt",
       "skills/",
     ]) {
       assert.ok(verify.includes(member), `zip guard must check ${member}`);
     }
+    // The packager itself must stage the web binary, not just the CI guard.
+    assert.match(PKG, /kervan-web\.exe/);
+    assert.match(PKG, /Copy-Item \$webExe/);
   });
 
   test("the zip is uploaded and attached to the GitHub Release", () => {
