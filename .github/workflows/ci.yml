@@ -546,6 +546,17 @@ jobs:
       - name: Workspace tests
         run: npm test
 
+      # Browser smoke + accessibility over the built bundle (#1239): the
+      # offline verify-all chain stays browser-free, so the suite runs
+      # here with a provisioned Chromium instead.
+      - name: Install Playwright Chromium
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright smoke + a11y (#1239)
+        working-directory: ui
+        run: npm run test:e2e
+
       # Policy: docs/FILE-LENGTH.md. The allowlist may only shrink, a file may
       # only grow via an explicit --override with a reason, and the allowlist
       # total is capped by scripts/file-length-budget.json.

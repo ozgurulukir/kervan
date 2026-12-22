@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { VENDOR_ASSETS, VENDOR_STYLES } from "./assets";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const vendorDir = path.resolve(here, "../../../gateways/web/public/vendor");
+const vendorDir = path.resolve(here, "../../public/vendor");
 
 interface VendorManifestEntry {
   size: number;

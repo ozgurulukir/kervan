@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
@@ -90,67 +89,7 @@ describe("close code classification", () => {
   });
 });
 
-type PublicClassifier = {
-  classifyClose(code: number, reason?: string): string;
-  labelFor(code: number, reason?: string): string;
-  hintFor(code: number, reason?: string): string;
-};
-
-function publicClassifier(): PublicClassifier {
-  const source = readFileSync(
-    fileURLToPath(
-      new URL("../../../gateways/web/public/closeCodes.js", import.meta.url),
-    ),
-    "utf8",
-  );
-  const sandbox: Record<string, unknown> = {};
-  sandbox.window = sandbox;
-  runInNewContext(source, sandbox);
-  const api = sandbox.KervanCloseCodes as PublicClassifier | undefined;
-  if (!api) throw new Error("public closeCodes.js did not expose its table");
-  return api;
-}
-
-describe("close-code parity with the browser bundle and gateway", () => {
-  it("classifies and labels every server code/reason like public/closeCodes.js", () => {
-    const publicApi = publicClassifier();
-    const codes = [
-      CLOSE_QUIT,
-      CLOSE_SESSION_NOT_ALLOWED,
-      CLOSE_WORKSPACE_NOT_ALLOWED,
-      CLOSE_TRUST_DENIED,
-      CLOSE_DAEMON_INCOMPATIBLE,
-      CLOSE_RESTART,
-      1006,
-      1013,
-    ];
-    const reasons = [
-      "",
-      QUIT_REASON,
-      "normal closure",
-      "gateway restarting",
-      WORKSPACE_OUTSIDE_ROOTS_REASON,
-      WORKSPACE_MISSING_REASON,
-      "workspace-not-allowed:trust-card",
-      "workspace-not-allowed:sensitive",
-      "workspace-not-allowed",
-      "trust-denied",
-    ];
-    for (const code of codes) {
-      for (const reason of reasons) {
-        expect(classifyClose(code, reason), `${code}/${reason}`).toBe(
-          publicApi.classifyClose(code, reason),
-        );
-        expect(labelFor(code, reason), `${code}/${reason}`).toBe(
-          publicApi.labelFor(code, reason),
-        );
-        expect(hintFor(code, reason), `${code}/${reason}`).toBe(
-          publicApi.hintFor(code, reason),
-        );
-      }
-    }
-  });
-
+describe("close-code sync with the Rust gateway", () => {
   it("keeps the gateway refusal constants and restart code in sync", () => {
     const reject = readFileSync(
       fileURLToPath(

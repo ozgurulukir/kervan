@@ -3,7 +3,7 @@
 
 use crate::http_handlers::{auth_probe, entry_or_static, security_headers_layer, GatewayState};
 use crate::shutdown::{self, Shutdown};
-use crate::static_serve::resolve_public_dir;
+use crate::static_serve::resolve_ui_dir;
 use crate::ws_gateway;
 use axum::extract::Extension;
 use axum::middleware::from_fn;
@@ -61,12 +61,12 @@ pub fn router_with(state: GatewayState) -> Router {
 
 /// Auth-disabled router, used by the lifecycle test and as a safe default.
 pub fn router() -> Router {
-    router_with(GatewayState::new(None, None, resolve_public_dir()))
+    router_with(GatewayState::new(None, None, resolve_ui_dir()))
 }
 
 /// Serves until a signal arrives, then drains with a bounded force-exit cap.
 pub async fn serve(listener: TcpListener, shutdown: Shutdown) -> Result<bool, io::Error> {
-    let state = GatewayState::new(None, None, resolve_public_dir());
+    let state = GatewayState::new(None, None, resolve_ui_dir());
     let connections = Connections::default();
     let router = router_with_connections(state, shutdown.clone(), Arc::clone(&connections));
     serve_with_state(listener, shutdown, router, connections).await

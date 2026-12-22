@@ -39,10 +39,10 @@ fn containment_rejects_siblings_and_parents() {
 }
 
 #[test]
-fn validate_public_dir_refuses_symlinked_index() {
+fn validate_ui_dir_refuses_symlinked_index() {
     let dir = public_dir();
-    assert!(validate_public_dir(dir.path()).is_some());
-    assert!(validate_public_dir(&dir.path().join("app.js")).is_none());
+    assert!(validate_ui_dir(dir.path()).is_some());
+    assert!(validate_ui_dir(&dir.path().join("app.js")).is_none());
 
     let outside = tempfile::tempdir().expect("tempdir");
     std::fs::write(outside.path().join("index.html"), b"evil").expect("outside index");
@@ -56,7 +56,7 @@ fn validate_public_dir_refuses_symlinked_index() {
     )
     .expect("symlink index");
     #[cfg(unix)]
-    assert!(validate_public_dir(linked.path()).is_none());
+    assert!(validate_ui_dir(linked.path()).is_none());
 }
 
 #[test]

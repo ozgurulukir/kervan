@@ -38,7 +38,9 @@ export function websocketUrlFor(cwd: string, location?: LocationParts): string {
   else if (cwd !== "__default__") params.set("cwd", cwd);
   const query = params.toString();
   const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
-  return scheme + "//" + loc.host + "/" + (query ? "?" + query : "");
+  // The Rust gateway upgrades only `/ws` (#1235); the legacy root-path
+  // upgrade died with the Node server.
+  return scheme + "//" + loc.host + "/ws" + (query ? "?" + query : "");
 }
 
 export function createWebSocketConnection(

@@ -1,5 +1,5 @@
 //! Black-box HTTP/WebSocket conformance against the compiled `kervan-web`
-//! binary, serving the unchanged `gateways/web/public/` tree.
+//! binary, serving a hermetic `ui/dist` fixture (#1239 cutover).
 //!
 //! Hermetic: each case spawns the binary with a temp `KERVAN_HOME`/`HOME`, a
 //! fixed strong token and an ephemeral loopback port. Nothing touches the real
@@ -8,7 +8,7 @@
 
 mod blackbox_support;
 
-use blackbox_support::{header, read_frame, request, ws_handshake, Gateway, TOKEN};
+use blackbox_support::{header, read_frame, request, ws_handshake, Gateway, FIXTURE_APP_JS, TOKEN};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -61,7 +61,7 @@ fn entry_token_gate_mints_a_session_cookie_that_reauthenticates() {
 }
 
 #[test]
-fn security_headers_and_static_assets_are_served_unchanged() {
+fn security_headers_and_static_assets_are_served_from_ui_dist() {
     let gateway = Gateway::start();
     let get = |extra: &str| {
         gateway.request(&format!(
@@ -71,10 +71,7 @@ fn security_headers_and_static_assets_are_served_unchanged() {
     };
     let (status, head, body) = get("");
     assert_eq!(status, 200);
-    assert_eq!(
-        body.as_slice(),
-        include_bytes!("../../gateways/web/public/app.js")
-    );
+    assert_eq!(body.as_slice(), FIXTURE_APP_JS);
     let csp = header(&head, "content-security-policy").expect("CSP");
     assert!(csp.contains("'self'"));
     assert_eq!(header(&head, "referrer-policy"), Some("no-referrer"));

@@ -498,9 +498,9 @@ Pure helpers, storage-injected, also exported on `window.SmartUI`:
 
 ## SolidJS port (`ui/src/smartui`, #1238)
 
-The renderer is being migrated into typed SolidJS modules under
-`ui/src/smartui/` (cutover to it is #1239; until then the gateway keeps
-serving `gateways/web/public/smartui.js`). The port preserves the
+The renderer lives in typed SolidJS modules under
+`ui/src/smartui/` (the #1239 cutover made it the served renderer; the
+vanilla bundle is retired). The port preserves the
 spec normalization (nested tree + flat `{root, elements}`), the
 `http(s)`-only href guard, the defensive tone fallbacks, Level-2 form
 round-trips, and the pure CSV/Markdown serializers (formula-injection

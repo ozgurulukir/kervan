@@ -1,8 +1,8 @@
 /**
  * Close codes a retry cannot fix, and the remediation shown to the operator.
  *
- * Kept in lockstep with `kervan-web/src/ws_reject.rs` and the still-served
- * `gateways/web/public/closeCodes.js`. A `1000` close is terminal only when it
+ * Kept in lockstep with `kervan-web/src/ws_reject.rs` (pinned by
+ * `closeCodes.test.ts` and the Rust `ws_reject_tests`). A `1000` close is terminal only when it
  * carries `QUIT_REASON`; a bare `1000` (proxy/network) stays reconnectable.
  */
 

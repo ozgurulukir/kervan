@@ -527,7 +527,7 @@ export function isScannedSourceFile(f) {
   return (
     !isTestCompanion(f) &&
     !f.startsWith("deploy/") &&
-    !f.startsWith("gateways/web/public/vendor/") &&
+    !f.startsWith("ui/public/vendor/") &&
     FILE_SCANNED_EXT.includes(path.extname(f))
   );
 }

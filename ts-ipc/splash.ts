@@ -2,7 +2,7 @@
  * Interactive CLI splash: the Kervan mark plus the brand wordmark.
  *
  * The mark is an ASCII evocation of the K glyph in `assets/logo.svg` and
- * `gateways/web/public/favicon.svg` (stem, two diagonals, base bar) so the
+ * `ui/public/favicon.svg` (stem, two diagonals, base bar) so the
  * terminal and the web surfaces agree on the brand.
  *
  * The wordmark is derived from `BRAND_NAME` (ADR #228) rather than inlined, so

@@ -9,7 +9,7 @@
  * allowlist entry, exactly as the legacy panel did — the command
  * builders here are the whole contract.
  */
-import { asRecord, textOf } from "./model";
+import { asArray, asRecord, textOf } from "./model";
 import { gateOffLine, type ProjectTrustSource } from "./projectsTrust";
 
 export interface ProjectEntry extends ProjectTrustSource {
@@ -158,6 +158,13 @@ export function newWorkspaceCommand(input: NewWorkspaceInput): string | null {
     " --trust --scope " +
     chosen
   );
+}
+
+/** Narrow a `projectsList` reply (`{projects: [...]}`) to rows. */
+export function projectsOf(data: unknown): ProjectEntry[] {
+  const record = asRecord(data);
+  const rows = record ? asArray(record.projects) : asArray(data);
+  return rows.filter((row): row is ProjectEntry => asRecord(row) !== null);
 }
 
 export const NEW_WORKSPACE_PATH_ERROR = "Enter a directory path.";

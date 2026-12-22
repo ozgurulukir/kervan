@@ -9,16 +9,19 @@ export interface TabBarProps {
 }
 
 export function TabBar(props: TabBarProps) {
+  // Plain navigation, not ARIA tabs: the tab pattern demands owned
+  // tabpanels and arrow-key roving, and a per-tab close button cannot
+  // be owned by a tablist (axe `aria-required-children`, #1239 a11y
+  // gate). `aria-current` carries the active state honestly.
   return (
-    <div id="tab-bar" class="tab-bar" role="tablist" aria-label="Sessions">
+    <nav id="tab-bar" class="tab-bar" aria-label="Sessions">
       <For each={props.tabs}>
         {(tab) => (
           <div class="tab" classList={{ active: tab.cwd === props.activeCwd }}>
             <button
               type="button"
               class="tab-name"
-              role="tab"
-              aria-selected={tab.cwd === props.activeCwd}
+              aria-current={tab.cwd === props.activeCwd ? "true" : undefined}
               onClick={() => props.onActivate(tab.cwd)}
             >
               {tab.label || tab.cwd.split("/").pop() || tab.cwd}
@@ -38,6 +41,6 @@ export function TabBar(props: TabBarProps) {
           </div>
         )}
       </For>
-    </div>
+    </nav>
   );
 }

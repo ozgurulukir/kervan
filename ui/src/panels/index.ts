@@ -2,9 +2,9 @@
  * Side panels public surface (#1239): SolidJS successors of the
  * legacy `gateways/web/public/{graphVisualizer,mailboxPanel,
  * projectsPanel,projectsTrust,diffPanel,livePanel,panels}.js`,
- * built only on the `Transport` seam. Cutover (serving this bundle
- * from kervan-web and retiring the legacy files) is Wave 6; until
- * then the gateway keeps serving the classic scripts.
+ * built only on the `Transport` seam. Since the #1239 cutover
+ * `kervan-web` serves this bundle from `ui/dist` and the legacy
+ * classic scripts are retired; `PanelHost` is the mounted shell.
  */
 import "./panels.css";
 export { DiffPanel } from "./DiffPanel";
@@ -23,6 +23,16 @@ export { MailboxHealthView } from "./MailboxHealthView";
 export { MailboxList } from "./MailboxList";
 export { MailboxReading, ProvenanceStrip } from "./MailboxReading";
 export { McpPanel } from "./McpPanel";
+export {
+  ModelPanel,
+  modelConfigOf,
+  modelOptionsOf,
+  CUSTOM_MODEL,
+  type ModelPanelProps,
+  type ModelConfigModel,
+  type ModelOption,
+} from "./ModelPanel";
+export { PanelHost, type PanelHostProps, type PanelDiff } from "./PanelHost";
 export { CronPanel, HistoryPanel, MemoryPanel, TasksPanel } from "./ListPanels";
 export { ProjectNewWorkspace } from "./ProjectNewWorkspace";
 export { ProjectsPanel, type ProjectsPanelProps } from "./ProjectsPanel";
@@ -51,6 +61,7 @@ export {
   projectRowModel,
   pruneCommand,
   pruneConfirmMessage,
+  projectsOf,
   removeCommand,
   removeConfirmMessage,
   quoteArg,

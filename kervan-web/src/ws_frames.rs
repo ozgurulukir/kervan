@@ -2,7 +2,7 @@
 //!
 //! Ported from the frame shapes built in `gateways/web/src/server.ts`,
 //! `wsDispatch.ts`, `wsReject.ts`, `trustCard.ts` and `orphanTurn.ts`. Field
-//! names and omission rules match `gateways/web/public/app.js` exactly; the
+//! names and omission rules match the browser client exactly; the
 //! `TS` derives feed the generated UI bindings in `ui/src/protocol/generated.ts`
 //! without reshaping the wire.
 
