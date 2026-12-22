@@ -170,7 +170,10 @@ importance and advances the same recency anchor (`last_recalled_at`) that
 `days_since_anchor` reads, so an immediate second maintenance pass is a no-op
 (two consecutive applications equal one, including for never-recalled entries).
 Prompt ranking's `decayed_score` shares that anchor and therefore does not decay
-an already-decayed stored value again.
+an already-decayed stored value again. `days_since_anchor` returns fractional
+days (`elapsed_seconds / 86400`), so a sub-daily `cleanup_interval_hours`
+(e.g. 7) decays continuously as `decay_rate^(elapsed_hours/24)` in both
+maintenance and ranking instead of skipping every pass within 24h (#1246).
 
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,
