@@ -16,7 +16,6 @@ import { describe, test } from "node:test";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SH_PATH = path.join(ROOT, "scripts/install-release.sh");
-const PS1_PATH = path.join(ROOT, "scripts/install-release.ps1");
 const SH_TEXT = fs.readFileSync(SH_PATH, "utf8");
 const VERSION = "9.9.9";
 const sha256 = (file) =>

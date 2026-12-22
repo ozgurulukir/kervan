@@ -21,8 +21,9 @@ const sha256 = (file) =>
   crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
 describe("install-release.ps1 static contract (#1278)", () => {
-  test("install-release.ps1 verifies checksums with Get-FileHash", () => {
-    assert.match(PS1_TEXT, /Get-FileHash/);
+  test("install-release.ps1 verifies checksums with raw .NET SHA-256", () => {
+    assert.match(PS1_TEXT, /System\.Security\.Cryptography\.SHA256/);
+    assert.doesNotMatch(PS1_TEXT, /\bGet-FileHash\s+-/);
     assert.match(PS1_TEXT, /SHA256SUMS\.txt/);
     assert.match(PS1_TEXT, /checksum mismatch/);
     assert.match(PS1_TEXT, /refusing to install unverified/);
@@ -47,6 +48,13 @@ function findPowerShell() {
 
 const HOST = findPowerShell();
 const psq = (p) => `'${p.replace(/'/g, "''")}'`;
+
+/** Windows PowerShell 5.1 cannot autoload System32 modules under pwsh 7's PSModulePath (#931). */
+function psEnv(extra) {
+  const env = { ...process.env, ...extra };
+  if (HOST === "powershell.exe") delete env.PSModulePath;
+  return env;
+}
 
 /** Fixture Windows release tree; returns null where the host cannot serve. */
 function makePsFixture() {
@@ -74,7 +82,7 @@ function makePsFixture() {
       "-Command",
       `Compress-Archive -Path ${psq(path.join(stage, "*"))} -DestinationPath ${psq(archivePath)}`,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: psEnv({}) },
   );
   assert.equal(zip.status, 0, zip.stderr);
   const sumsPath = path.join(relDir, "SHA256SUMS.txt");
@@ -104,12 +112,11 @@ function runPs1(fx) {
     ],
     {
       encoding: "utf8",
-      env: {
-        ...process.env,
+      env: psEnv({
         KERVAN_RELEASE_BASE_URL: fx.releases,
         KERVAN_HOME: fx.kervanHome,
         KERVAN_BIN_DIR: fx.binLink,
-      },
+      }),
     },
   );
 }

@@ -3,7 +3,7 @@
 # Downloads the versioned server archive (`kervan-<ver>-<target>-windows.zip`:
 # kervan-core.exe, kervan-team.exe, kervan-web.exe, web\ui) and
 # SHA256SUMS.txt from GitHub Releases, verifies the archive checksum with
-# Get-FileHash, and only then installs: binaries into $KERVAN_HOME\bin via a
+# raw .NET SHA-256, and only then installs: binaries into $KERVAN_HOME\bin via a
 # staged `.new` swap (with `.prev` backups), `.cmd` shims in ~/.local\bin,
 # and web\ui staged-and-swapped into $KERVAN_HOME\web\ui. No cargo or npm
 # build is needed. Fails closed: a missing archive, a missing checksum
@@ -132,7 +132,16 @@ try {
     if (-not $expected) {
         throw "install-release: SHA256SUMS.txt has no entry for $archive - refusing to install unverified bytes"
     }
-    $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Deliberately NOT Get-FileHash: when powershell.exe 5.1 is launched from a
+    # pwsh 7 context, the inherited PSModulePath hides the System32 modules and
+    # Get-FileHash fails to autoload (#931 CI). Raw .NET has no such dependency.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $actual = (-join ($sha.ComputeHash([System.IO.File]::ReadAllBytes($zipPath)) |
+            ForEach-Object { $_.ToString('X2') })).ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
     if ($actual -ne $expected) {
         throw "install-release: checksum mismatch for $archive (expected $expected, got $actual) - refusing to install"
     }
