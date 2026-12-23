@@ -15,8 +15,8 @@ use std::task::{Context, Poll};
 
 use super::super::protocol::{ApiError, ApiStreamEvent};
 use super::super::sse_framing::{
-    decode_utf8_chunk, find_sse_separator, flush_pending_bytes, join_data_lines, MAX_PENDING_BYTES,
-    MAX_SSE_FRAME_BYTES,
+    data_line_values, decode_utf8_chunk, find_sse_separator, flush_pending_bytes, join_data_lines,
+    MAX_PENDING_BYTES, MAX_SSE_FRAME_BYTES,
 };
 use super::normalize::{emit_normalized, NormalizedEvent, Normalizer};
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -77,14 +77,35 @@ impl OpenAiSseStream {
     /// delimited chunk.
     fn flush_trailing_data(&mut self) -> Vec<Result<ApiStreamEvent, ApiError>> {
         let leftover = std::mem::take(&mut self.buffer);
-        let Some(data) = join_data_lines(&leftover) else {
-            return Vec::new();
-        };
-        if data != "[DONE]" && serde_json::from_str::<Value>(&data).is_err() {
-            return Vec::new();
+        let mut out = Vec::new();
+        for payload in block_payloads(&leftover, true) {
+            out.extend(self.translate_chunk(&payload));
         }
-        self.translate_chunk(&data)
+        out
     }
+}
+
+/// Payloads to translate for one SSE block (#1303): the joined `data:`
+/// payload first; when it is not valid JSON (two complete events batched
+/// into one block), each `data:` line that is valid JSON on its own —
+/// except at EOF, where a *single* unparseable payload is a fragment cut
+/// mid-JSON and stays dropped (the #1196 fragment rule), while two or
+/// more complete lines are a batched block and still translate per-line.
+fn block_payloads(block: &str, at_eof: bool) -> Vec<String> {
+    let Some(joined) = join_data_lines(block) else {
+        return Vec::new();
+    };
+    if joined == "[DONE]" || serde_json::from_str::<Value>(&joined).is_ok() {
+        return vec![joined];
+    }
+    let valid: Vec<String> = data_line_values(block)
+        .into_iter()
+        .filter(|line| line == "[DONE]" || serde_json::from_str::<Value>(line).is_ok())
+        .collect();
+    if at_eof && valid.len() < 2 {
+        return Vec::new();
+    }
+    valid
 }
 
 impl Stream for OpenAiSseStream {
@@ -189,15 +210,26 @@ impl OpenAiSseStream {
         // SSE frames may be separated by `\n\n`, `\r\n\r\n` or `\r\r`.
         loop {
             let (end, sep_len) = find_sse_separator(&self.buffer)?;
-            let data = join_data_lines(&self.buffer[..end]);
+            // Clone the block so `translate_chunk` can borrow `self`
+            // mutably while payloads are extracted from it (#1303).
+            let block = self.buffer[..end].to_string();
             self.buffer.drain(..end + sep_len);
-            let Some(data) = data else { continue };
 
-            let mut translated = self.translate_chunk(&data).into_iter();
-            if let Some(first) = translated.next() {
-                // Queue remaining events for subsequent polls.
+            // Joined payload first; fall back to per-line translation when
+            // the joined payload is not one JSON document (#1303). Every
+            // translated event is queued; the first is returned now.
+            for payload in block_payloads(&block, true) {
+                let translated = self.translate_chunk(&payload);
                 self.pending_events.extend(translated);
+            }
+            if let Some(first) = self.pending_events.pop_front() {
                 return Some(first);
+            }
+            // Payloads that translated to nothing (e.g. `[DONE]` alone):
+            // keep scanning for the next complete block. A finished stream
+            // must still surface queued events above before ending.
+            if self.finished {
+                return None;
             }
         }
     }
