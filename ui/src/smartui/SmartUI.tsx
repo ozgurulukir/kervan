@@ -14,10 +14,10 @@ import {
   For,
   Show,
   createMemo,
-  createSignal,
   onCleanup,
   type JSX,
 } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { Card, Metrics } from "./cards";
 import { SmartUIContext, type SmartUIContextValue } from "./context";
 import { Actions, Chart, Links, List, Status } from "./data";
@@ -28,7 +28,7 @@ import { Alert, Heading, Kv, Progress, Text, Timeline } from "./primitives";
 import { Table } from "./table";
 import { Telemetry } from "./TelemetryView";
 import { DatasetStore } from "./live";
-import { cloneSpec, specRootNodes } from "./normalize";
+import { specRootNodes } from "./normalize";
 import { subst } from "./subst";
 import type { Transport } from "../transport/types";
 import type { DataDecls, SpecNode } from "./types";
@@ -131,6 +131,20 @@ function NodeList(props: { nodes: SpecNode[] }) {
   );
 }
 
+function LiveNode(props: { node: SpecNode; values: Record<string, unknown> }) {
+  // Isolate each root node's substitution memo so updating dataset A
+  // never re-runs or remounts sibling nodes bound only to dataset B.
+  const resolved = createMemo<SpecNode>(() => {
+    const out = subst(props.node, props.values);
+    return isRecord(out) ? (out as SpecNode) : props.node;
+  });
+  return (
+    <Show when={resolved()} keyed>
+      {(n) => <SmartUINode node={n} />}
+    </Show>
+  );
+}
+
 function LiveSmartUI(props: {
   spec: unknown;
   nodes: SpecNode[];
@@ -138,44 +152,38 @@ function LiveSmartUI(props: {
 }) {
   const decls = dataDecls(props.spec);
   const names = Object.keys(decls);
-  const [values, setValues] = createSignal<Record<string, unknown>>({});
+  const [values, setValues] = createStore<Record<string, unknown>>({});
+
+  // Normalize undefined to null so Solid's store does not delete the key
+  // and keep `loading()` stuck true when a gateway reply omits `body`.
+  const applyDataset = (name: string, body: unknown): void => {
+    setValues(name, reconcile(body === undefined ? null : body));
+  };
 
   const cleanups: Array<() => void> = [];
   for (const name of names) {
     const path = String(decls[name]?.path ?? "");
     cleanups.push(
       props.store.subscribe(path, (body) => {
-        setValues((prev) => ({ ...prev, [name]: body }));
+        applyDataset(name, body);
       }),
     );
     props.store
       .request(path)
       .then((snap) => {
-        setValues((prev) => ({ ...prev, [name]: snap.body }));
+        applyDataset(name, snap.body);
       })
       .catch((err: unknown) => {
-        setValues((prev) => ({
-          ...prev,
-          [name]: {
-            __error: String((err as { message?: unknown })?.message ?? err),
-          },
-        }));
+        applyDataset(name, {
+          __error: String((err as { message?: unknown })?.message ?? err),
+        });
       });
   }
   onCleanup(() => {
     for (const fn of cleanups) fn();
   });
 
-  const loading = createMemo(() => names.some((n) => !(n in values())));
-  const effective = createMemo<SpecNode[]>(() => {
-    const ctx = values();
-    if (!Object.keys(ctx).length) return props.nodes;
-    const cloned = cloneSpec(props.nodes);
-    const substituted = subst(cloned, ctx);
-    return Array.isArray(substituted)
-      ? (substituted.filter(isRecord) as SpecNode[])
-      : props.nodes;
-  });
+  const loading = createMemo(() => names.some((n) => !(n in values)));
 
   return (
     <div class="sui-root sui-live">
@@ -183,7 +191,9 @@ function LiveSmartUI(props: {
         when={!loading()}
         fallback={<div class="sui-shimmer">connecting live data…</div>}
       >
-        <For each={effective()}>{(n) => <SmartUINode node={n} />}</For>
+        <For each={props.nodes}>
+          {(n) => <LiveNode node={n} values={values} />}
+        </For>
       </Show>
     </div>
   );

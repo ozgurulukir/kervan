@@ -11,12 +11,14 @@
 import {
   For,
   Show,
+  batch,
   createEffect,
   createMemo,
   createSignal,
   onCleanup,
   useContext,
 } from "solid-js";
+import { createStore, reconcile, unwrap } from "solid-js/store";
 import { SmartUIContext } from "./context";
 import { field, str } from "./fields";
 import {
@@ -35,11 +37,29 @@ import {
   REACTION_NS,
   feedStorage,
   loadReactions,
+  reactionKey,
+  reactionValue,
   saveReactions,
-  toggleReaction,
   type ReactionValue,
 } from "./reactions";
 import type { FeedEvent, FeedFilterState, SpecNode } from "./types";
+
+export const SEEN_MAIL_MAX = 1000;
+
+/** Track a seen correlation ID with O(1) FIFO eviction; returns true if new. */
+export function recordSeenId(
+  seen: Set<string>,
+  id: string,
+  max: number = SEEN_MAIL_MAX,
+): boolean {
+  if (seen.has(id)) return false;
+  if (max > 0 && seen.size >= max) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.add(id);
+  return true;
+}
 
 export function Feed(props: { node: SpecNode }) {
   const ctx = useContext(SmartUIContext);
@@ -54,12 +74,16 @@ export function Feed(props: { node: SpecNode }) {
   });
   const [loaded, setLoaded] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  const [reactions, setReactions] = createSignal(loadReactions(feedStorage()));
+  const [reactions, setReactions] = createStore<
+    Record<string, ReactionValue | undefined>
+  >(loadReactions(feedStorage()));
 
   const applyBody = (body: unknown): void => {
-    setRows((prev) => mergeFeedRows(prev, body, FEED_MAX_ROWS));
-    setLoaded(true);
-    setFailed(false);
+    batch(() => {
+      setRows((prev) => mergeFeedRows(prev, body, FEED_MAX_ROWS));
+      setLoaded(true);
+      setFailed(false);
+    });
   };
 
   let pollTimer: unknown = null;
@@ -76,8 +100,10 @@ export function Feed(props: { node: SpecNode }) {
         .refresh(FEED_PATH, { tail: FEED_MAX_ROWS })
         .then((snap) => applyBody(snap.body))
         .catch(() => {
-          setFailed(true);
-          setLoaded(true);
+          batch(() => {
+            setFailed(true);
+            setLoaded(true);
+          });
         });
     };
     poll();
@@ -88,14 +114,16 @@ export function Feed(props: { node: SpecNode }) {
       off();
     });
   } else {
-    setFailed(true);
-    setLoaded(true);
+    batch(() => {
+      setFailed(true);
+      setLoaded(true);
+    });
   }
 
   if (reactionsOn()) {
     const onStorage = (e: StorageEvent): void => {
       if (e.key && e.key !== REACTION_NS) return;
-      setReactions(loadReactions(feedStorage()));
+      setReactions(reconcile(loadReactions(feedStorage())));
     };
     window.addEventListener("storage", onStorage);
     offStorage = () => window.removeEventListener("storage", onStorage);
@@ -107,9 +135,12 @@ export function Feed(props: { node: SpecNode }) {
   });
 
   const onReact = (key: string, value: ReactionValue): void => {
-    const next = toggleReaction(reactions(), key, value);
-    setReactions(next);
-    saveReactions(feedStorage(), REACTION_NS, next);
+    if (!key) return;
+    const want = reactionValue(value);
+    if (!want) return;
+    const nextVal = reactions[key] === want ? undefined : want;
+    setReactions(key, nextVal);
+    saveReactions(feedStorage(), REACTION_NS, unwrap(reactions));
   };
 
   const view = createMemo(() => feedView(rows(), filter()));
@@ -137,8 +168,7 @@ export function Feed(props: { node: SpecNode }) {
     for (const ev of win()) {
       if (ev.kind === "mailbox.delivered" && ev.correlation_id) {
         const id = String(ev.correlation_id);
-        if (!seenMail.has(id)) {
-          seenMail.add(id);
+        if (recordSeenId(seenMail, id)) {
           fresh.push(id);
         }
       }
@@ -247,7 +277,7 @@ export function Feed(props: { node: SpecNode }) {
                     <FeedRow
                       ev={ev}
                       reactionsOn={reactionsOn()}
-                      map={reactions()}
+                      reaction={reactions[reactionKey(ev)]}
                       onReact={onReact}
                     />
                   )}

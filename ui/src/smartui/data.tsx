@@ -5,7 +5,7 @@
  * differs per surface, so it is never hard-wired to a transport frame).
  * The chart is pure CSS bars with a text alternative for screen readers.
  */
-import { For, Show, useContext } from "solid-js";
+import { For, Show, createMemo, useContext } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { chartBarHeight } from "./chart";
 import { arr, field, recItems, str } from "./fields";
@@ -25,9 +25,10 @@ const STATUS_ICONS: Record<string, string> = {
 };
 
 export function Status(props: { node: SpecNode }) {
+  const items = createMemo(() => recItems(props.node, "items"));
   return (
     <div class="sui-status">
-      <For each={recItems(props.node, "items")}>
+      <For each={items()}>
         {(s) => {
           const raw = typeof s.state === "string" ? s.state.toLowerCase() : "";
           const state = (STATUS_STATES as readonly string[]).includes(raw)
@@ -51,12 +52,13 @@ export function Status(props: { node: SpecNode }) {
 }
 
 export function List(props: { node: SpecNode }) {
+  const items = createMemo(() => arr(field(props.node, "items")));
   return (
     <Dynamic
       component={field(props.node, "ordered") ? "ol" : "ul"}
       class="sui-list"
     >
-      <For each={arr(field(props.node, "items"))}>
+      <For each={items()}>
         {(it) => {
           const o =
             it && typeof it === "object" && !Array.isArray(it)
@@ -82,9 +84,10 @@ export function List(props: { node: SpecNode }) {
 }
 
 export function Links(props: { node: SpecNode }) {
+  const items = createMemo(() => recItems(props.node, "items"));
   return (
     <div class="sui-links">
-      <For each={recItems(props.node, "items")}>
+      <For each={items()}>
         {(l) => (
           <a
             class="sui-chip"
@@ -102,9 +105,10 @@ export function Links(props: { node: SpecNode }) {
 
 export function Actions(props: { node: SpecNode }) {
   const ctx = useContext(SmartUIContext);
+  const items = createMemo(() => recItems(props.node, "items"));
   return (
     <div class="sui-actions">
-      <For each={recItems(props.node, "items")}>
+      <For each={items()}>
         {(a) => (
           <button
             type="button"

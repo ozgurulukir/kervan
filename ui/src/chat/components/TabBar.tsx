@@ -1,4 +1,4 @@
-import { For } from "solid-js";
+import { For, createSelector } from "solid-js";
 import { IconClose } from "../../components/Icons";
 import type { ChatTab } from "../types";
 
@@ -23,23 +23,21 @@ function tabInitial(label: string): string {
 }
 
 export function TabBar(props: TabBarProps) {
+  const isSelected = createSelector(() => props.activeCwd);
   return (
     <nav id="tab-bar" class="tab-bar" aria-label="Sessions">
       <For each={props.tabs}>
         {(tab) => {
           const label = () => tabLabel(tab);
           return (
-            <div
-              class="tab"
-              classList={{ active: tab.cwd === props.activeCwd }}
-            >
+            <div class="tab" classList={{ active: isSelected(tab.cwd) }}>
               <span class="tab-badge" aria-hidden="true">
                 {tabInitial(label())}
               </span>
               <button
                 type="button"
                 class="tab-name"
-                aria-current={tab.cwd === props.activeCwd ? "true" : undefined}
+                aria-current={isSelected(tab.cwd) ? "true" : undefined}
                 onClick={() => props.onActivate(tab.cwd)}
               >
                 {label()}

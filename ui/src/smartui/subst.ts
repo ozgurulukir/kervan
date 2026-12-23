@@ -59,7 +59,20 @@ export function substInline(str: unknown, data: unknown): string {
  */
 export function subst(node: unknown, ctx: SubstContext): unknown {
   if (typeof node === "string") return substString(substInline(node, ctx), ctx);
-  if (Array.isArray(node)) return node.map((n) => subst(n, ctx));
+  if (Array.isArray(node)) {
+    let out: unknown[] | null = null;
+    for (let i = 0; i < node.length; i++) {
+      const prev = node[i];
+      const next = subst(prev, ctx);
+      if (next !== prev) {
+        if (!out) out = node.slice(0, i);
+        out.push(next);
+      } else if (out) {
+        out.push(prev);
+      }
+    }
+    return out ?? node;
+  }
   if (node && typeof node === "object") {
     const rec = node as Record<string, unknown>;
     const keys = Object.keys(rec);
@@ -71,9 +84,22 @@ export function subst(node: unknown, ctx: SubstContext): unknown {
       const fallback = COLLECTION_REF.test(String(rec.$ref)) ? [] : "—";
       return rec.$default !== undefined ? rec.$default : fallback;
     }
-    const out: Record<string, unknown> = {};
-    for (const k of keys) out[k] = subst(rec[k], ctx);
-    return out;
+    let out: Record<string, unknown> | null = null;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const prev = rec[k];
+      const next = subst(prev, ctx);
+      if (next !== prev) {
+        if (!out) {
+          out = {};
+          for (let j = 0; j < i; j++) out[keys[j]] = rec[keys[j]];
+        }
+        out[k] = next;
+      } else if (out) {
+        out[k] = prev;
+      }
+    }
+    return out ?? node;
   }
   return node;
 }

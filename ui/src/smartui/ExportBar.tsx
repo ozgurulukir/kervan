@@ -50,7 +50,7 @@ export function ExportBar(props: {
   };
   return (
     <div class="sui-export">
-      <For each={[...props.formats]}>
+      <For each={props.formats}>
         {(format) => {
           const csv = format === "csv";
           return (
