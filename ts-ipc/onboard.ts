@@ -430,9 +430,14 @@ export function question(
       return;
     }
     let settled = false;
+    const cleanup = () => {
+      io.input.removeListener("end", onEof);
+      rl.removeListener("close", onEof);
+    };
     const onEof = () => {
       if (!settled) {
         settled = true;
+        cleanup();
         rl.close();
         reject(new Error("Input closed (EOF) while waiting for an answer"));
       }
@@ -441,7 +446,7 @@ export function question(
     rl.once("close", onEof);
     rl.question(`${prompt}${suffix}: `, (answer) => {
       settled = true;
-      io.input.removeListener("end", onEof);
+      cleanup();
       rl.close();
       const trimmed = answer.trim();
       resolve(trimmed === "" ? fallback : trimmed);

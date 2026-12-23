@@ -40,8 +40,8 @@ pub fn handle(args: &[String]) -> i32 {
             run_list(&config_path);
             0
         }
-        Some("revoke") => match run_revoke(&config_path, &args[1..]) {
-            Ok(Some(entry)) => {
+        Some("revoke") => match execute_revoke(&config_path, &args[1..]) {
+            Ok((_, Some(entry))) => {
                 let feed = kervan_core::mesh::events_feed::init_global_default();
                 trust::emit_to(Some(feed), trust::revoked_event(&entry));
                 println!(
@@ -51,11 +51,8 @@ pub fn handle(args: &[String]) -> i32 {
                 );
                 0
             }
-            Ok(None) => {
-                eprintln!(
-                    "trust revoke: no matching entry for '{}'",
-                    args[1..].join(" ")
-                );
+            Ok((target, None)) => {
+                eprintln!("{}", format_revoke_not_found(&target));
                 1
             }
             Err(message) => {
@@ -193,13 +190,26 @@ fn parse_revoke_args(args: &[String]) -> Result<String, String> {
     target.ok_or_else(|| "trust revoke: a path or sha256 digest is required".to_string())
 }
 
+fn format_revoke_not_found(target: &str) -> String {
+    format!("trust revoke: no matching entry for '{target}'")
+}
+
+fn execute_revoke(
+    config_path: &Path,
+    args: &[String],
+) -> Result<(String, Option<trust::TrustedWorkspace>), String> {
+    let target = parse_revoke_args(args)?;
+    let removed =
+        trust::revoke_from(config_path, &target).map_err(|e| format!("trust revoke: {e}"))?;
+    Ok((target, removed))
+}
+
 /// Revoke by path or digest; `Ok(None)` = no matching entry.
 pub fn run_revoke(
     config_path: &Path,
     args: &[String],
 ) -> Result<Option<trust::TrustedWorkspace>, String> {
-    let target = parse_revoke_args(args)?;
-    trust::revoke_from(config_path, &target).map_err(|e| format!("trust revoke: {e}"))
+    execute_revoke(config_path, args).map(|(_, removed)| removed)
 }
 
 #[cfg(test)]
@@ -318,6 +328,7 @@ mod tests {
             assert!(err.contains("--scope requires a value"), "{err}");
         }
     }
+
     #[test]
     fn revoke_accepts_plain_path_and_digest() {
         assert_eq!(
@@ -349,5 +360,19 @@ mod tests {
         assert!(err.contains("required"), "{err}");
         let err = parse_revoke_args(&["--".to_string()]).unwrap_err();
         assert!(err.contains("required"), "{err}");
+    }
+
+    #[test]
+    fn revoke_not_found_formats_parsed_target_without_separator() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        let (target, removed) =
+            execute_revoke(&cfg_path, &["--".to_string(), "--missing".to_string()]).unwrap();
+        assert!(removed.is_none());
+        assert_eq!(target, "--missing");
+        assert_eq!(
+            format_revoke_not_found(&target),
+            "trust revoke: no matching entry for '--missing'"
+        );
     }
 }

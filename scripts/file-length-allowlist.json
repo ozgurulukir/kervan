@@ -632,8 +632,8 @@
     "reason": "write-boundary remedy names the default temp scratch boundary (#1082)"
   },
   "kervan-core/src/trust_cli.rs": {
-    "max": 353,
-    "reason": "strict positive-int parsing and trust revoke -- handling with tests (#1308)"
+    "max": 378,
+    "reason": "print parsed target on revoke not-found with regression test (#1308)"
   },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,
@@ -704,8 +704,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 840,
-    "reason": "question() EOF rejection instead of hang (#1311 review N2)"
+    "max": 845,
+    "reason": "remove both EOF listeners on question() settlement (#1311)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 398,
