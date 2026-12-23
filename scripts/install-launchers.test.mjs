@@ -252,8 +252,14 @@ describe("install.sh launchers and systemd guard", () => {
     );
     const webWrapper = fs.readFileSync(webSurface, "utf8");
     assert.ok(
-      webWrapper.includes("KERVAN_WEB_DEFAULT_ROOTS"),
-      "wrapper must pin the launcher-default rung",
+      webWrapper.includes(
+        'export KERVAN_WEB_DEFAULT_ROOTS="${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"',
+      ),
+      "wrapper must defer $HOME expansion to runtime",
+    );
+    assert.ok(
+      !webWrapper.includes(fixture.home),
+      "wrapper must not bake the install-time HOME path",
     );
     assert.ok(
       webWrapper.includes(path.join(fixture.installDir, "bin", "kervan-web")),
@@ -264,6 +270,37 @@ describe("install.sh launchers and systemd guard", () => {
       snapshot(fixture.home),
       homeBefore,
       "the installer changed a file under HOME",
+    );
+  });
+
+  test("kervan-web wrapper resolves a changed runtime HOME (#1320)", () => {
+    const fixture = makeFixture();
+    runInstaller(fixture);
+    const webBinary = path.join(fixture.installDir, "bin", "kervan-web");
+    fs.writeFileSync(
+      webBinary,
+      '#!/bin/sh\necho "$KERVAN_WEB_DEFAULT_ROOTS"\n',
+      { mode: 0o755 },
+    );
+    const webSurface = path.join(fixture.binDir, "kervan-web");
+    const envWithRuntimeHome = { ...process.env, HOME: "/runtime/home" };
+    delete envWithRuntimeHome.KERVAN_WEB_DEFAULT_ROOTS;
+    assert.equal(
+      execFileSync(webSurface, [], {
+        env: envWithRuntimeHome,
+        encoding: "utf8",
+      }),
+      "/runtime/home\n",
+    );
+    assert.equal(
+      execFileSync(webSurface, [], {
+        env: {
+          ...envWithRuntimeHome,
+          KERVAN_WEB_DEFAULT_ROOTS: "/explicit/root",
+        },
+        encoding: "utf8",
+      }),
+      "/explicit/root\n",
     );
   });
 

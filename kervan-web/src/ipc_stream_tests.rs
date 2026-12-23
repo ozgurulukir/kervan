@@ -9,7 +9,7 @@ use std::time::Duration;
 #[tokio::test]
 async fn notifications_stream_while_a_request_is_pending() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("kervan.sock");
+    let socket = dir.path().join("kervan-web-stream-notifications.sock");
     let listener = kervan_core::platform::ipc::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
         let stream = kervan_core::platform::ipc::accept(&listener).await.unwrap();
@@ -68,7 +68,7 @@ async fn notifications_stream_while_a_request_is_pending() {
 #[tokio::test]
 async fn timed_out_request_is_forgotten() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("kervan.sock");
+    let socket = dir.path().join("kervan-web-stream-timeout.sock");
     let listener = kervan_core::platform::ipc::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
         let stream = kervan_core::platform::ipc::accept(&listener).await.unwrap();

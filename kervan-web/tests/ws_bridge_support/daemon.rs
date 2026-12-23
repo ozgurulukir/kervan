@@ -4,9 +4,11 @@ use kervan_core::ipc::protocol::{JsonRpcMessage, JsonRpcRequest, JSONRPC_SESSION
 use kervan_core::ipc::server::IpcServer;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
+
+static DAEMON_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -47,7 +49,8 @@ impl Drop for FakeDaemon {
 
 impl FakeDaemon {
     pub async fn start(runtime: &Path, workspace: &Path) -> Self {
-        let socket = runtime.join("kervan.sock");
+        let id = DAEMON_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let socket = runtime.join(format!("kervan-ws-bridge-{}-{id}.sock", std::process::id()));
         let server = IpcServer::bind(&socket).await.expect("bind fake daemon");
         let logs = Arc::new(Logs::default());
         let meta = json!({

@@ -1,6 +1,7 @@
 use super::{
-    detect_stale_causes, iso8601, modified_at, newer_sources, newest_mtime_under, watch_roots_line,
-    BuildIdentity, StaleCause, StalenessWatch, MAX_NAMED_FILES,
+    detect_stale_causes, iso8601, modified_at, newer_sources, newer_sources_bounded,
+    newest_mtime_under, newest_mtime_under_bounded, watch_roots_line, BuildIdentity, StaleCause,
+    StalenessWatch, MAX_NAMED_FILES,
 };
 use std::fs::{self, File, FileTimes};
 use std::path::Path;
@@ -273,4 +274,38 @@ fn mixed_source_and_exe_causes_keep_both_instructions() {
         warning.contains("Rebuild and restart kervan-web"),
         "{warning}"
     );
+}
+
+#[test]
+fn staleness_walks_stop_at_depth_and_entry_caps() {
+    // Depth cap: file at depth 0 is visible; file at depth 2 is skipped when max_depth=1.
+    let dir = tempfile::tempdir().unwrap();
+    let d1 = dir.path().join("d1");
+    let d2 = d1.join("d2");
+    fs::create_dir_all(&d2).unwrap();
+    let shallow_time = started_at() + Duration::from_secs(1);
+    let deep_time = started_at() + Duration::from_secs(99);
+    stamp(&dir.path().join("shallow.rs"), shallow_time);
+    stamp(&d2.join("deep.rs"), deep_time);
+
+    let found = newer_sources_bounded(dir.path(), started_at(), 1, 100);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file_name().unwrap(), "shallow.rs");
+    assert_eq!(
+        newest_mtime_under_bounded(dir.path(), 1, 100),
+        Some(shallow_time)
+    );
+
+    // Entry cap: only the first max_entries entries are inspected without stalling.
+    let wide = tempfile::tempdir().unwrap();
+    for i in 0..10 {
+        stamp(
+            &wide.path().join(format!("{i:02}.rs")),
+            started_at() + Duration::from_secs(i + 1),
+        );
+    }
+    let capped_sources = newer_sources_bounded(wide.path(), started_at(), 4, 3);
+    assert_eq!(capped_sources.len(), 3);
+    assert!(newest_mtime_under_bounded(wide.path(), 4, 3).is_some());
+    assert!(newest_mtime_under_bounded(wide.path(), 4, 0).is_none());
 }

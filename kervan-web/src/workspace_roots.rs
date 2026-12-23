@@ -137,48 +137,58 @@ pub fn resolve_allowed_roots(
     input: &ResolveAllowedRootsInput<'_>,
     warn: &dyn Fn(&str),
 ) -> (Vec<PathBuf>, RootsSource) {
-    let (candidates, source): (Vec<String>, RootsSource) =
-        if let Some(raw) = non_blank(input.cli_roots) {
-            (split_csv(raw), RootsSource::Cli)
-        } else if let Some(raw) = non_blank(input.env_raw) {
-            (split_csv(raw), RootsSource::Env)
-        } else if let Some(cfg) = config_candidates(input.config_roots) {
-            (cfg, RootsSource::Config)
-        } else if let Some(raw) = non_blank(input.launcher_default_raw) {
-            (split_csv(raw), RootsSource::LauncherDefault)
-        } else if fallback_cwd_unusable(input.fallback_cwd, input.state_root.as_deref()) {
-            match &input.home {
-                Some(home) => {
-                    warn(&format!(
-                        "gateway cwd {} is inside the Kervan state root or unusable as a \
-                         workspace root; substituting operator home {} (#1298)",
-                        input.fallback_cwd.display(),
-                        home.display()
-                    ));
-                    (
-                        vec![home.to_string_lossy().into_owned()],
-                        RootsSource::HomeSubstituted,
-                    )
-                }
-                None => {
-                    warn(&format!(
-                        "gateway cwd {} is inside the Kervan state root or unusable as a \
-                         workspace root and no operator home is known; keeping it (#1298)",
-                        input.fallback_cwd.display()
-                    ));
-                    (
-                        vec![input.fallback_cwd.to_string_lossy().into_owned()],
-                        RootsSource::Cwd,
-                    )
-                }
-            }
+    let pick = |candidates: Vec<String>, source| (canonicalize_entries(&candidates, warn), source);
+    let env_val = |value: Option<&str>, name: &str, next: &str| {
+        if value.is_some_and(|v| v.trim().is_empty()) {
+            warn(&format!(
+                "{name} is set but blank/whitespace-only; ignoring and falling through to {next}"
+            ));
+            None
         } else {
-            (
-                vec![input.fallback_cwd.to_string_lossy().into_owned()],
-                RootsSource::Cwd,
-            )
-        };
-    (canonicalize_entries(&candidates, warn), source)
+            value.map(split_csv)
+        }
+    };
+    if let Some(raw) = non_blank(input.cli_roots) {
+        return pick(split_csv(raw), RootsSource::Cli);
+    }
+    if let Some(entries) = env_val(
+        input.env_raw,
+        ALLOWED_ROOTS_ENV,
+        "config/launcher-default/cwd",
+    ) {
+        return pick(entries, RootsSource::Env);
+    }
+    if let Some(cfg) = config_candidates(input.config_roots) {
+        return pick(cfg, RootsSource::Config);
+    }
+    if let Some(entries) = env_val(
+        input.launcher_default_raw,
+        DEFAULT_ROOTS_ENV,
+        "guarded cwd/home fallback",
+    ) {
+        return pick(entries, RootsSource::LauncherDefault);
+    }
+    if fallback_cwd_unusable(input.fallback_cwd, input.state_root.as_deref()) {
+        if let Some(home) = &input.home {
+            warn(&format!(
+                "gateway cwd {} is inside the Kervan state root or unusable as a workspace root; substituting operator home {} (#1298)",
+                input.fallback_cwd.display(),
+                home.display()
+            ));
+            return pick(
+                vec![home.to_string_lossy().into_owned()],
+                RootsSource::HomeSubstituted,
+            );
+        }
+        warn(&format!(
+            "gateway cwd {} is inside the Kervan state root or unusable as a workspace root and no operator home is known; keeping it (#1298)",
+            input.fallback_cwd.display()
+        ));
+    }
+    pick(
+        vec![input.fallback_cwd.to_string_lossy().into_owned()],
+        RootsSource::Cwd,
+    )
 }
 
 /// Unified comparison form: strip Windows verbatim prefix, `\` → `/`, trim
@@ -268,7 +278,7 @@ pub fn resolve_gateway_roots(
     fallback_cwd: &Path,
     warn: &dyn Fn(&str),
 ) -> (Vec<PathBuf>, RootsSource) {
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let env = |name: &str| std::env::var(name).ok();
     resolve_allowed_roots(
         &ResolveAllowedRootsInput {
             cli_roots: parse_allowed_roots_flag(args).as_deref(),

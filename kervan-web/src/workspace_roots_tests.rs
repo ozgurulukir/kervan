@@ -321,3 +321,61 @@ fn normal_cwd_stays_cwd_and_launcher_default_still_wins() {
     assert_eq!(roots, vec![canon(&default)]);
     assert_eq!(source.as_str(), "launcher-default");
 }
+
+#[test]
+fn blank_env_roots_warn_and_fall_through() {
+    let dir = scratch();
+    let default = mkdir(dir.path(), "default");
+    let fallback = mkdir(dir.path(), "fallback");
+    let def_s = default.to_string_lossy().to_string();
+
+    let warnings = std::cell::RefCell::new(Vec::new());
+    let warn = |m: &str| warnings.borrow_mut().push(m.to_owned());
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: Some("   "),
+            config_roots: &[],
+            launcher_default_raw: Some(&def_s),
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &warn,
+    );
+    assert_eq!(roots, vec![canon(&default)]);
+    assert_eq!(source, RootsSource::LauncherDefault);
+    assert_eq!(warnings.borrow().len(), 1);
+    assert!(
+        warnings.borrow()[0].contains(ALLOWED_ROOTS_ENV),
+        "{:?}",
+        warnings.borrow()
+    );
+
+    warnings.borrow_mut().clear();
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &[],
+            launcher_default_raw: Some("  \t "),
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &warn,
+    );
+    assert_eq!(roots, vec![canon(&fallback)]);
+    assert_eq!(source, RootsSource::Cwd);
+    assert_eq!(warnings.borrow().len(), 1);
+    assert!(
+        warnings.borrow()[0].contains(DEFAULT_ROOTS_ENV),
+        "{:?}",
+        warnings.borrow()
+    );
+    assert!(
+        warnings.borrow()[0].contains("guarded cwd/home fallback"),
+        "{:?}",
+        warnings.borrow()
+    );
+}

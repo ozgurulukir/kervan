@@ -117,7 +117,7 @@ bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
 rm -f "$BIN_DIR/kervan-web"
 cat > "$BIN_DIR/kervan-web" << EOF
 #!/bin/sh
-export KERVAN_WEB_DEFAULT_ROOTS="\${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"
+export KERVAN_WEB_DEFAULT_ROOTS="\${KERVAN_WEB_DEFAULT_ROOTS:-\$HOME}"
 exec "$INSTALL_DIR/bin/kervan-web" "\$@"
 EOF
 chmod 0755 "$BIN_DIR/kervan-web"
