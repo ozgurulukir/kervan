@@ -234,15 +234,25 @@ describe("install.sh launchers and systemd guard", () => {
       );
     }
     // Since #1235 the web gateway is the Rust binary installed in the
-    // destination, and the only `kervan-web` surface is its symlink.
+    // destination. #1298: the bin-dir surface is a wrapper script (not a
+    // symlink) that pins KERVAN_WEB_DEFAULT_ROOTS to $HOME so the
+    // launcher-default rung resolves on a fresh install.
     const webBinary = path.join(fixture.installDir, "bin", "kervan-web");
-    const webLink = path.join(fixture.binDir, "kervan-web");
+    const webSurface = path.join(fixture.binDir, "kervan-web");
     assert.ok(fs.existsSync(webBinary), "kervan-web binary was not installed");
     assert.ok(
-      fs.lstatSync(webLink).isSymbolicLink(),
-      "kervan-web symlink missing",
+      !fs.lstatSync(webSurface).isSymbolicLink(),
+      "kervan-web surface must be the wrapper script, not a symlink",
     );
-    assert.equal(fs.realpathSync(webLink), fs.realpathSync(webBinary));
+    const webWrapper = fs.readFileSync(webSurface, "utf8");
+    assert.ok(
+      webWrapper.includes("KERVAN_WEB_DEFAULT_ROOTS"),
+      "wrapper must pin the launcher-default rung",
+    );
+    assert.ok(
+      webWrapper.includes(path.join(fixture.installDir, "bin", "kervan-web")),
+      "wrapper must exec the installed binary",
+    );
 
     assert.deepEqual(
       snapshot(fixture.home),

@@ -71,30 +71,111 @@ pub struct ResolveAllowedRootsInput<'a> {
     pub config_roots: &'a [String],
     pub launcher_default_raw: Option<&'a str>,
     pub fallback_cwd: &'a Path,
+    /// Operator home for the cwd-fallback substitution (#1298); `None`
+    /// disables substitution (tests inject a tempdir home).
+    pub home: Option<PathBuf>,
+    /// Canonical state root the cwd must not sit inside (#1298).
+    pub state_root: Option<PathBuf>,
 }
 
-/// Precedence: CLI flag > env > config > launcher default > `[fallback_cwd]`.
+/// Which ladder rung produced the effective roots. The token is logged on
+/// the `[web] Allowed workspace roots:` boot line so a fresh install's
+/// fall-through (cwd or home-substituted) is visible instead of silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootsSource {
+    Cli,
+    Env,
+    Config,
+    LauncherDefault,
+    Cwd,
+    HomeSubstituted,
+}
+
+impl RootsSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Env => "env",
+            Self::Config => "config",
+            Self::LauncherDefault => "launcher-default",
+            Self::Cwd => "cwd",
+            Self::HomeSubstituted => "home-substituted",
+        }
+    }
+}
+
+/// True when the cwd fallback is unusable as a workspace root (#1298): it
+/// sits inside the Kervan state root, or it does not resolve at all
+/// (deleted cwd, the `.` sentinel `main.rs` uses when `current_dir` fails).
+pub fn fallback_cwd_unusable(cwd: &Path, state_root: Option<&Path>) -> bool {
+    let canonical = canonicalize_path(cwd);
+    let Some(canonical) = canonical else {
+        return true;
+    };
+    state_root.is_some_and(|root| is_within_root(&canonical, root, cfg!(windows)))
+        || is_sensitive_workspace(&canonical, state_root)
+}
+
+/// Precedence: CLI flag > env > config > launcher default > cwd fallback.
+/// The cwd rung is guarded (#1298): an unusable cwd (inside the state
+/// root, sensitive, or unresolvable) is replaced by the operator home when
+/// one is known — a fresh install launched from `~/.kervan` must not admit
+/// the state root as its workspace. Substitution is warned; without a home
+/// the cwd stands (fail-closed canonicalization still applies downstream).
 pub fn resolve_allowed_roots(
     input: &ResolveAllowedRootsInput<'_>,
     warn: &dyn Fn(&str),
-) -> Vec<PathBuf> {
-    let candidates: Vec<String> = if let Some(raw) = non_blank(input.cli_roots) {
-        split_csv(raw)
-    } else if let Some(raw) = non_blank(input.env_raw) {
-        split_csv(raw)
-    } else if !input.config_roots.is_empty() {
-        input
-            .config_roots
-            .iter()
-            .map(|r| r.trim().to_owned())
-            .filter(|r| !r.is_empty())
-            .collect()
-    } else if let Some(raw) = non_blank(input.launcher_default_raw) {
-        split_csv(raw)
-    } else {
-        vec![input.fallback_cwd.to_string_lossy().into_owned()]
-    };
-    canonicalize_entries(&candidates, warn)
+) -> (Vec<PathBuf>, RootsSource) {
+    let (candidates, source): (Vec<String>, RootsSource) =
+        if let Some(raw) = non_blank(input.cli_roots) {
+            (split_csv(raw), RootsSource::Cli)
+        } else if let Some(raw) = non_blank(input.env_raw) {
+            (split_csv(raw), RootsSource::Env)
+        } else if !input.config_roots.is_empty() {
+            (
+                input
+                    .config_roots
+                    .iter()
+                    .map(|r| r.trim().to_owned())
+                    .filter(|r| !r.is_empty())
+                    .collect(),
+                RootsSource::Config,
+            )
+        } else if let Some(raw) = non_blank(input.launcher_default_raw) {
+            (split_csv(raw), RootsSource::LauncherDefault)
+        } else if fallback_cwd_unusable(input.fallback_cwd, input.state_root.as_deref()) {
+            match &input.home {
+                Some(home) => {
+                    warn(&format!(
+                        "gateway cwd {} is inside the Kervan state root or unusable as a \
+                         workspace root; substituting operator home {} (#1298)",
+                        input.fallback_cwd.display(),
+                        home.display()
+                    ));
+                    (
+                        vec![home.to_string_lossy().into_owned()],
+                        RootsSource::HomeSubstituted,
+                    )
+                }
+                None => {
+                    warn(&format!(
+                        "gateway cwd {} is inside the Kervan state root or unusable as a \
+                         workspace root and no operator home is known; keeping it (#1298)",
+                        input.fallback_cwd.display()
+                    ));
+                    (
+                        vec![input.fallback_cwd.to_string_lossy().into_owned()],
+                        RootsSource::Cwd,
+                    )
+                }
+            }
+        } else {
+            (
+                vec![input.fallback_cwd.to_string_lossy().into_owned()],
+                RootsSource::Cwd,
+            )
+        };
+    (canonicalize_entries(&candidates, warn), source)
 }
 
 /// Unified comparison form: strip Windows verbatim prefix, `\` → `/`, trim
@@ -174,13 +255,16 @@ pub fn outside_roots_frame_message(allowed_roots: &[PathBuf]) -> String {
     )
 }
 
-/// Production resolver: reads the real knobs and falls back to `cwd`.
+/// Production resolver: reads the real knobs and falls back to `cwd`
+/// (guarded, #1298). The home comes from `brand_home::user_home_opt()` —
+/// the operator's real home, never an inline `HOME` join — and the state
+/// root from `kervan_state_root_opt()`, the single source of truth.
 pub fn resolve_gateway_roots(
     args: &[String],
     config_roots: &[String],
     fallback_cwd: &Path,
     warn: &dyn Fn(&str),
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, RootsSource) {
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
     resolve_allowed_roots(
         &ResolveAllowedRootsInput {
@@ -189,6 +273,8 @@ pub fn resolve_gateway_roots(
             config_roots,
             launcher_default_raw: env(DEFAULT_ROOTS_ENV).as_deref(),
             fallback_cwd,
+            home: kervan_core::brand_home::user_home_opt(),
+            state_root: kervan_state_root_opt(),
         },
         warn,
     )
