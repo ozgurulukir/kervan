@@ -698,6 +698,18 @@ describe("SmartUI text degradation (#889)", () => {
       assert.doesNotMatch(out, /\{"type"/);
     });
 
+    it("handles pathological openers linearly and preserves non-smartui tokens", () => {
+      const manyTabs = "```smartui" + "\t".repeat(50_000);
+      assert.equal(replaceSmartuiFences(manyTabs), manyTabs);
+      const manyOpeners = "```smartui\n".repeat(10_000);
+      assert.equal(replaceSmartuiFences(manyOpeners), FALLBACK);
+      const similarLang = '```smartui2\n{"type":"text","text":"raw"}\n```';
+      assert.equal(replaceSmartuiFences(similarLang), similarLang);
+      const crlf =
+        'before\r\n```smartui\r\n{"type":"text","text":"ok"}\r\n```\r\nafter';
+      assert.equal(replaceSmartuiFences(crlf), "before\r\nok\r\nafter");
+    });
+
     it("the stream filter emits prose immediately and never tears a fence", () => {
       const out: string[] = [];
       const filter = createSmartuiStreamFilter((t) => out.push(t));

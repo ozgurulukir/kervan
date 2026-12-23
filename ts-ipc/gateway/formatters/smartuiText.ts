@@ -3,9 +3,11 @@
  *
  * Only the Kervan web gateway renders rich UI. Every other surface (CLI,
  * Telegram, Feishu, WhatsApp) calls `replaceSmartuiFences` on the whole message
- * so the raw JSON never reaches the user. Pure and dependency-free: no imports,
- * no DOM, no Node APIs, so the same summary is produced everywhere.
+ * so the raw JSON never reaches the user. Pure and dependency-free: no DOM,
+ * no Node APIs, so the same summary is produced everywhere.
  */
+
+import { scanSmartuiFences } from "./smartuiFence.js";
 
 const SMARTUI_FALLBACK =
   "[SmartUI panel — renders only in the Kervan web gateway]";
@@ -18,9 +20,7 @@ const HEADING_LEVELS = new Set([1, 2, 3, 4, 5, 6]);
 // never mean raw JSON on one surface and components on another. A fence
 // closes only at line start (CommonMark), never at an inline triple-backtick,
 // which would truncate the body into fragments.
-const FENCE =
-  /```smartui(?:[ \t]+[^\n]*)?[ \t]*\r?\n([\s\S]*?)\n[ \t]*```(?=[ \t]*\r?\n|$)/g;
-const UNCLOSED_FENCE = /```smartui(?:[ \t]+[^\n]*)?[ \t]*\r?\n([\s\S]*)$/;
+// Pure and dependency-free: only imports the sibling linear-time fence scanner.
 
 type Node = Record<string, unknown>;
 
@@ -292,9 +292,5 @@ function convertFence(body: string): string {
 
 /** Replace every non-web ```smartui fence in `text` with a readable text summary. */
 export function replaceSmartuiFences(text: string): string {
-  if (!text.includes("```smartui")) return text;
-  const closed = text.replace(FENCE, (_match, body: string) =>
-    convertFence(body),
-  );
-  return closed.replace(UNCLOSED_FENCE, SMARTUI_FALLBACK);
+  return scanSmartuiFences(text, convertFence, SMARTUI_FALLBACK);
 }

@@ -20,6 +20,10 @@ on:
       - "Cargo.lock"
       - ".github/workflows/desktop.yml"
 
+# Least privilege by default; jobs that need more declare it explicitly.
+permissions:
+  contents: read
+
 jobs:
   build:
     name: "Desktop (${{ matrix.os }})"
