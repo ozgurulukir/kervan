@@ -37,7 +37,7 @@
 //! let ready = scheduler.get_ready_nodes(&completed, 3);
 //! ```
 
-use petgraph::algo::{has_path_connecting, is_cyclic_directed};
+use petgraph::algo::tarjan_scc;
 use petgraph::stable_graph::{NodeIndex, StableDiGraph};
 use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use petgraph::Direction;
@@ -536,27 +536,11 @@ impl DagScheduler {
         Ok(())
     }
 
-    /// Detect cycles in the DAG using petgraph algorithms.
+    /// Detect cycles in the DAG using Tarjan's SCC algorithm in O(V + E).
     fn detect_cycles(&self) -> Result<(), SchedulerError> {
-        if !is_cyclic_directed(&self.graph) {
-            return Ok(());
-        }
-
-        // Graph contains a cycle. Identify a participating node for the error report.
-        for idx in self.graph.node_indices() {
-            // Check self-loop
-            if self.graph.contains_edge(idx, idx) {
-                let node_id = self.graph[idx].id.clone();
-                return Err(SchedulerError {
-                    code: "cycle_detected".to_string(),
-                    message: format!("DAG contains a cycle involving node '{}'", node_id),
-                    node_id: Some(node_id),
-                });
-            }
-
-            // Check if any outgoing neighbor has a directed path back to this node
-            for neighbor in self.graph.neighbors_directed(idx, Direction::Outgoing) {
-                if has_path_connecting(&self.graph, neighbor, idx, None) {
+        for scc in tarjan_scc(&self.graph) {
+            if let Some(&idx) = scc.first() {
+                if scc.len() > 1 || self.graph.contains_edge(idx, idx) {
                     let node_id = self.graph[idx].id.clone();
                     return Err(SchedulerError {
                         code: "cycle_detected".to_string(),
@@ -567,11 +551,7 @@ impl DagScheduler {
             }
         }
 
-        Err(SchedulerError {
-            code: "cycle_detected".to_string(),
-            message: "DAG contains a cycle".to_string(),
-            node_id: None,
-        })
+        Ok(())
     }
 
     /// Perform topological sort.
@@ -827,12 +807,16 @@ impl DagScheduler {
             None => return skipped,
         };
 
+        let mut seen: HashSet<NodeIndex> = HashSet::new();
+        seen.insert(start_idx);
         let mut to_skip: VecDeque<NodeIndex> = VecDeque::new();
         for succ in self
             .graph
             .neighbors_directed(start_idx, Direction::Outgoing)
         {
-            to_skip.push_back(succ);
+            if seen.insert(succ) {
+                to_skip.push_back(succ);
+            }
         }
 
         while let Some(node_idx) = to_skip.pop_front() {
@@ -841,12 +825,10 @@ impl DagScheduler {
                 node.status = NodeStatus::Skipped;
                 node.metadata
                     .insert("skip_reason".to_string(), reason.to_string());
-                let id = node.id.clone();
-                skipped.push(id.clone());
+                skipped.push(node.id.clone());
 
                 for next in self.graph.neighbors_directed(node_idx, Direction::Outgoing) {
-                    let next_id = &self.graph[next].id;
-                    if !skipped.contains(next_id) {
+                    if seen.insert(next) {
                         to_skip.push_back(next);
                     }
                 }
@@ -1744,3 +1726,7 @@ mod tests {
         assert!(!node.can_schedule());
     }
 }
+
+#[cfg(test)]
+#[path = "scheduler_tests.rs"]
+mod scheduler_tests;
