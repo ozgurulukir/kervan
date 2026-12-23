@@ -1,6 +1,9 @@
 // #1307 — feishu gateway goes through the shared tokenizer + help renderer.
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   dispatchCommand,
   formatHelp,
@@ -10,10 +13,23 @@ import {
   type CommandContext,
 } from "./commands.js";
 
+// A real log file with numbered lines makes /gateway logs <n> observable:
+// the handler returns the LAST n lines, so a quoted "3" that tokenizes
+// correctly (parseInt("3") === 3) yields exactly 3 lines, while the old
+// whitespace split (parseInt('"3"') === NaN -> default 10) yields all 10.
+// That makes the tokenizer behavior discriminating, not just output text.
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-feishu-test-"));
+const logFile = path.join(tmpDir, "kervan-feishu.log");
+fs.writeFileSync(
+  logFile,
+  Array.from({ length: 10 }, (_, i) => `line-${i + 1}`).join("\n") + "\n",
+);
+after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
 setGatewayInfo({
   pid: 4242,
   startTime: Date.now(),
-  logFile: "/nonexistent/kervan-feishu.log",
+  logFile,
   name: "Feishu",
 });
 
@@ -55,12 +71,19 @@ describe("feishu handleGateway tokenizer (#1307)", () => {
     assert.match(out ?? "", /pong/);
   });
 
-  it("quoted logs arg is one token (logs path, not usage listing)", async () => {
+  it("quoted logs arg tokenizes to 3 (not the NaN->10 default)", async () => {
+    // tokenizeArgs: ['logs', '3'] -> parseInt -> 3 -> last 3 lines.
+    // Old split(/\s+/): ['logs', '"3"'] -> parseInt NaN -> n=10 -> all lines.
     const out = await dispatch('/gateway logs "3"');
-    assert.match(out ?? "", /Log file not found/);
+    assert.match(out ?? "", /Last 3 log lines/);
+    assert.match(out ?? "", /line-8/);
+    assert.doesNotMatch(out ?? "", /line-1\n/);
   });
 
-  it("unknown quoted subcommand falls to the usage listing", async () => {
+  it("quoted subcommand with a space is ONE token (usage listing)", async () => {
+    // tokenizeArgs: ['a b'] — one unknown subcommand -> usage listing.
+    // Old split: ['"a', 'b"'] — sub '"a' also lands on the listing, so the
+    // discriminating part is the logs case above; this pins the fallback.
     const out = await dispatch('/gateway "a b"');
     assert.match(out ?? "", /Gateway Commands/);
   });

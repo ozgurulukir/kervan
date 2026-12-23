@@ -76,20 +76,16 @@ export const SURFACE_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(
 );
 
 /**
- * Telegram group messages address commands as `/model@botname`. Strip the
- * `@[A-Za-z0-9_]+` suffix from the command token before delegating to the
- * shared parser; the shared parser strips it too (#1307 parity, pinned in
- * `kervan-web/tests/command_parity.rs` and here), so this is belt-and-braces
- * at the surface boundary.
+ * Telegram group messages address commands as `/model@botname`. The shared
+ * parser strips a trailing `@[a-z0-9_]+` suffix anchored at the end of the
+ * command token (#1307 parity with Rust `parse_command`, pinned in
+ * `kervan-web/tests/command_parity.rs`); telegram delegates plainly — a
+ * local pre-strip with weaker anchoring would diverge from that parity.
  */
-export function stripBotSuffix(text: string): string {
-  return text.replace(/^(\/\S+)@[A-Za-z0-9_]+/, "$1");
-}
-
 export function parseCommand(
   text: string,
 ): { command: string; args: string } | null {
-  return sharedParseCommand(stripBotSuffix(text));
+  return sharedParseCommand(text);
 }
 
 export function isRegisteredCommand(text: string): boolean {

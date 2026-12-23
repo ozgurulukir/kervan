@@ -80,6 +80,41 @@ describe("promptContextWindow re-prompts on invalid input (#1308)", () => {
     assert.equal(asks.length, 3);
   });
 
+  it("EOF after an invalid answer rejects instead of hanging (#1311 N2)", async () => {
+    // One invalid line, then EOF: the re-prompt's readline never answers,
+    // so the prompt must fail loudly (close hook) rather than spin forever.
+    const input = Readable.from(["100.0\n"]);
+    const output = new Writable({
+      write(_c, _e, cb) {
+        cb();
+      },
+    });
+    const logged: string[] = [];
+    const origLog = console.log;
+    console.log = (...a: unknown[]) => {
+      logged.push(a.join(" "));
+    };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const raced = await Promise.race([
+        promptContextWindow(32768, { input, output }).then(
+          (n) => ({ kind: "resolved" as const, n }),
+          (e: unknown) => ({ kind: "rejected" as const, e }),
+        ),
+        new Promise<{ kind: "timeout" }>((res) => {
+          timer = setTimeout(() => res({ kind: "timeout" }), 2000);
+        }),
+      ]);
+      assert.equal(raced.kind, "rejected");
+      if (raced.kind === "rejected") {
+        assert.match(String(raced.e), /EOF|Input closed/);
+      }
+    } finally {
+      console.log = origLog;
+      if (timer) clearTimeout(timer);
+    }
+  });
+
   it("empty Enter accepts the default", async () => {
     const input = Readable.from(["\n"]);
     const output = new Writable({

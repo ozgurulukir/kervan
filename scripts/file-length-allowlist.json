@@ -704,8 +704,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 813,
-    "reason": "strict positive-int parsing for onboarding prompts (#1308)"
+    "max": 840,
+    "reason": "question() EOF rejection instead of hang (#1311 review N2)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 398,

@@ -263,7 +263,7 @@ export function parseOnboardArgs(args: string[]): {
         options.apiKey = value;
         break;
       case "--context-window": {
-        const n = parsePositiveInt(value);
+        const n = parsePositiveInt(value ?? "");
         if (n === null) {
           return {
             options,
@@ -413,8 +413,35 @@ export function question(
 ): Promise<string> {
   const rl = readline.createInterface({ input: io.input, output: io.output });
   const suffix = fallback !== "" ? ` ${DIM}[${fallback}]${RESET}` : "";
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    // EOF before an answer: the readline question callback never fires, so
+    // reject on stream end instead — a re-prompt loop over dead stdin would
+    // otherwise hang forever rather than fail loudly (#1311 review N2). An
+    // already-ended stream never re-emits `end`/`close` to a fresh
+    // interface, so check synchronously first. The `settled` flag keeps the
+    // normal close-after-answer from rejecting.
+    const input = io.input as NodeJS.ReadableStream & {
+      readableEnded?: boolean;
+      destroyed?: boolean;
+    };
+    if (input.readableEnded || input.destroyed) {
+      rl.close();
+      reject(new Error("Input closed (EOF) while waiting for an answer"));
+      return;
+    }
+    let settled = false;
+    const onEof = () => {
+      if (!settled) {
+        settled = true;
+        rl.close();
+        reject(new Error("Input closed (EOF) while waiting for an answer"));
+      }
+    };
+    io.input.once("end", onEof);
+    rl.once("close", onEof);
     rl.question(`${prompt}${suffix}: `, (answer) => {
+      settled = true;
+      io.input.removeListener("end", onEof);
       rl.close();
       const trimmed = answer.trim();
       resolve(trimmed === "" ? fallback : trimmed);
