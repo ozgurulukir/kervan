@@ -401,11 +401,6 @@ export interface PromptIo {
   output: NodeJS.WritableStream;
 }
 
-/**
- * Prompt with a bracketed-default hint. An empty Enter accepts the shown
- * default — the hint would be a lie otherwise. I/O is injectable so
- * hermetic tests can drive the prompt.
- */
 export class OnboardEofError extends Error {
   constructor(message = "Input closed (EOF) while waiting for an answer") {
     super(message);
@@ -413,6 +408,11 @@ export class OnboardEofError extends Error {
   }
 }
 
+/**
+ * Prompt with a bracketed-default hint. An empty Enter accepts the shown
+ * default — the hint would be a lie otherwise. I/O is injectable so
+ * hermetic tests can drive the prompt.
+ */
 export function question(
   prompt: string,
   fallback: string,

@@ -1,6 +1,6 @@
 //! Tests for the canonical command registry mirror.
 
-use super::{extract_bot_mention, is_registered_command, parse_command, CANONICAL_COMMANDS};
+use super::{is_registered_command, parse_command, CANONICAL_COMMANDS};
 
 #[test]
 fn parse_command_splits_name_and_arguments() {
@@ -91,6 +91,8 @@ fn parse_command_strips_botname_suffix() {
         ("/model@ gpt-oss", "/model@", "gpt-oss"),
         // `@` mid-token with non-suffix chars after it is not stripped.
         ("/model@bot-x gpt-oss", "/model@bot-x", "gpt-oss"),
+        // U+212A Kelvin sign lowercases to ASCII 'k' before the suffix scan.
+        ("/model@Kervan", "/model", ""),
     ] {
         assert_eq!(
             parse_command(input),
@@ -102,27 +104,6 @@ fn parse_command_strips_botname_suffix() {
         );
     }
     assert!(is_registered_command("/model@kervan_bot"));
-}
-
-#[test]
-fn extract_bot_mention_matches_ts_semantics() {
-    for (input, expected) in [
-        ("/model@kervan_bot gpt-oss", Some("kervan_bot")),
-        ("/MODEL@Other_Bot", Some("other_bot")),
-        ("/model@bot@other x", Some("other")),
-        ("/model gpt-oss", None),
-        ("/model@", None),
-        ("/model@bot-x gpt-oss", None),
-        ("/@other_bot", None),
-        ("  /model@other_bot", None),
-        ("hello @other_bot", None),
-    ] {
-        assert_eq!(
-            extract_bot_mention(input).as_deref(),
-            expected,
-            "input: {input:?}"
-        );
-    }
 }
 
 #[test]

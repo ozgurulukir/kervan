@@ -158,7 +158,7 @@ export function parseCommand(
 /**
  * Extract a trailing `@botname` mention (lowercased) from a slash command
  * token, or null if not a slash command or no valid `@[a-z0-9_]+` suffix.
- * Mirrors Rust `extract_bot_mention` in `kervan-web/src/commands/registry.rs`.
+ * Telegram-only; the Rust web mirror does not address commands to a bot.
  */
 export function extractBotMention(text: string): string | null {
   if (!text || !text.startsWith("/")) return null;

@@ -12,7 +12,5 @@ pub mod session;
 pub use dispatch::{
     handle_slash_command, is_slash_command, DispatchInput, DispatchOutcome, SlashContext,
 };
-pub use registry::{
-    extract_bot_mention, is_registered_command, parse_command, ParsedCommand, CANONICAL_COMMANDS,
-};
+pub use registry::{is_registered_command, parse_command, ParsedCommand, CANONICAL_COMMANDS};
 pub use session::{GatewaySessionState, SessionView, StateUpdate};

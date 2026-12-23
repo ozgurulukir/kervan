@@ -67,37 +67,23 @@ fn is_command_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
-/// Split a trailing `@[A-Za-z0-9_]+` bot suffix from a command token (#1307,
-/// #1316). A bare trailing `@` (no suffix chars) is kept whole.
-fn split_bot_suffix(name: &str) -> (&str, Option<&str>) {
-    match name.rfind('@') {
+/// Split a trailing `@[a-z0-9_]+` bot suffix from a lowercased command token
+/// (#1307, #1316). Lowercasing before the suffix scan mirrors TypeScript's
+/// `rawName.replace(/@[a-z0-9_]+$/, "")` (including Unicode case folds like
+/// U+212A Kelvin sign); a bare trailing `@` has no suffix and is kept.
+fn split_bot_suffix(name: &str) -> (String, Option<String>) {
+    let lowered = name.to_lowercase();
+    match lowered.rfind('@') {
         Some(at)
-            if at > 0
-                && at + 1 < name.len()
-                && name[at + 1..]
+            if at + 1 < lowered.len()
+                && lowered[at + 1..]
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
         {
-            (&name[..at], Some(&name[at + 1..]))
+            (lowered[..at].to_owned(), Some(lowered[at + 1..].to_owned()))
         }
-        _ => (name, None),
+        _ => (lowered, None),
     }
-}
-
-/// Extract the lowercased `@botname` mention from a slash command token, or
-/// `None` if the text is not a slash command or has no valid bot suffix (#1316).
-/// Mirrors the SDK's `extractBotMention`.
-pub fn extract_bot_mention(text: &str) -> Option<String> {
-    if !text.starts_with('/') {
-        return None;
-    }
-    let command = text.trim_matches(is_command_whitespace).strip_prefix('/')?;
-    let name = match command.find(is_command_whitespace) {
-        None => command,
-        Some(index) => &command[..index],
-    };
-    let (_, mention) = split_bot_suffix(name);
-    mention.map(str::to_lowercase)
 }
 
 /// Parse a message that starts with `/` into a lowercased command and trimmed
@@ -120,16 +106,14 @@ pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     if name.is_empty() {
         return None;
     }
-    // Strip a trailing `@[A-Za-z0-9_]+` bot suffix (#1307), mirroring the TS
-    // lowercase-then-strip order: `name` is lowercased below, and the suffix
-    // scan accepts ASCII alphanumerics/underscore either way. A bare
-    // trailing `@` (no suffix chars) is kept, matching TS.
+    // Lowercase before stripping the trailing `@[a-z0-9_]+` suffix (#1307,
+    // #1316), mirroring TS `parseCommand`; a bare trailing `@` is kept.
     let (stripped, _) = split_bot_suffix(name);
     if stripped.is_empty() {
         return None;
     }
     Some(ParsedCommand {
-        command: format!("/{}", stripped.to_lowercase()),
+        command: format!("/{stripped}"),
         args: args.to_owned(),
     })
 }
