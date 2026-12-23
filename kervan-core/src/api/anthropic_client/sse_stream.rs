@@ -11,8 +11,8 @@ use std::task::{Context, Poll};
 use super::super::error_scrub::scrub_error_body;
 use super::super::protocol::{ApiError, ApiStreamEvent};
 use super::super::sse_framing::{
-    decode_utf8_chunk, find_sse_separator, flush_pending_bytes, join_data_lines, MAX_PENDING_BYTES,
-    MAX_SSE_FRAME_BYTES,
+    data_line_values, decode_utf8_chunk, find_sse_separator, flush_pending_bytes, join_data_lines,
+    MAX_PENDING_BYTES, MAX_SSE_FRAME_BYTES,
 };
 use crate::mesh::wire_scrubber::WireScrubber;
 
@@ -30,6 +30,9 @@ pub struct SseStream {
     pending_bytes: Vec<u8>,
     /// Set once the byte stream reached EOF, so the flushed tail is emitted once.
     eof_reached: bool,
+    /// Results already translated from a per-line fallback block (#1303),
+    /// drained one per poll before more parsing happens.
+    pending_results: std::collections::VecDeque<Result<ApiStreamEvent, ApiError>>,
 }
 
 impl SseStream {
@@ -44,6 +47,7 @@ impl SseStream {
             buffer: String::new(),
             pending_bytes: Vec::new(),
             eof_reached: false,
+            pending_results: std::collections::VecDeque::new(),
         }
     }
 
@@ -61,8 +65,14 @@ impl Stream for SseStream {
         let this = self.get_mut();
 
         loop {
+            // Queued per-line fallback results (#1303) drain first.
+            if let Some(event) = this.pending_results.pop_front() {
+                return Poll::Ready(Some(event));
+            }
             // Try to extract a complete SSE event from the buffer
-            if let Some(event) = parse_next_sse_event(&mut this.buffer, &this.scrubber) {
+            let mut events = parse_next_sse_events(&mut this.buffer, &this.scrubber).into_iter();
+            if let Some(event) = events.next() {
+                this.pending_results.extend(events);
                 return Poll::Ready(Some(event));
             }
             if this.eof_reached {
@@ -108,7 +118,9 @@ impl Stream for SseStream {
                     this.eof_reached = true;
                     flush_pending_bytes(&mut this.pending_bytes, &mut this.buffer);
                     let leftover = std::mem::take(&mut this.buffer);
-                    return Poll::Ready(flush_trailing_event(&leftover, &this.scrubber));
+                    this.pending_results
+                        .extend(flush_trailing_event(&leftover, &this.scrubber));
+                    return Poll::Ready(this.pending_results.pop_front());
                 }
                 Poll::Pending => {
                     return Poll::Pending;
@@ -118,27 +130,46 @@ impl Stream for SseStream {
     }
 }
 
-/// Parse the next complete SSE event from the buffer.
-/// Returns None if no complete event is available yet.
-pub(super) fn parse_next_sse_event(
+/// Parse the next complete SSE block from the buffer, returning every
+/// per-line fallback (#1303) can yield several events from one block, and
+/// the stream must not drop the tail.
+pub(super) fn parse_next_sse_events(
     buffer: &mut String,
     scrubber: &WireScrubber,
-) -> Option<Result<ApiStreamEvent, ApiError>> {
-    let (event_end, separator_len) = find_sse_separator(buffer)?;
-    let result = parse_event_block(&buffer[..event_end], scrubber);
+) -> Vec<Result<ApiStreamEvent, ApiError>> {
+    let Some((event_end, separator_len)) = find_sse_separator(buffer) else {
+        return Vec::new();
+    };
+    let results = parse_event_block(&buffer[..event_end], scrubber);
     buffer.drain(..event_end + separator_len);
-    result
+    results
 }
 
 /// Parse one already-delimited event block. Shared by the normal separator
 /// path and the EOF flush so both swallow `[DONE]` and event-type lines and
 /// surface provider error objects identically.
+///
+/// The joined payload is tried first (a JSON document legitimately split
+/// across `data:` lines, #1285). When it does not parse as one document, a
+/// block carrying several complete events falls back to translating each
+/// `data:` line separately (#1303) so one event's parse failure cannot
+/// discard its siblings. Returns every result that needs emitting, in
+/// order; `[DONE]` lines contribute none.
 fn parse_event_block(
     event_block: &str,
     scrubber: &WireScrubber,
-) -> Option<Result<ApiStreamEvent, ApiError>> {
-    let data = join_data_lines(event_block)?;
-    parse_data(&data, scrubber)
+) -> Vec<Result<ApiStreamEvent, ApiError>> {
+    let Some(data) = join_data_lines(event_block) else {
+        return Vec::new();
+    };
+    if data == "[DONE]" || serde_json::from_str::<serde_json::Value>(&data).is_ok() {
+        return parse_data(&data, scrubber).into_iter().collect();
+    }
+    let mut results = Vec::new();
+    for line in data_line_values(event_block) {
+        results.extend(parse_data(&line, scrubber));
+    }
+    results
 }
 
 fn parse_data(data: &str, scrubber: &WireScrubber) -> Option<Result<ApiStreamEvent, ApiError>> {
@@ -185,10 +216,28 @@ fn parse_data(data: &str, scrubber: &WireScrubber) -> Option<Result<ApiStreamEve
 fn flush_trailing_event(
     leftover: &str,
     scrubber: &WireScrubber,
-) -> Option<Result<ApiStreamEvent, ApiError>> {
-    let data = join_data_lines(leftover)?;
-    if serde_json::from_str::<serde_json::Value>(&data).is_err() {
-        return None;
+) -> Vec<Result<ApiStreamEvent, ApiError>> {
+    let Some(data) = join_data_lines(leftover) else {
+        return Vec::new();
+    };
+    if data == "[DONE]" || serde_json::from_str::<serde_json::Value>(&data).is_ok() {
+        return parse_data(&data, scrubber).into_iter().collect();
     }
-    parse_data(&data, scrubber)
+    // Joined payload is not one document: translate each complete line
+    // separately (#1303) — but only when at least two lines are complete
+    // documents. A lone fragment cut mid-JSON stays dropped (the #1196
+    // fragment rule); a single complete line would equal the joined
+    // payload and have parsed above.
+    let complete: Vec<String> = data_line_values(leftover)
+        .into_iter()
+        .filter(|line| line == "[DONE]" || serde_json::from_str::<serde_json::Value>(line).is_ok())
+        .collect();
+    if complete.len() < 2 {
+        return Vec::new();
+    }
+    let mut results = Vec::new();
+    for line in &complete {
+        results.extend(parse_data(line, scrubber));
+    }
+    results
 }
