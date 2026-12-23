@@ -1,6 +1,6 @@
 use super::{
-    detect_stale_causes, is_newer_than, iso8601, newer_sources, newest_mtime_under,
-    watch_roots_line, BuildIdentity, StaleCause, StalenessWatch, MAX_NAMED_FILES,
+    detect_stale_causes, iso8601, modified_at, newer_sources, newest_mtime_under, watch_roots_line,
+    BuildIdentity, StaleCause, StalenessWatch, MAX_NAMED_FILES,
 };
 use std::fs::{self, File, FileTimes};
 use std::path::Path;
@@ -68,7 +68,10 @@ fn warning_names_at_most_eight_files_and_folds_the_rest_into_a_count() {
     // 8 named files, the rest as a count, both instructions present.
     assert!(warning.contains("STALE GATEWAY:"), "{warning}");
     assert!(warning.contains("10 src module(s)"), "{warning}");
-    assert!(warning.contains("/00.rs, "), "{warning}");
+    assert!(
+        warning.contains(&format!("{}00.rs, ", std::path::MAIN_SEPARATOR)),
+        "{warning}"
+    );
     assert!(warning.contains(" (+2 more)"), "{warning}");
     assert!(
         warning.contains("Rebuild and restart kervan-web"),
@@ -129,8 +132,8 @@ fn exe_touched_after_start_is_stale_and_named_in_warning() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("kervan-web");
     stamp(&exe, started_at() + Duration::from_secs(5));
-    assert!(is_newer_than(&exe, started_at()));
-    assert!(!is_newer_than(&dir.path().join("missing"), started_at()));
+    assert!(modified_at(&exe).is_some_and(|mtime| mtime > started_at()));
+    assert!(modified_at(&dir.path().join("missing")).is_none());
 
     let causes = detect_stale_causes(
         dir.path().join("src").as_path(),

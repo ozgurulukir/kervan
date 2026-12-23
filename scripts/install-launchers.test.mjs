@@ -268,43 +268,43 @@ describe("install.sh launchers and systemd guard", () => {
   });
 
   test("re-installing over a legacy kervan-web symlink keeps the binary intact (#1298, PR #1310 B1)", () => {
-  const fixture = makeFixture();
-  // The pre-wrapper install shape: the bin-dir surface was a symlink to the
-  // real binary. The wrapper heredoc (`cat >`) follows symlinks, so without
-  // the installer's `rm -f` first, an upgrade overwrote the binary itself
-  // with the 3-line wrapper text and every invocation exec-looped forever.
-  const installedBinary = path.join(fixture.installDir, "bin", "kervan-web");
-  fs.mkdirSync(path.dirname(installedBinary), { recursive: true });
-  const binaryBody = "#!/bin/sh\necho REAL-BINARY args:$@\n";
-  fs.writeFileSync(installedBinary, binaryBody, { mode: 0o755 });
-  fs.mkdirSync(fixture.binDir, { recursive: true });
-  fs.symlinkSync(installedBinary, path.join(fixture.binDir, "kervan-web"));
+    const fixture = makeFixture();
+    // The pre-wrapper install shape: the bin-dir surface was a symlink to the
+    // real binary. The wrapper heredoc (`cat >`) follows symlinks, so without
+    // the installer's `rm -f` first, an upgrade overwrote the binary itself
+    // with the 3-line wrapper text and every invocation exec-looped forever.
+    const installedBinary = path.join(fixture.installDir, "bin", "kervan-web");
+    fs.mkdirSync(path.dirname(installedBinary), { recursive: true });
+    const binaryBody = "#!/bin/sh\necho REAL-BINARY args:$@\n";
+    fs.writeFileSync(installedBinary, binaryBody, { mode: 0o755 });
+    fs.mkdirSync(fixture.binDir, { recursive: true });
+    fs.symlinkSync(installedBinary, path.join(fixture.binDir, "kervan-web"));
 
-  runInstaller(fixture);
+    runInstaller(fixture);
 
-  const surface = path.join(fixture.binDir, "kervan-web");
-  assert.ok(
-    !fs.lstatSync(surface).isSymbolicLink(),
-    "the legacy symlink survived the upgrade",
-  );
-  assert.ok(
-    fs.readFileSync(surface, "utf8").includes("KERVAN_WEB_DEFAULT_ROOTS"),
-    "the surface is not the wrapper script",
-  );
-  // The bytes the installer just installed (the fixture's fake binary) must
-  // survive: the heredoc writes the *surface*, never through a link to it.
-  assert.equal(
-    fs.readFileSync(installedBinary, "utf8"),
-    "#!/bin/sh\necho REAL-BINARY args:$@\n",
-    "the installed binary was overwritten by the wrapper heredoc",
-  );
-  // And the wrapper must actually reach it — the end-to-end form of the
-  // bricked-upgrade bug (an exec loop of wrapper → itself).
-  const out = execFileSync(surface, ["--probe"], { encoding: "utf8" });
-  assert.equal(out, "REAL-BINARY args:--probe\n");
-});
+    const surface = path.join(fixture.binDir, "kervan-web");
+    assert.ok(
+      !fs.lstatSync(surface).isSymbolicLink(),
+      "the legacy symlink survived the upgrade",
+    );
+    assert.ok(
+      fs.readFileSync(surface, "utf8").includes("KERVAN_WEB_DEFAULT_ROOTS"),
+      "the surface is not the wrapper script",
+    );
+    // The bytes the installer just installed (the fixture's fake binary) must
+    // survive: the heredoc writes the *surface*, never through a link to it.
+    assert.equal(
+      fs.readFileSync(installedBinary, "utf8"),
+      "#!/bin/sh\necho REAL-BINARY args:$@\n",
+      "the installed binary was overwritten by the wrapper heredoc",
+    );
+    // And the wrapper must actually reach it — the end-to-end form of the
+    // bricked-upgrade bug (an exec loop of wrapper → itself).
+    const out = execFileSync(surface, ["--probe"], { encoding: "utf8" });
+    assert.equal(out, "REAL-BINARY args:--probe\n");
+  });
 
-test("the legacy systemd rewrite skips a unit whose ExecStart is elsewhere", () => {
+  test("the legacy systemd rewrite skips a unit whose ExecStart is elsewhere", () => {
     const fixture = makeFixture();
     runInstaller(fixture);
     const unit = fs.readFileSync(fixture.unit, "utf8");

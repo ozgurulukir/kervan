@@ -79,12 +79,6 @@ fn walk(dir: &Path, started_at: SystemTime, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// True when `path` exists and was modified after `started_at`. Missing or
-/// unreadable paths are quiet — this is a diagnostic, never a failure.
-pub fn is_newer_than(path: &Path, started_at: SystemTime) -> bool {
-    modified_at(path).is_some_and(|modified| modified > started_at)
-}
-
 /// Mtime of `path`, or `None` when missing/unreadable. The staleness cause
 /// carries the exe mtime so a *second* replacement under a still-running
 /// process changes the signature and re-warns (M1, PR #1310 review).

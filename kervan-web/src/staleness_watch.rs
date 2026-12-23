@@ -15,7 +15,8 @@ pub enum StaleCause {
     Sources(Vec<PathBuf>),
     /// The running executable file was replaced after boot (#1297); carries
     /// its mtime so a second replacement re-warns instead of matching the
-    /// debounced signature forever (M1, PR #1310 review).
+    /// debounced signature forever (M1, PR #1310 review; millisecond
+    /// resolution — replacements within 1 ms render one signature).
     Executable(PathBuf, SystemTime),
     /// A UI-bundle file is newer than the process (#1297); carries the
     /// newest such mtime so the warning can name *when* it changed.
