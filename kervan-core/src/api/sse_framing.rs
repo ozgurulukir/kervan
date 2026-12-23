@@ -109,6 +109,25 @@ pub(crate) fn join_data_lines(block: &str) -> Option<String> {
     (!data.is_empty()).then_some(data)
 }
 
+/// Collect each non-empty `data:` value in an SSE block, one per line,
+/// using the same trimming rules as `join_data_lines`. Used as the
+/// per-line fallback when the joined payload does not parse as a single
+/// JSON document (#1303): a block carrying two complete events must not
+/// lose both to one parse error.
+pub(crate) fn data_line_values(block: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    for line in block.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("data:") {
+            let value = rest.strip_prefix(' ').unwrap_or(rest).trim();
+            if !value.is_empty() {
+                values.push(value.to_string());
+            }
+        }
+    }
+    values
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +211,15 @@ mod tests {
         );
         assert_eq!(join_data_lines("data:\ndata: {}\n"), Some("{}".to_string()));
         assert_eq!(join_data_lines("event: ping\n"), None);
+    }
+
+    #[test]
+    fn data_line_values_collects_each_payload() {
+        assert_eq!(
+            data_line_values("data: {\"a\":1}\ndata: {\"b\":2}\n"),
+            vec!["{\"a\":1}".to_string(), "{\"b\":2}".to_string()]
+        );
+        assert!(data_line_values("event: ping\n").is_empty());
+        assert!(data_line_values("data:\n").is_empty());
     }
 }

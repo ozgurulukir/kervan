@@ -898,3 +898,90 @@ fn multiline_data_block_at_eof_joins_with_newline() {
         vec!["multi"]
     );
 }
+
+/// #1303: two complete chunks batched into one SSE block translate per-line
+/// on the framed path (joined payload is not valid JSON).
+#[test]
+fn two_payload_block_translates_per_line() {
+    let chunk = |text: &str| {
+        format!(
+            r#"data: {{"choices":[{{"delta":{{"content":"{text}"}},"finish_reason":null,"index":0}}],"id":"m","model":"m","object":"chat.completion.chunk"}}
+
+"#
+        )
+    };
+    let body = format!("{}{}", chunk("aa"), chunk("bb"));
+    // Batch both payloads into ONE block: replace the framing separator
+    // between them with a newline so they share a block.
+    let batched = body.replacen("\n\n", "\n", 1);
+    let events = collect_events(vec![batched.into_bytes()]);
+    let texts: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            ApiStreamEvent::ContentBlockDelta { delta, .. } => delta
+                .get("text")
+                .and_then(|t| t.as_str())
+                .map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        ["aa", "bb"],
+        "both payloads must translate: {events:?}"
+    );
+}
+
+/// #1303: the same batched block without a trailing separator at EOF also
+/// translates per-line.
+#[test]
+fn eof_two_payload_block_translates_per_line() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"aa\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"bb\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}"
+    );
+    let events = collect_events(vec![body.as_bytes().to_vec()]);
+    let texts: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            ApiStreamEvent::ContentBlockDelta { delta, .. } => delta
+                .get("text")
+                .and_then(|t| t.as_str())
+                .map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        ["aa", "bb"],
+        "both EOF payloads must translate: {events:?}"
+    );
+}
+
+/// #1313 (follow-up to #1303): one framed block mixing a valid delta with
+/// an invalid-JSON line must still deliver the valid delta — framed lines
+/// are complete by definition, so the EOF `>= 2 complete lines` fragment
+/// guard must not apply on the framed path. The invalid line surfaces as
+/// a ParseError, mirroring the Anthropic framed fallback (NIT-2 parity).
+#[test]
+fn framed_mixed_valid_and_invalid_lines() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"aa\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}\n",
+        "data: {not valid json}\n\n"
+    );
+    let results = collect_results(vec![body.as_bytes().to_vec()]);
+    let texts: Vec<&str> = results
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => delta["text"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["aa"], "valid sibling must survive: {results:?}");
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(ApiError::ParseError(_)))),
+        "invalid line must surface a ParseError: {results:?}"
+    );
+}
