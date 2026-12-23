@@ -155,7 +155,7 @@ export function formatMeshStatusMarkdown(
       "- **Mesh**: disabled",
     );
   } else {
-    lines.push(`- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``);
+    lines.push(`- **Listen Socket**: \`${res.bind_addr ?? "?"}:${res.listen_port ?? "?"}\``);
   }
   lines.push(
     `- **Active Peers**: ${res.active_peer_count} connected`,

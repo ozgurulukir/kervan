@@ -946,9 +946,15 @@ async fn cmd_pair(
                     &sas_code,
                     args,
                 ) {
-                    println!("Candidate left at the Consent Gate (not pinned).");
+                    // Offline ad-hoc dial (daemon unreachable): nothing was
+                    // recorded anywhere durable — there is no later
+                    // approvable candidate, so do NOT print an approve hint
+                    // that would fail with "not found" (#1300 M2 review).
+                    // The candidate remains approvable only in the other
+                    // node's own Consent Gate, by that node's operator.
+                    println!("Candidate NOT pinned (nothing recorded locally).");
                     println!(
-                        "Approve later with: kervan mesh approve <pin|urn|alias> [--tier <tier>]"
+                        "To pair later, re-run `kervan mesh pair <endpoint>` with the daemon running and mesh enabled, then approve with `kervan mesh approve <pin|urn|alias>`."
                     );
                     return Ok(());
                 }

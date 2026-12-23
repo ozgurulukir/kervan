@@ -44,13 +44,14 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0)
     };
 
-    // #1299: `discovery_enabled` reflects reality — the config flag AND a
-    // live discovery service. `MeshDiscoveryManager::start` still constructs
-    // a stopped handle for `discovery_enabled=false`, so gate on the flag.
+    // #1299: `discovery_enabled`/`discovery_running` reflect reality — a
+    // RUNNING discovery service, not handle presence. `MeshDiscoveryManager`
+    // ::start still constructs a stopped handle for `discovery_enabled=false`
+    // OR `discovery_mode="disabled"`, so gate on `is_running()` (M1 review).
     let (discovery_enabled, discovered_peer_count, beacon_rejections) =
         if let Some(disc) = shared.mesh_discovery() {
             (
-                cfg.discovery_enabled,
+                disc.is_running(),
                 disc.list_discovered().await.len(),
                 disc.list_rejections().await,
             )
@@ -189,17 +190,26 @@ pub(crate) async fn scm_mesh_scan(
     // #1299: distinguish "discovery is not running" from "discovery ran
     // and found nothing" — an empty scan must never again read as proof
     // that the subnet was actually scanned.
-    let (discovered, rejections, discovery_state) = if let Some(disc) = shared.mesh_discovery() {
-        (
-            disc.scan_with_probe(should_probe, timeout_ms).await,
-            disc.list_rejections().await,
-            "available",
-        )
-    } else if shared.config().mesh.enabled {
-        (Vec::new(), Vec::new(), "unavailable")
-    } else {
-        (Vec::new(), Vec::new(), "disabled")
-    };
+    let mesh_cfg = shared.config().mesh;
+    let (discovered, rejections, discovery_state) =
+        if let Some(disc) = shared.mesh_discovery().filter(|d| d.is_running()) {
+            (
+                disc.scan_with_probe(should_probe, timeout_ms).await,
+                disc.list_rejections().await,
+                "available",
+            )
+        } else if !mesh_cfg.enabled
+            || !mesh_cfg.discovery_enabled
+            || mesh_cfg.discovery_mode == "disabled"
+        {
+            // Discovery was never started (mesh off, flag off, or mode
+            // "disabled") — say so honestly instead of "ran, found
+            // nothing". A constructed-but-stopped discovery handle is
+            // filtered out by `is_running()` above (M1 review).
+            (Vec::new(), Vec::new(), "disabled")
+        } else {
+            (Vec::new(), Vec::new(), "unavailable")
+        };
 
     let mut guard = writer.lock().await;
     super::log_send(

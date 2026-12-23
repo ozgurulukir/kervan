@@ -66,7 +66,7 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
     console.log(`  ${BOLD}Listen Socket:${RESET}    ${DIM}(unbound)${RESET}`);
   } else {
     console.log(
-      `  ${BOLD}Listen Socket:${RESET}    ${res.bind_addr}:${res.listen_port}`,
+      `  ${BOLD}Listen Socket:${RESET}    ${res.bind_addr ?? "?"}:${res.listen_port ?? "?"}`,
     );
   }
   console.log(

@@ -75,6 +75,22 @@ pub(crate) async fn scm_mesh_pair(
                     sas_code,
                     ..
                 } => {
+                    // Record the outbound candidate in the LOCAL pending map
+                    // before advertising it as approvable — same TTL/cap/
+                    // admit semantics as the inbound responder insert
+                    // (`record_pending_consent`, #1300). Without this the
+                    // printed `mesh approve <id>` hint points at a daemon
+                    // that has forgotten the candidate (NotFound). The
+                    // remote responder records this node on its side too;
+                    // approval on either node pins that node's registry.
+                    srv.state
+                        .record_pending_consent(kervan_core::mesh::PendingConsentItem {
+                            candidate_peer: candidate_peer.clone(),
+                            sas_code: sas_code.clone(),
+                            remote_addr: endpoint.clone(),
+                            created_at: kervan_core::utils::time::now_secs(),
+                        })
+                        .await;
                     super::log_send(
                         guard
                             .send_response(
