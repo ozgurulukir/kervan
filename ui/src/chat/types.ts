@@ -125,6 +125,7 @@ export interface ChatTab {
   loopToolCount: number;
   lastStreamType: string;
   rows: ChatRow[];
+  pendingPromptCount: number;
   pendingTools: Record<string, ToolCardState>;
   pendingTail: TalkTailData | null;
   tailFetchedFor: number;

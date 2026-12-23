@@ -186,18 +186,32 @@ export function addPermissionBlock(
 ): void {
   const blocks = assistantBlocks(tab);
   blocks.push({ kind: "permission", id: makeId("permission"), card });
+  if (card.decision === undefined) tab.pendingPromptCount += 1;
   capTranscriptFor(tab);
 }
 
 export function addTrustBlock(tab: ChatTab, card: TrustCardState): void {
+  let removedPending = 0;
   for (const row of tab.rows) {
     if (row.kind !== "assistant") continue;
-    row.blocks = row.blocks.filter(
-      (block) => !(block.kind === "trust" && block.card.key === card.key),
+    const nextBlocks = row.blocks.filter((block) => {
+      if (block.kind === "trust" && block.card.key === card.key) {
+        if (block.card.decided === undefined) removedPending += 1;
+        return false;
+      }
+      return true;
+    });
+    if (nextBlocks.length !== row.blocks.length) row.blocks = nextBlocks;
+  }
+  if (removedPending > 0) {
+    tab.pendingPromptCount = Math.max(
+      0,
+      tab.pendingPromptCount - removedPending,
     );
   }
   const blocks = assistantBlocks(tab);
   blocks.push({ kind: "trust", id: makeId("trust"), card });
+  if (card.decided === undefined) tab.pendingPromptCount += 1;
   capTranscriptFor(tab);
 }
 

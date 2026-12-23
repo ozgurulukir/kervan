@@ -45,6 +45,10 @@ export function respondPermission(
           block.card.decision === undefined
         ) {
           block.card.decision = decision;
+          target.pendingPromptCount = Math.max(
+            0,
+            target.pendingPromptCount - 1,
+          );
         }
       }
     }
@@ -86,6 +90,10 @@ export function respondTrust(
           block.card.decided === undefined
         ) {
           block.card.decided = choice;
+          target.pendingPromptCount = Math.max(
+            0,
+            target.pendingPromptCount - 1,
+          );
         }
       }
     }

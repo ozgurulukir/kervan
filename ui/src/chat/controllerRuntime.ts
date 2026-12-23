@@ -2,6 +2,7 @@
  * Shared runtime for the chat controller (#1237): Solid store, deferred
  * mutations, Transport-backed send, retry control, and persistence.
  */
+import { batch } from "solid-js";
 import { createStore, produce, type SetStoreFunction } from "solid-js/store";
 import { handleTabFrame, type FrameEffects } from "./frames";
 import type { ReconnectOptions, RetryControl } from "./reconnect";
@@ -99,8 +100,32 @@ export function createRuntime(
     } finally {
       mutationDepth -= 1;
     }
-    if (mutationDepth === 0) {
-      while (deferred.length) deferred.shift()?.();
+    if (mutationDepth === 0 && deferred.length > 0) {
+      const queue = deferred.splice(0);
+      // Drain every callback even if one throws, then rethrow the first
+      // error: splicing the queue up front must not drop the remainder
+      // the way the old shift() loop retained it for the next flush.
+      // Note: a nested runMutation during the drain sees mutationDepth
+      // back at 0, so it drains its own deferred callbacks before the
+      // remaining outer queue here — an ordering change vs. the old
+      // shared-queue loop. Currently unreachable in effect: the one
+      // deferred callback that runs a nested mutation (onParked ->
+      // releaseDeadTabUi) defers nothing during that mutation.
+      let firstError: unknown;
+      let hasError = false;
+      batch(() => {
+        for (let i = 0; i < queue.length; i++) {
+          try {
+            queue[i]?.();
+          } catch (err) {
+            if (!hasError) {
+              hasError = true;
+              firstError = err;
+            }
+          }
+        }
+      });
+      if (hasError) throw firstError;
     }
   };
   const setStatus = (text: string, tone = ""): void => {

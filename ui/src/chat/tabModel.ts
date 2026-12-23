@@ -18,6 +18,7 @@ export function emptyTab(cwd: string, label?: string): ChatTab {
     loopToolCount: 0,
     lastStreamType: "",
     rows: [],
+    pendingPromptCount: 0,
     pendingTools: {},
     pendingTail: null,
     tailFetchedFor: -1,

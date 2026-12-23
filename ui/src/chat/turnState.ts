@@ -56,6 +56,22 @@ function assistantBlocksContainPending(row: ChatRow): boolean {
   );
 }
 
+export function countPendingPrompts(rows: readonly ChatRow[]): number {
+  let count = 0;
+  for (const row of rows) {
+    if (row.kind !== "assistant") continue;
+    for (const block of row.blocks) {
+      if (
+        (block.kind === "permission" && block.card.decision === undefined) ||
+        (block.kind === "trust" && block.card.decided === undefined)
+      ) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
 export function capTranscriptFor(tab: ChatTab, limit?: number): number {
   const keep = new Set<string>();
   if (tab.currentAssistantId) keep.add(tab.currentAssistantId);
@@ -74,6 +90,7 @@ export function capTranscriptFor(tab: ChatTab, limit?: number): number {
   if (result.removed > 0) {
     tab.rows = result.rows;
     tab.trimmed = true;
+    tab.pendingPromptCount = countPendingPrompts(result.rows);
   }
   return result.removed;
 }
@@ -198,6 +215,7 @@ export function clearTranscript(tab: ChatTab): ClearDecision {
   }
   retirePendingTools(tab, "Cleared");
   tab.rows = [];
+  tab.pendingPromptCount = 0;
   tab.currentAssistantId = null;
   tab.pendingUserRowId = null;
   tab.trimmed = false;
