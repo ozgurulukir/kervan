@@ -132,6 +132,53 @@ describe("LiveSmartUI fine-grained store updates", () => {
     expect(JSON.stringify(spec)).toBe(originalSpec);
   });
 
+  it("re-renders a $ref-bound collection when an item is appended and another flips state", async () => {
+    const transport = new FakeTransport();
+    const store = new DatasetStore(transport);
+    cleanups.push(() => store.dispose());
+
+    const spec = {
+      data: { a: { path: "a.json" } },
+      children: [{ type: "status", items: { $ref: "a.items" } }],
+    };
+
+    const container = mount(() => createComponent(SmartUI, { spec, store }));
+    emitSnapshotsFor(transport, {
+      "a.json": { items: [{ label: "one", state: "ok" }] },
+    });
+    await Promise.resolve();
+
+    const rowsBefore = [...container.querySelectorAll(".sui-status-row")];
+    expect(rowsBefore).toHaveLength(1);
+    expect(rowsBefore[0].textContent).toContain("one");
+    expect(rowsBefore[0].querySelector(".sui-dot")?.className).toContain(
+      "sui-state-ok",
+    );
+
+    transport.emit({
+      type: "data",
+      op: "update",
+      path: "a.json",
+      body: {
+        items: [
+          { label: "one", state: "error" },
+          { label: "two", state: "ok" },
+        ],
+      },
+    });
+
+    const rowsAfter = [...container.querySelectorAll(".sui-status-row")];
+    expect(rowsAfter).toHaveLength(2);
+    expect(rowsAfter[0].textContent).toContain("one");
+    expect(rowsAfter[0].querySelector(".sui-dot")?.className).toContain(
+      "sui-state-error",
+    );
+    expect(rowsAfter[1].textContent).toContain("two");
+    expect(rowsAfter[1].querySelector(".sui-dot")?.className).toContain(
+      "sui-state-ok",
+    );
+  });
+
   it("exits loading state when a gateway reply omits body", async () => {
     const transport = new FakeTransport();
     const store = new DatasetStore(transport);

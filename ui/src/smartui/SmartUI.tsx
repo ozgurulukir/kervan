@@ -17,7 +17,7 @@ import {
   onCleanup,
   type JSX,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore } from "solid-js/store";
 import { Card, Metrics } from "./cards";
 import { SmartUIContext, type SmartUIContextValue } from "./context";
 import { Actions, Chart, Links, List, Status } from "./data";
@@ -134,12 +134,12 @@ function NodeList(props: { nodes: SpecNode[] }) {
 function LiveNode(props: { node: SpecNode; values: Record<string, unknown> }) {
   // Isolate each root node's substitution memo so updating dataset A
   // never re-runs or remounts sibling nodes bound only to dataset B.
-  const resolved = createMemo<SpecNode>(() => {
+  const resolved = createMemo<SpecNode | null>(() => {
     const out = subst(props.node, props.values);
-    return isRecord(out) ? (out as SpecNode) : props.node;
+    return isRecord(out) ? (out as SpecNode) : null;
   });
   return (
-    <Show when={resolved()} keyed>
+    <Show when={resolved()} fallback={<>—</>} keyed>
       {(n) => <SmartUINode node={n} />}
     </Show>
   );
@@ -156,8 +156,13 @@ function LiveSmartUI(props: {
 
   // Normalize undefined to null so Solid's store does not delete the key
   // and keep `loading()` stuck true when a gateway reply omits `body`.
+  // Wholesale replacement (not reconcile): reconcile mutates in place and
+  // preserves proxy identity, so memos subscribed only to a collection
+  // property (e.g. `a.items`) never rerun when the array grows or an
+  // item flips. Replacing the value notifies property subscribers;
+  // sibling nodes bound to other datasets stay isolated.
   const applyDataset = (name: string, body: unknown): void => {
-    setValues(name, reconcile(body === undefined ? null : body));
+    setValues(name, body === undefined ? null : body);
   };
 
   const cleanups: Array<() => void> = [];

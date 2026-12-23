@@ -11,16 +11,9 @@ import { REACTION_SET, type ReactionValue } from "./reactions";
 export function ReactionBar(props: {
   reactionKey: string;
   value?: ReactionValue | string;
-  map?: Record<string, unknown>;
   onToggle: (key: string, value: ReactionValue) => void;
 }) {
-  const current = (): string => {
-    if ("value" in props) return String(props.value || "");
-    const map = props.map;
-    return map && typeof map === "object" && props.reactionKey
-      ? String(map[props.reactionKey] || "")
-      : "";
-  };
+  const current = (): string => String(props.value || "");
   return (
     <span class="sui-tl-react" role="group" aria-label="Row reactions">
       <For each={REACTION_SET}>
