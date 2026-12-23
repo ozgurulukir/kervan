@@ -136,6 +136,23 @@ async fn passive_discovery_start_reports_running_when_mdns_binds() {
         discovery_mode: "passive".into(),
         ..Default::default()
     };
+    // Sandboxed CI hosts may forbid the mDNS multicast socket bind. Probe the
+    // exact dependency operations first so an environmental lack of mDNS is a
+    // skip, while a start failure once binding works still fails loudly.
+    let daemon = match mdns_sd::ServiceDaemon::new() {
+        Ok(daemon) => daemon,
+        Err(err) => {
+            eprintln!("skipping live mDNS bind pin: ServiceDaemon::new failed: {err}");
+            return;
+        }
+    };
+    if daemon.browse(kervan_core::mesh::MESH_SERVICE_TYPE).is_err() {
+        let _ = daemon.shutdown();
+        eprintln!("skipping live mDNS bind pin: daemon.browse failed in this host");
+        return;
+    }
+    let _ = daemon.shutdown();
+
     let disc = MeshDiscoveryManager::start(identity, cfg, reg, None)
         .await
         .expect("passive discovery start");

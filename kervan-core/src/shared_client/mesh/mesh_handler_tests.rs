@@ -136,6 +136,18 @@ async fn scm_mesh_pair_records_outbound_quarantined_candidate_locally() {
     assert_eq!(pending[0].candidate_peer.node_id, id_b.node_id);
 }
 
+/// True only when this host can open the mDNS sockets `MeshDiscoveryManager`
+/// needs. Lets the live-discovery pin skip on sandboxed CI hosts without
+/// hiding a real regression once binding is available.
+fn mdns_bind_available() -> bool {
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        return false;
+    };
+    let ok = daemon.browse(kervan_core::mesh::MESH_SERVICE_TYPE).is_ok();
+    let _ = daemon.shutdown();
+    ok
+}
+
 #[tokio::test]
 async fn scm_mesh_status_stopped_discovery_reports_false_and_omits_bind_addr() {
     let dir = TempDir::new().unwrap();
@@ -213,4 +225,83 @@ async fn scm_mesh_scan_enabled_without_discovery_handle_returns_unavailable() {
         }
         other => panic!("expected scan response, got {other:?}"),
     }
+}
+
+/// Shared config says discovery is enabled while the discovery handle is
+/// stopped: `scm_mesh_status` must report the handle's `is_running()`, not
+/// the config flag (pin against `= cfg.discovery_enabled`).
+#[tokio::test]
+async fn scm_mesh_status_running_config_stopped_discovery_reports_false() {
+    let dir = TempDir::new().unwrap();
+    let cfg = mesh_config(dir.path(), true, true, "passive");
+    let identity =
+        NodeIdentity::load_or_create(dir.path().join("id.json"), Some("node-sc".into())).unwrap();
+    let reg = Arc::new(RwLock::new(
+        PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+    ));
+    let stopped_cfg = MeshConfig {
+        discovery_enabled: false,
+        discovery_mode: "disabled".into(),
+        ..cfg.mesh.clone()
+    };
+    let disc = MeshDiscoveryManager::start(identity, stopped_cfg, reg, None)
+        .await
+        .expect("start stopped discovery");
+    assert!(!disc.is_running());
+
+    let stack = Arc::new(MeshStack::for_test(None, Some(disc), None, None));
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg, Some(stack)).await;
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+
+    scm_mesh_status(&shared, &writer, RequestId::Number(6)).await;
+
+    match recv_message(&mut client).await {
+        JsonRpcMessage::Response(resp) => {
+            assert_eq!(resp.result["discovery_enabled"], false);
+            assert_eq!(resp.result["discovery_running"], false);
+        }
+        other => panic!("expected status response, got {other:?}"),
+    }
+}
+
+/// Positive branch pin: with a live passive discovery handle,
+/// `discovery_enabled`/`discovery_running` must be true (pin against `= false`).
+/// Skips only when mDNS sockets cannot be opened on this host.
+#[tokio::test]
+async fn scm_mesh_status_live_discovery_reports_true() {
+    if !mdns_bind_available() {
+        eprintln!("skipping live mDNS status pin: mDNS sockets unavailable on this host");
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let cfg = mesh_config(dir.path(), true, true, "passive");
+    let identity =
+        NodeIdentity::load_or_create(dir.path().join("id.json"), Some("node-sl".into())).unwrap();
+    let reg = Arc::new(RwLock::new(
+        PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+    ));
+    let disc = MeshDiscoveryManager::start(identity, cfg.mesh.clone(), reg, None)
+        .await
+        .expect("passive discovery start");
+    assert!(disc.is_running());
+
+    let stack = Arc::new(MeshStack::for_test(None, Some(disc.clone()), None, None));
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg, Some(stack)).await;
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+
+    scm_mesh_status(&shared, &writer, RequestId::Number(7)).await;
+
+    match recv_message(&mut client).await {
+        JsonRpcMessage::Response(resp) => {
+            let v = resp.result;
+            assert_eq!(v["enabled"], false);
+            assert_eq!(v["server_running"], false);
+            assert_eq!(v["discovery_enabled"], true);
+            assert_eq!(v["discovery_running"], true);
+            assert!(v.get("bind_addr").is_none(), "wire: {v}");
+            assert!(v.get("listen_port").is_none(), "wire: {v}");
+        }
+        other => panic!("expected status response, got {other:?}"),
+    }
+    disc.shutdown();
 }

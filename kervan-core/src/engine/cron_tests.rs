@@ -397,9 +397,19 @@ async fn bad_schedule_warns_exactly_once_across_load_and_scheduler_start() {
             dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
         > = Arc::new(|_, _| tokio::spawn(async move { String::new() }));
         let scheduler = tokio::spawn(manager.start_scheduler(run_fn));
-        // On `current_thread`, yielding drives `start_scheduler` straight
-        // past its startup path to its first sleep before aborting.
-        for _ in 0..4 {
+        // On `current_thread`, yielding drives `start_scheduler` through its
+        // startup path. Poll until the WARN is actually captured with a
+        // timeout bound, so a scheduler that stops early cannot pass by
+        // accident (no sleep, no global subscriber: #1323).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let captured = buf.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if String::from_utf8_lossy(&captured).contains("has unparseable schedule 'every 10'") {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
             tokio::task::yield_now().await;
         }
         scheduler.abort();
