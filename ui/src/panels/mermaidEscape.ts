@@ -57,6 +57,37 @@ export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+/**
+ * Zero-regex equivalent of `/(^|[^A-Za-z0-9_])<escaped>-\d+$/.test(rawNodeId)`.
+ * Keeps `findInspectorHit` free of per-node RegExp compilation.
+ */
+function hasNumericSuffixMatch(rawNodeId: string, escaped: string): boolean {
+  let end = rawNodeId.length;
+  while (end > 0) {
+    const code = rawNodeId.charCodeAt(end - 1);
+    if (code < 48 || code > 57) break;
+    end--;
+  }
+  if (end === rawNodeId.length || end === 0) return false;
+  if (rawNodeId.charCodeAt(end - 1) !== 45 /* '-' */) return false;
+  const tokenStart = end - 1 - escaped.length;
+  if (tokenStart < 0 || !rawNodeId.startsWith(escaped, tokenStart)) {
+    return false;
+  }
+  return (
+    tokenStart === 0 || !isWordCharCode(rawNodeId.charCodeAt(tokenStart - 1))
+  );
+}
+
 /**
  * Mermaid SVG node ids look like `<renderId>-<escapedId>-<index>`.
  * Match the escaped id as a whole token: `.includes("agent_1")` also
@@ -68,9 +99,7 @@ export function nodeIdMatches(rawNodeId: string, id: string): boolean {
   return (
     rawNodeId === escaped ||
     rawNodeId.endsWith("-" + escaped) ||
-    new RegExp("(^|[^A-Za-z0-9_])" + escapeRegExp(escaped) + "-\\d+$").test(
-      rawNodeId,
-    )
+    hasNumericSuffixMatch(rawNodeId, escaped)
   );
 }
 
