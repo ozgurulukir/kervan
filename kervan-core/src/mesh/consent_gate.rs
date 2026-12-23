@@ -133,18 +133,36 @@ pub(super) fn admit_pending_consent(
         pending.remove(&node_id);
         evicted.push(node_id);
     }
-    while pending.len() > max {
-        let oldest = pending
+    if pending.len() > max {
+        let excess = pending.len() - max;
+        let mut order: Vec<(u64, &str, &str)> = pending
             .iter()
-            .min_by_key(|(_, item)| (item.created_at, item.candidate_peer.node_id.clone()))
-            .map(|(node_id, _)| node_id.clone());
-        match oldest {
-            Some(node_id) => {
-                pending.remove(&node_id);
-                evicted.push(node_id);
-            }
-            None => break,
+            .map(|(id, item)| {
+                (
+                    item.created_at,
+                    item.candidate_peer.node_id.as_str(),
+                    id.as_str(),
+                )
+            })
+            .collect();
+        order.sort_unstable();
+        let to_evict: Vec<String> = order
+            .into_iter()
+            .take(excess)
+            .map(|(_, _, id)| id.to_string())
+            .collect();
+        for node_id in to_evict {
+            pending.remove(&node_id);
+            evicted.push(node_id);
         }
+    }
+    if !evicted.is_empty() {
+        tracing::debug!(
+            evicted_count = evicted.len(),
+            remaining = pending.len(),
+            max,
+            "consent gate evicted pending peers"
+        );
     }
     evicted
 }

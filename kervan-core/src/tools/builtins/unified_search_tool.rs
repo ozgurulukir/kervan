@@ -1,9 +1,11 @@
 use async_trait::async_trait;
+use futures::stream::{self, StreamExt};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::engine::catalog::federation::locate_catalog_db;
+use crate::engine::catalog::federation::fleet_query::FLEET_IO_CONCURRENCY;
+use crate::engine::catalog::federation::{locate_catalog_db, slug_for_cwd};
 use crate::engine::catalog::store::FleetVisibility;
 use crate::engine::catalog::CatalogStore;
 use crate::engine::memory::search::query_terms;
@@ -151,11 +153,7 @@ impl UnifiedSearchTool {
         }
         if let Some(ref reg) = self.project_registry {
             for p in reg.list().await {
-                let p_slug = PathBuf::from(&p.cwd)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&p.id)
-                    .to_string();
+                let p_slug = slug_for_cwd(&p.cwd, &p.id);
                 if (p_slug.eq_ignore_ascii_case(project) || p.id.eq_ignore_ascii_case(project))
                     && crate::config::workspace_fleet_visibility_override(std::path::Path::new(
                         &p.cwd,
@@ -201,38 +199,40 @@ impl UnifiedSearchTool {
 
         if cross_project {
             if let Some(ref reg) = self.project_registry {
-                for p in reg.list().await {
-                    let foreign_cwd = PathBuf::from(&p.cwd);
-                    let foreign_slug = foreign_cwd
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&p.id)
-                        .to_string();
-                    if foreign_slug.eq_ignore_ascii_case(local_project) {
-                        continue;
-                    }
-                    // A LocalOnly workspace's memory must never leak into
-                    // cross-project search.
-                    if self
-                        .is_project_local_only(&foreign_slug, local_project)
-                        .await
-                    {
-                        continue;
-                    }
-
-                    let mem_path = foreign_cwd.join(".kervan").join("memory.jsonl");
-                    if mem_path.is_file() {
-                        let foreign_store = MemoryStore::load_with_path(mem_path);
-                        let f_scored = foreign_store
-                            .search_scored(query, cat_filter.clone(), incident_only, limit)
-                            .await;
-                        for (score, entry) in f_scored {
-                            let mut hit = classify_memory_entry(&entry, &foreign_slug);
-                            hit.score = score;
-                            all_hits.push(hit);
+                let foreign_hits = stream::iter(reg.list().await)
+                    .map(|p| {
+                        let cat_filter = cat_filter.clone();
+                        async move {
+                            let foreign_slug = slug_for_cwd(&p.cwd, &p.id);
+                            if foreign_slug.eq_ignore_ascii_case(local_project)
+                                || self
+                                    .is_project_local_only(&foreign_slug, local_project)
+                                    .await
+                            {
+                                return Vec::new();
+                            }
+                            let mem_path =
+                                PathBuf::from(&p.cwd).join(".kervan").join("memory.jsonl");
+                            if !mem_path.is_file() {
+                                return Vec::new();
+                            }
+                            let foreign_store = MemoryStore::load_with_path(mem_path);
+                            foreign_store
+                                .search_scored(query, cat_filter, incident_only, limit)
+                                .await
+                                .into_iter()
+                                .map(|(score, entry)| {
+                                    let mut hit = classify_memory_entry(&entry, &foreign_slug);
+                                    hit.score = score;
+                                    hit
+                                })
+                                .collect()
                         }
-                    }
-                }
+                    })
+                    .buffered(FLEET_IO_CONCURRENCY)
+                    .collect::<Vec<_>>()
+                    .await;
+                all_hits.extend(foreign_hits.into_iter().flatten());
             }
         }
 
@@ -312,39 +312,41 @@ impl UnifiedSearchTool {
         // Cross-project deliverable discovery
         if cross_project {
             if let Some(ref reg) = self.project_registry {
-                for p in reg.list().await {
-                    let foreign_cwd = PathBuf::from(&p.cwd);
-                    let foreign_slug = foreign_cwd
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&p.id)
-                        .to_string();
-                    if foreign_slug.eq_ignore_ascii_case(local_project) {
-                        continue;
-                    }
-
-                    if let Some(db_path) = locate_catalog_db(&foreign_cwd) {
-                        // A foreign workspace's LocalOnly opt-out hides it
-                        // from every fleet surface, cross-project search
-                        // included (shared LocalOnly decision).
-                        if self
-                            .is_project_local_only(&foreign_slug, local_project)
-                            .await
-                        {
-                            continue;
-                        }
-                        if let Ok(foreign_store) = CatalogStore::open_read_only(&db_path).await {
-                            let guard = foreign_store.state().read().await;
-                            for entry in guard.entries.values() {
-                                if let Some(hit) =
-                                    match_deliverable_entry(entry, &terms, &foreign_slug)
-                                {
-                                    del_hits.push(hit);
-                                }
+                let foreign_hits = stream::iter(reg.list().await)
+                    .map(|p| {
+                        let terms = &terms;
+                        async move {
+                            let foreign_slug = slug_for_cwd(&p.cwd, &p.id);
+                            if foreign_slug.eq_ignore_ascii_case(local_project) {
+                                return Vec::new();
                             }
+                            let Some(db_path) = locate_catalog_db(Path::new(&p.cwd)) else {
+                                return Vec::new();
+                            };
+                            // A foreign workspace's LocalOnly opt-out hides it
+                            // from every fleet surface (shared LocalOnly decision).
+                            if self
+                                .is_project_local_only(&foreign_slug, local_project)
+                                .await
+                            {
+                                return Vec::new();
+                            }
+                            let Ok(foreign_store) = CatalogStore::open_read_only(&db_path).await
+                            else {
+                                return Vec::new();
+                            };
+                            let guard = foreign_store.state().read().await;
+                            guard
+                                .entries
+                                .values()
+                                .filter_map(|e| match_deliverable_entry(e, terms, &foreign_slug))
+                                .collect()
                         }
-                    }
-                }
+                    })
+                    .buffered(FLEET_IO_CONCURRENCY)
+                    .collect::<Vec<_>>()
+                    .await;
+                del_hits.extend(foreign_hits.into_iter().flatten());
             }
         }
 

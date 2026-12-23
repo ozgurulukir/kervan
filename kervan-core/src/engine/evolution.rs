@@ -1785,13 +1785,12 @@ fn trajectory_outcome_key(outcome: &TrajectoryOutcome) -> &'static str {
 }
 
 fn redact_training_text(text: &str) -> String {
-    let intermediate = crate::engine::security::redact_secrets(text);
-    let path_pattern = r"(?i)(?:/home/|/Users/|[A-Za-z]:\\Users\\)[^\s]+";
-    if let Ok(re) = regex::Regex::new(path_pattern) {
-        re.replace_all(&intermediate, "[REDACTED]").into_owned()
-    } else {
-        intermediate
-    }
+    static PATH_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = PATH_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:/home/|/Users/|[A-Za-z]:\\Users\\)[^\s]+").expect("valid regex")
+    });
+    re.replace_all(&crate::engine::security::redact_secrets(text), "[REDACTED]")
+        .into_owned()
 }
 
 /// Mask credentials in every free-text field of a trajectory **before** it is
@@ -2011,13 +2010,14 @@ mod training_export_tests {
 
     #[test]
     fn training_export_redacts_credentials_and_paths() {
-        let result = redact_training_text(
-            "Bearer abc123 token=secret /home/alice/project/file.rs sk-test-secret-value",
+        let r = redact_training_text("Bearer abc123 token=secret /home/a/x sk-test-secret-value");
+        for s in ["abc123", "secret", "sk-test-secret-value", "/home/a"] {
+            assert!(!r.contains(s));
+        }
+        assert_eq!(
+            redact_training_text("/Users/b/x C:\\Users\\c\\y"),
+            "[REDACTED] [REDACTED]"
         );
-        assert!(!result.contains("abc123"));
-        assert!(!result.contains("secret"));
-        assert!(!result.contains("/home/alice"));
-        assert!(!result.contains("sk-test-secret-value"));
     }
 
     #[test]
