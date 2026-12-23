@@ -10,6 +10,7 @@
 import {
   For,
   Show,
+  batch,
   createMemo,
   createSignal,
   onCleanup,
@@ -43,9 +44,11 @@ export function Telemetry(props: { node: SpecNode }) {
   const [failed, setFailed] = createSignal(false);
 
   const applyBody = (body: unknown): void => {
-    setRows((prev) => mergeFeedRows(prev, body, FEED_MAX_ROWS));
-    setLoaded(true);
-    setFailed(false);
+    batch(() => {
+      setRows((prev) => mergeFeedRows(prev, body, FEED_MAX_ROWS));
+      setLoaded(true);
+      setFailed(false);
+    });
   };
 
   let pollTimer: unknown = null;
@@ -59,8 +62,10 @@ export function Telemetry(props: { node: SpecNode }) {
         .refresh(TELEMETRY_PATH, { tail: TELEMETRY_MAX_ROWS })
         .then((snap) => applyBody(snap.body))
         .catch(() => {
-          setFailed(true);
-          setLoaded(true);
+          batch(() => {
+            setFailed(true);
+            setLoaded(true);
+          });
         });
     };
     poll();
@@ -71,8 +76,10 @@ export function Telemetry(props: { node: SpecNode }) {
       off();
     });
   } else {
-    setFailed(true);
-    setLoaded(true);
+    batch(() => {
+      setFailed(true);
+      setLoaded(true);
+    });
   }
 
   const model = createMemo<TeleRow[]>(() =>
@@ -83,7 +90,11 @@ export function Telemetry(props: { node: SpecNode }) {
       .filter((r): r is TeleRow => r !== null),
   );
   const groups = createMemo(() => teleGroup(model()));
+  const visibleGroups = createMemo(() => groups().slice(0, TELEMETRY_MAX_ROWS));
   const fixtures = createMemo(() => model().filter((r) => r.isFixture));
+  const visibleFixtures = createMemo(() =>
+    fixtures().slice(0, TELEMETRY_MAX_ROWS),
+  );
   const maxTokens = createMemo(() => {
     let max = 0;
     for (const r of model()) if (r.tokens > max) max = r.tokens;
@@ -128,7 +139,7 @@ export function Telemetry(props: { node: SpecNode }) {
                   </div>
                 }
               >
-                <For each={groups().slice(0, TELEMETRY_MAX_ROWS)}>
+                <For each={visibleGroups()}>
                   {(g) =>
                     g.kind === "rollup" ? (
                       <RollupRow row={g.row} max={maxTokens()} />
@@ -143,7 +154,7 @@ export function Telemetry(props: { node: SpecNode }) {
                     cost={fixtureTotals().cost}
                     tokens={fixtureTotals().tokens}
                   />
-                  <For each={fixtures().slice(0, TELEMETRY_MAX_ROWS)}>
+                  <For each={visibleFixtures()}>
                     {(r) => <FixtureRow row={r} max={maxTokens()} />}
                   </For>
                 </Show>

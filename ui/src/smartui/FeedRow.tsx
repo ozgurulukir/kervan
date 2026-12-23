@@ -20,7 +20,7 @@ import type { FeedEvent } from "./types";
 export function FeedRow(props: {
   ev: FeedEvent;
   reactionsOn: boolean;
-  map: Record<string, unknown>;
+  reaction?: ReactionValue | string;
   onReact: (key: string, value: ReactionValue) => void;
 }) {
   const ev = props.ev;
@@ -50,7 +50,7 @@ export function FeedRow(props: {
       </div>
       <Show when={props.reactionsOn}>
         <ReactionBar
-          map={props.map}
+          value={props.reaction}
           reactionKey={reactionKey(ev)}
           onToggle={props.onReact}
         />

@@ -66,4 +66,27 @@ describe("subst", () => {
     expect(subst(true, ctx)).toBe(true);
     expect(subst(null, ctx)).toBeNull();
   });
+
+  it("returns original references for untouched subtrees", () => {
+    const untouched = { label: "Static", value: "plain" };
+    const untouchedArr = [{ k: "a", v: "b" }];
+    const input = {
+      type: "card",
+      items: [untouched, { label: "Live", value: "{{live.count}}" }],
+      extra: untouchedArr,
+    };
+    const out = subst(input, ctx) as typeof input;
+    expect(out).not.toBe(input);
+    expect(out.items[0]).toBe(untouched);
+    expect(out.items[1]).not.toBe(input.items[1]);
+    expect(out.items[1].value).toBe("3");
+    expect(out.extra).toBe(untouchedArr);
+
+    const staticTree = {
+      type: "card",
+      items: [untouched],
+      extra: untouchedArr,
+    };
+    expect(subst(staticTree, ctx)).toBe(staticTree);
+  });
 });
