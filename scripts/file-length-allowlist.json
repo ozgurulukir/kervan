@@ -144,8 +144,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 573,
-    "reason": "classify cron run_ok from in-band failure result (#1104 review fix)"
+    "max": 600,
+    "reason": "log unparseable persisted schedules once at load/boot (#1305)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
     "max": 789,
@@ -184,8 +184,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/git_integration/branch.rs": {
-    "max": 452,
-    "reason": "local-branch tracking regression test and regex alternation for #1288 follow-up fix"
+    "max": 526,
+    "reason": "known-remote gating for tracking brackets (#1302)"
   },
   "kervan-core/src/engine/intent_predictor.rs": {
     "max": 642,
@@ -368,8 +368,8 @@
     "reason": "wake guard-skip feed emit (#1104) + HISTORY_RESULT_SNIPPET_CHARS prompt teaching (#1103)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
-    "max": 482,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 486,
+    "reason": "strict single-space request-line tokens (#1306)"
   },
   "kervan-core/src/engine/warmup.rs": {
     "max": 564,
@@ -616,8 +616,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/web_fetch_tool.rs": {
-    "max": 517,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 644,
+    "reason": "quoted-value-aware tag scanner replacing ATTR_TAIL regex (#1304)"
   },
   "kervan-core/src/tools/builtins/web_search_tool.rs": {
     "max": 338,

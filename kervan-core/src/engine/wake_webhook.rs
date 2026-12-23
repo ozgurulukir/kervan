@@ -280,11 +280,15 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
     if request_line.starts_with(char::is_whitespace) {
         return Err((400, "Bad Request"));
     }
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().ok_or((400, "Bad Request"))?;
-    let target_with_query = parts.next().ok_or((400, "Bad Request"))?;
-    let version = parts.next().ok_or((400, "Bad Request"))?;
-    if parts.next().is_some() || (version != "HTTP/1.1" && version != "HTTP/1.0") {
+    // RFC 7230 request-line: exactly SP-separated tokens. A tab, a doubled
+    // space, or trailing whitespace must fail closed rather than be silently
+    // normalized (#1306): a front parser may split the line differently.
+    let parts: Vec<&str> = request_line.split(' ').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
+        return Err((400, "Bad Request"));
+    }
+    let (method, target_with_query, version) = (parts[0], parts[1], parts[2]);
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
         return Err((400, "Bad Request"));
     }
 
