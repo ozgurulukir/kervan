@@ -42,6 +42,8 @@ pub(super) use mesh_status::{scm_mesh_peers, scm_mesh_pending, scm_mesh_scan, sc
 #[cfg(test)]
 mod mailbox_message_json_tests;
 #[cfg(test)]
+mod mesh_handler_tests;
+#[cfg(test)]
 mod mesh_loopback_tests;
 #[cfg(test)]
 mod mesh_status_tests;

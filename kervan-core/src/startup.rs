@@ -144,6 +144,10 @@ pub(crate) use socket::*;
 pub(crate) use wake::*;
 
 #[cfg(test)]
+mod shared_state_fixture;
+#[cfg(test)]
+pub(crate) use shared_state_fixture::*;
+#[cfg(test)]
 mod daemon_lifecycle_tests;
 #[cfg(test)]
 mod resolve_session_tests;
