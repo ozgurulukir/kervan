@@ -36,6 +36,9 @@ pub(crate) struct SseParser {
     pending_bytes: Vec<u8>,
     /// Decoded text not yet forming a complete event (no blank line yet).
     buffer: String,
+    /// Byte offset in `buffer` already scanned for `\n\n`, keeping multi-chunk
+    /// event framing linear instead of rescanning from byte 0 on every chunk.
+    scan_pos: usize,
     /// Set when an event exceeds `SSE_MAX_EVENT_BYTES`. A poisoned parser
     /// discards all further input: the reply that event carried is gone, so
     /// callers must fail the in-flight request instead of waiting for a
@@ -43,9 +46,12 @@ pub(crate) struct SseParser {
     poisoned: bool,
 }
 
-fn push_normalized(buf: &mut String, text: &str) {
+fn push_normalized(buf: &mut String, scan_pos: &mut usize, text: &str) {
     if buf.ends_with('\r') && text.starts_with('\n') {
         buf.pop();
+        // Removing the trailing `\r` shifts the boundary where the next
+        // `\n` lands; step `scan_pos` back so a split `\r\n\r\n` still matches.
+        *scan_pos = (*scan_pos).min(buf.len());
     }
     if text.contains("\r\n") {
         buf.push_str(&text.replace("\r\n", "\n"));
@@ -63,11 +69,13 @@ impl SseParser {
         if self.poisoned {
             return;
         }
+        let buffer = &mut self.buffer;
+        let scan_pos = &mut self.scan_pos;
         decode_utf8_chunk(
             &mut self.pending_bytes,
             chunk,
             SSE_MAX_PENDING_BYTES,
-            |text| push_normalized(&mut self.buffer, text),
+            |text| push_normalized(buffer, scan_pos, text),
         );
         if self.buffer.len() > SSE_MAX_EVENT_BYTES {
             // Poison instead of silently dropping the event (#565): its reply
@@ -75,6 +83,7 @@ impl SseParser {
             self.poisoned = true;
             self.buffer.clear();
             self.pending_bytes.clear();
+            self.scan_pos = 0;
         }
     }
 
@@ -82,11 +91,27 @@ impl SseParser {
     pub fn next_event(&mut self) -> Option<SseEvent> {
         if self.poisoned {
             self.buffer.clear();
+            self.scan_pos = 0;
             return None;
         }
-        let sep = self.buffer.find("\n\n")?;
-        let block: String = self.buffer.drain(..sep + 2).collect();
-        parse_event_block(&block)
+        self.scan_pos = self.scan_pos.min(self.buffer.len());
+        // Rewind by 1 byte only when the previous byte was ASCII `\n`, so a
+        // `\n\n` delimiter split across chunks still matches without slicing
+        // inside a multi-byte UTF-8 sequence.
+        let start = if self.scan_pos > 0 && self.buffer.as_bytes()[self.scan_pos - 1] == b'\n' {
+            self.scan_pos - 1
+        } else {
+            self.scan_pos
+        };
+        let Some(rel) = self.buffer[start..].find("\n\n") else {
+            self.scan_pos = self.buffer.len();
+            return None;
+        };
+        let sep = start + rel;
+        let event = parse_event_block(&self.buffer[..sep + 2]);
+        self.buffer.drain(..sep + 2);
+        self.scan_pos = 0;
+        event
     }
 
     /// Whether an oversized event poisoned this stream (#565). Callers must
@@ -127,148 +152,5 @@ fn parse_event_block(block: &str) -> Option<SseEvent> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn collect(parser: &mut SseParser) -> Vec<SseEvent> {
-        std::iter::from_fn(|| parser.next_event()).collect()
-    }
-
-    #[test]
-    fn single_event_with_name_and_data() {
-        let mut p = SseParser::new();
-        p.feed(b"event: endpoint\ndata: /message?sid=1\n\n");
-        let events = collect(&mut p);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event.as_deref(), Some("endpoint"));
-        assert_eq!(events[0].data, "/message?sid=1");
-    }
-
-    #[test]
-    fn event_name_optional() {
-        let mut p = SseParser::new();
-        p.feed(b"data: {\"jsonrpc\":\"2.0\"}\n\n");
-        let events = collect(&mut p);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event, None);
-        assert_eq!(events[0].data, "{\"jsonrpc\":\"2.0\"}");
-    }
-
-    #[test]
-    fn multiline_data_joins_with_newline() {
-        let mut p = SseParser::new();
-        p.feed(b"data: line1\ndata: line2\n\n");
-        let events = collect(&mut p);
-        assert_eq!(events[0].data, "line1\nline2");
-    }
-
-    #[test]
-    fn chunk_boundaries_and_crlf() {
-        let mut p = SseParser::new();
-        // Split mid-field, use CRLF line endings throughout.
-        p.feed(b"event: messa");
-        p.feed(b"ge\r\ndata: hel");
-        p.feed(b"lo\r\n\r");
-        p.feed(b"\n");
-        let events = collect(&mut p);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event.as_deref(), Some("message"));
-        assert_eq!(events[0].data, "hello");
-    }
-
-    #[test]
-    fn incomplete_utf8_sequence_is_buffered() {
-        let mut p = SseParser::new();
-        // "é" in UTF-8 is [0xC3, 0xA9] — split the sequence across feeds.
-        p.feed(b"data: \xc3");
-        assert!(p.next_event().is_none());
-        p.feed(b"\xa9\n\n");
-        let events = collect(&mut p);
-        assert_eq!(events[0].data, "é");
-    }
-
-    #[test]
-    fn comments_and_other_fields_ignored() {
-        let mut p = SseParser::new();
-        p.feed(b": keep-alive comment\nid: 42\nretry: 100\ndata: x\n\n");
-        let events = collect(&mut p);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].data, "x");
-    }
-
-    #[test]
-    fn invalid_utf8_byte_does_not_drop_valid_tail() {
-        let mut p = SseParser::new();
-        let mut chunk = vec![0xFF];
-        chunk.extend_from_slice(b"data: ok\n\n");
-        p.feed(&chunk);
-        let events = collect(&mut p);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].data, "ok");
-    }
-
-    #[test]
-    fn incomplete_event_not_emitted() {
-        let mut p = SseParser::new();
-        p.feed(b"data: partial\n");
-        assert!(p.next_event().is_none());
-        p.feed(b"\ndata: more\n\n");
-        let events = collect(&mut p);
-        // The blank line terminates event 1 (data "partial"); "more" is
-        // event 2.
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].data, "partial");
-        assert_eq!(events[1].data, "more");
-    }
-}
-
-#[cfg(test)]
-mod cap_tests {
-    use super::*;
-
-    /// #459 finding 5: an undecodable prefix cannot grow the pending buffer
-    /// without bound — past SSE_MAX_PENDING_BYTES it is dropped.
-    #[test]
-    fn pending_bytes_are_capped() {
-        let mut p = SseParser::new();
-        let junk = vec![0xFFu8; SSE_MAX_PENDING_BYTES * 4];
-        p.feed(&junk);
-        assert!(
-            p.pending_bytes.len() <= SSE_MAX_PENDING_BYTES,
-            "pending buffer must be clamped, got {}",
-            p.pending_bytes.len()
-        );
-    }
-
-    /// #459 finding 5: an event with no blank line cannot grow the text
-    /// buffer without bound.
-    #[test]
-    fn text_buffer_is_capped() {
-        let mut p = SseParser::new();
-        let line = format!("data: {}\n", "x".repeat(1024));
-        for _ in 0..(SSE_MAX_EVENT_BYTES / 1024) + 16 {
-            p.feed(line.as_bytes());
-        }
-        assert!(
-            p.buffer.len() <= SSE_MAX_EVENT_BYTES + 4096,
-            "text buffer must be clamped, got {}",
-            p.buffer.len()
-        );
-    }
-
-    /// #565: an oversized event poisons the stream instead of being silently
-    /// cleared, so callers can fail the in-flight request immediately.
-    #[test]
-    fn overflow_poisons_parser() {
-        let mut p = SseParser::new();
-        assert!(!p.is_poisoned());
-        let line = format!("data: {}\n", "x".repeat(1024));
-        for _ in 0..(SSE_MAX_EVENT_BYTES / 1024) + 16 {
-            p.feed(line.as_bytes());
-        }
-        assert!(p.is_poisoned());
-        assert!(p.next_event().is_none());
-        p.feed(b"data: {\"jsonrpc\":\"2.0\"}\n\n");
-        assert!(p.next_event().is_none());
-    }
-}
+#[path = "sse_tests.rs"]
+mod tests;

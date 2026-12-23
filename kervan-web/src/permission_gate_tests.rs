@@ -1,7 +1,8 @@
 //! Hermetic permission-gate tests ported from `permissionGate.test.ts`.
 
 use super::{
-    derive_permission_rule, is_permission_decision, PendingPermissionTracker, PERMISSION_DECISIONS,
+    derive_permission_rule, is_permission_decision, PendingPermissionTracker,
+    MAX_PERMISSION_TOOL_NAME_LEN, PERMISSION_DECISIONS,
 };
 
 #[test]
@@ -25,6 +26,16 @@ fn rule_derivation_accepts_plain_identifiers_only() {
         derive_permission_rule(" web_fetch ").as_deref(),
         Some("web_fetch")
     );
+    assert_eq!(
+        derive_permission_rule("mcp__my-server__query-docs").as_deref(),
+        Some("mcp__my-server__query-docs")
+    );
+    let long_mcp = format!("mcp__{}__{}", "srv-a".repeat(6), "tool-b".repeat(6));
+    assert!(long_mcp.len() > 64 && long_mcp.len() <= MAX_PERMISSION_TOOL_NAME_LEN);
+    assert_eq!(
+        derive_permission_rule(&long_mcp).as_deref(),
+        Some(long_mcp.as_str())
+    );
     for tool in [
         "Bash(git *)",
         "Bash(*)",
@@ -39,10 +50,13 @@ fn rule_derivation_accepts_plain_identifiers_only() {
         assert_eq!(derive_permission_rule(tool), None, "{tool}");
     }
     assert_eq!(
-        derive_permission_rule(&"x".repeat(64)).map(|s| s.len()),
-        Some(64)
+        derive_permission_rule(&"x".repeat(MAX_PERMISSION_TOOL_NAME_LEN)).map(|s| s.len()),
+        Some(MAX_PERMISSION_TOOL_NAME_LEN)
     );
-    assert_eq!(derive_permission_rule(&"x".repeat(65)), None);
+    assert_eq!(
+        derive_permission_rule(&"x".repeat(MAX_PERMISSION_TOOL_NAME_LEN + 1)),
+        None
+    );
 }
 
 #[test]

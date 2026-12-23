@@ -84,6 +84,36 @@ describe("GatewayProtocolTransport control channel", () => {
     ]);
   });
 
+  it("derives allow_always for hyphenated and long composite MCP tool names", async () => {
+    const { raw, control, transport } = setupWithControl();
+    await openBoth(raw, control, transport);
+
+    const toolName = `mcp__${"srv-a".repeat(6)}__${"tool-b".repeat(6)}`;
+    expect(toolName.length).toBeGreaterThan(64);
+    expect(toolName.length).toBeLessThanOrEqual(128);
+
+    raw.notify("stream/event", {
+      client_id: 7,
+      type: "permission_request",
+      tool_use_id: "t-mcp",
+      tool_name: toolName,
+    });
+    transport.send(
+      JSON.stringify({
+        action: "permission",
+        tool_use_id: "t-mcp",
+        decision: "allow_always",
+      }),
+    );
+    await flush();
+
+    expect(control.requestFor("permissionResponse")?.params).toEqual({
+      tool_use_id: "t-mcp",
+      decision: "allow_always",
+      rule: toolName,
+    });
+  });
+
   it("refuses allow_always for an ask this connection never saw", async () => {
     const { raw, control, transport, frames } = setupWithControl();
     await openBoth(raw, control, transport);
@@ -106,6 +136,34 @@ describe("GatewayProtocolTransport control channel", () => {
           "No pending permission request for this tool_use_id; durable allow refused",
       },
     ]);
+  });
+
+  it("reports a distinct error when a pending ask has an ineligible tool name", async () => {
+    const { raw, control, transport, frames } = setupWithControl();
+    await openBoth(raw, control, transport);
+    frames.length = 0;
+
+    raw.notify("stream/event", {
+      client_id: 7,
+      type: "permission_request",
+      tool_use_id: "t-bad",
+      tool_name: "Bash(git *)",
+    });
+    transport.send(
+      JSON.stringify({
+        action: "permission",
+        tool_use_id: "t-bad",
+        decision: "allow_always",
+      }),
+    );
+    await flush();
+
+    expect(control.requestFor("permissionResponse")).toBeUndefined();
+    expect(frames).toContainEqual({
+      type: "error",
+      message:
+        "Cannot save durable allow rule because the tool name is invalid or too long; durable allow refused",
+    });
   });
 });
 

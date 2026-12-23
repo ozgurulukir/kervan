@@ -237,13 +237,21 @@ async fn handle_permission(conn: Connection, value: &Value) -> Result<(), String
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take(tool_use_id);
-        let derived = pending.as_deref().and_then(derive_permission_rule);
-        let (Some(_), Some(rule)) = (pending, derived) else {
+        let Some(tool_name) = pending else {
             conn.warn(
                 "[web-auth] refused allow_always without a daemon pending ask (tool_use_id redacted)",
             );
             conn.send_json(&ErrorFrame::new(
                 "No pending permission request for this tool_use_id; durable allow refused",
+            ));
+            return Ok(());
+        };
+        let Some(rule) = derive_permission_rule(&tool_name) else {
+            conn.warn(
+                "[web-auth] refused allow_always because tool name is ineligible for a durable rule",
+            );
+            conn.send_json(&ErrorFrame::new(
+                "Cannot save durable allow rule because the tool name is invalid or too long; durable allow refused",
             ));
             return Ok(());
         };

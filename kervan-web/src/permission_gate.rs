@@ -16,16 +16,22 @@ pub fn is_permission_decision(value: &str) -> bool {
     PERMISSION_DECISIONS.contains(&value)
 }
 
+/// Maximum length of a tool identifier eligible for a durable `allow_always`
+/// rule. Matches composite MCP tool names (`mcp__<server>__<tool>`), which
+/// routinely exceed 64 characters.
+pub const MAX_PERMISSION_TOOL_NAME_LEN: usize = 128;
+
 /// A strict tool-name match derived from the daemon's pending request. Tool
-/// names are plain identifiers: rule syntax, whitespace or implausible length
-/// is refused rather than persisted.
+/// names are plain identifiers (including `-`, which MCP segment sanitization
+/// preserves in `mcp__<server>__<tool>`): rule syntax, whitespace or
+/// implausible length is refused rather than persisted.
 pub fn derive_permission_rule(tool_name: &str) -> Option<String> {
     let trimmed = tool_name.trim();
     if trimmed.is_empty()
-        || trimmed.len() > 64
+        || trimmed.len() > MAX_PERMISSION_TOOL_NAME_LEN
         || !trimmed
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
         return None;
     }

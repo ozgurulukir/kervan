@@ -10,6 +10,9 @@
  * SmartUI form acks and the submit-refusal framing keep gateway shapes).
  */
 import type { WireFrame } from "./types";
+import { handlePermissionAction } from "./gatewayPermission";
+
+export { derivePermissionRule } from "./gatewayPermission";
 
 export type TrustChoice = "full" | "read-only" | "deny";
 
@@ -83,21 +86,6 @@ function submitRejectedFrame(error: unknown): WireFrame {
     busy,
     ...(info.code !== undefined ? { code: info.code } : {}),
   };
-}
-
-const PERMISSION_DECISIONS = new Set(["allow", "allow_always", "deny"]);
-
-/** Mirrors `derive_permission_rule`: plain identifiers only, fail closed. */
-export function derivePermissionRule(toolName: string): string | undefined {
-  const trimmed = toolName.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > 64 ||
-    !/^[A-Za-z0-9_]+$/.test(trimmed)
-  ) {
-    return undefined;
-  }
-  return trimmed;
 }
 
 interface FormSubmission {
@@ -201,39 +189,7 @@ export function handleGatewayAction(
       return;
     }
     case "permission": {
-      const toolUseId = value.tool_use_id;
-      const decision = value.decision;
-      if (
-        typeof toolUseId !== "string" ||
-        toolUseId.length === 0 ||
-        typeof decision !== "string" ||
-        !PERMISSION_DECISIONS.has(decision)
-      ) {
-        ctx.emit({ type: "error", message: "Malformed permission decision" });
-        return;
-      }
-      const params: Record<string, unknown> = {
-        tool_use_id: toolUseId,
-        decision,
-      };
-      if (decision === "allow_always") {
-        const toolName = ctx.takePermission(toolUseId);
-        const rule = toolName ? derivePermissionRule(toolName) : undefined;
-        if (!rule) {
-          ctx.emit({
-            type: "error",
-            message:
-              "No pending permission request for this tool_use_id; durable allow refused",
-          });
-          return;
-        }
-        params.rule = rule;
-      } else {
-        ctx.takePermission(toolUseId);
-      }
-      void ctx
-        .requestControl("permissionResponse", params)
-        .catch((error) => ctx.emit(errorFrame(error)));
+      handlePermissionAction(ctx, value, errorFrame);
       return;
     }
     case "form": {
