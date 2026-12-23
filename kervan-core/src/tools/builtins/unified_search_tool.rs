@@ -107,13 +107,14 @@ impl UnifiedSearchTool {
             // A local-only workspace never serves its own entries to remote
             // peers; foreign local-only workspaces are skipped inside the
             // cross-project scan. Use the shared LocalOnly decision.
-            let mut excluded = Vec::new();
+            let mut local_only = std::collections::HashMap::new();
             for h in &deliverable_hits {
-                if self.is_project_local_only(&h.project, &local_project).await {
-                    excluded.push(h.project.clone());
+                if !local_only.contains_key(&h.project) {
+                    let hidden = self.is_project_local_only(&h.project, &local_project).await;
+                    local_only.insert(h.project.clone(), hidden);
                 }
             }
-            deliverable_hits.retain(|h| !excluded.contains(&h.project));
+            deliverable_hits.retain(|h| !local_only.get(&h.project).copied().unwrap_or(false));
             hits.extend(deliverable_hits);
         }
         hits.sort_by(|a, b| {
@@ -260,7 +261,6 @@ impl UnifiedSearchTool {
                         .search(query, proj_filter.as_deref(), limit * 2)
                         .await;
                     for item in d_results {
-                        let is_fresh = item.is_fresh;
                         let snippet = item
                             .excerpt_snippet
                             .or(item.description)
@@ -274,13 +274,10 @@ impl UnifiedSearchTool {
                             score: item.score,
                             snippet,
                             freshness_badge: Some(item.freshness_badge),
-                            is_fresh: Some(is_fresh),
-                            locality: crate::tools::trait_def::ExecutionLocality::Local,
+                            is_fresh: Some(item.is_fresh),
+                            locality: ExecutionLocality::Local,
                             owner_pubkey_fingerprint: None,
-                            metadata: json!({
-                                "category": item.category,
-                                "path": item.path,
-                            }),
+                            metadata: json!({"category": item.category, "path": item.path}),
                         });
                     }
 
@@ -288,13 +285,15 @@ impl UnifiedSearchTool {
                     // A local agent must still see its own deliverables even
                     // when the store is configured LocalOnly.
                     if cross_project {
-                        let mut excluded = Vec::new();
+                        let mut local_only = std::collections::HashMap::new();
                         for h in &del_hits {
-                            if self.is_project_local_only(&h.project, local_project).await {
-                                excluded.push(h.project.clone());
+                            if !local_only.contains_key(&h.project) {
+                                let hidden =
+                                    self.is_project_local_only(&h.project, local_project).await;
+                                local_only.insert(h.project.clone(), hidden);
                             }
                         }
-                        del_hits.retain(|h| !excluded.contains(&h.project));
+                        del_hits.retain(|h| !local_only.get(&h.project).copied().unwrap_or(false));
                     }
                 }
             }
