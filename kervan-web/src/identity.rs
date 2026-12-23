@@ -17,6 +17,10 @@ use std::time::{Duration, SystemTime};
 pub const STALENESS_INTERVAL: Duration = Duration::from_secs(60);
 /// Cap on files named in a staleness warning before the rest fold into a count.
 pub const MAX_NAMED_FILES: usize = 8;
+/// Maximum directory recursion depth for staleness walks (#1319).
+pub const MAX_WALK_DEPTH: usize = 32;
+/// Maximum directory entries inspected per staleness walk (#1319).
+pub const MAX_WALK_ENTRIES: usize = 50_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BuildIdentity {
@@ -50,23 +54,63 @@ pub fn iso8601(time: SystemTime) -> String {
 /// Unreadable directories and files that vanish before their metadata is read
 /// are skipped: this is a diagnostic, never a startup failure.
 pub fn newer_sources(src_dir: &Path, started_at: SystemTime) -> Vec<PathBuf> {
+    newer_sources_bounded(src_dir, started_at, MAX_WALK_DEPTH, MAX_WALK_ENTRIES)
+}
+
+pub(crate) fn newer_sources_bounded(
+    src_dir: &Path,
+    started_at: SystemTime,
+    max_depth: usize,
+    max_entries: usize,
+) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    walk(src_dir, started_at, &mut found);
+    let mut visited = 0;
+    walk(
+        src_dir,
+        started_at,
+        0,
+        max_depth,
+        max_entries,
+        &mut visited,
+        &mut found,
+    );
     found.sort();
     found
 }
 
-fn walk(dir: &Path, started_at: SystemTime, found: &mut Vec<PathBuf>) {
+fn walk(
+    dir: &Path,
+    started_at: SystemTime,
+    depth: usize,
+    max_depth: usize,
+    max_entries: usize,
+    visited: &mut usize,
+    found: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        if *visited >= max_entries {
+            return;
+        }
+        *visited += 1;
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if kind.is_dir() {
-            walk(&path, started_at, found);
+            if depth < max_depth {
+                walk(
+                    &path,
+                    started_at,
+                    depth + 1,
+                    max_depth,
+                    max_entries,
+                    visited,
+                    found,
+                );
+            }
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
             if let Ok(true) = entry
                 .metadata()
@@ -90,18 +134,40 @@ pub fn modified_at(path: &Path) -> Option<SystemTime> {
 /// is absent or holds no file. Pure helper so the UI-assets cause is
 /// fixture-testable without a running server.
 pub fn newest_mtime_under(dir: &Path) -> Option<SystemTime> {
+    newest_mtime_under_bounded(dir, MAX_WALK_DEPTH, MAX_WALK_ENTRIES)
+}
+
+pub(crate) fn newest_mtime_under_bounded(
+    dir: &Path,
+    max_depth: usize,
+    max_entries: usize,
+) -> Option<SystemTime> {
     let mut newest: Option<SystemTime> = None;
-    fn visit(dir: &Path, newest: &mut Option<SystemTime>) {
+    let mut visited = 0;
+    fn visit(
+        dir: &Path,
+        depth: usize,
+        max_depth: usize,
+        max_entries: usize,
+        visited: &mut usize,
+        newest: &mut Option<SystemTime>,
+    ) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if *visited >= max_entries {
+                return;
+            }
+            *visited += 1;
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
-                visit(&path, newest);
+                if depth < max_depth {
+                    visit(&path, depth + 1, max_depth, max_entries, visited, newest);
+                }
             } else if kind.is_file() {
                 let modified = entry.metadata().and_then(|meta| meta.modified());
                 if let Ok(modified) = modified {
@@ -112,7 +178,7 @@ pub fn newest_mtime_under(dir: &Path) -> Option<SystemTime> {
             }
         }
     }
-    visit(dir, &mut newest);
+    visit(dir, 0, max_depth, max_entries, &mut visited, &mut newest);
     newest
 }
 

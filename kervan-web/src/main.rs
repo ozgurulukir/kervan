@@ -137,7 +137,20 @@ async fn watch_forever(mut watch: identity::StalenessWatch) {
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        if let Some(warning) = watch.check() {
+        let (returned, warning) = match tokio::task::spawn_blocking(move || {
+            let warning = watch.check();
+            (watch, warning)
+        })
+        .await
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                tracing::warn!("[web] staleness watch task failed: {error}");
+                break;
+            }
+        };
+        watch = returned;
+        if let Some(warning) = warning {
             tracing::warn!("{warning}");
         }
     }

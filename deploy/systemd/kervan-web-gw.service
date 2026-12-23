@@ -6,6 +6,9 @@ Requires=kervan.service
 PartOf=kervan.service
 
 [Service]
+# systemd bypasses the $BIN_DIR/kervan-web wrapper, so pin the same
+# launcher-default rung here without overriding KERVAN_WEB_ALLOWED_ROOTS.
+Environment="KERVAN_WEB_DEFAULT_ROOTS=%h"
 ExecStart=%h/.kervan/bin/kervan-web
 Restart=always
 RestartSec=3

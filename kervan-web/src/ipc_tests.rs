@@ -25,7 +25,7 @@ fn initialize(shared_session_id: Option<&str>) -> ClientMethod {
 #[tokio::test]
 async fn client_handshakes_streams_events_and_closes_on_drop() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("kervan.sock");
+    let socket = dir.path().join("kervan-web-ipc-handshake.sock");
     let listener = kervan_core::platform::ipc::bind(&socket).unwrap();
 
     let server = tokio::spawn(async move {
@@ -108,7 +108,7 @@ async fn client_handshakes_streams_events_and_closes_on_drop() {
 #[tokio::test]
 async fn rpc_errors_keep_their_structured_data_for_the_trust_card() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("kervan.sock");
+    let socket = dir.path().join("kervan-web-ipc-rpc-error.sock");
     let listener = kervan_core::platform::ipc::bind(&socket).unwrap();
 
     let server = tokio::spawn(async move {
