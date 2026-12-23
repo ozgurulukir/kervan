@@ -77,6 +77,18 @@ describe("nodeIdMatches", () => {
   it("matches dash-prefixed ids without a numeric suffix", () => {
     expect(nodeIdMatches("render-agent_1", "agent_1")).toBe(true);
   });
+
+  it("treats a preceding emoji as a non-word boundary", () => {
+    expect(nodeIdMatches("😀agent_1-2", "agent_1")).toBe(true);
+  });
+
+  it("does not match when a trailing newline follows the numeric suffix", () => {
+    expect(nodeIdMatches("agent_1-2\n", "agent_1")).toBe(false);
+  });
+
+  it("does not match an empty raw node id", () => {
+    expect(nodeIdMatches("", "agent_1")).toBe(false);
+  });
 });
 
 describe("exactTextMatch", () => {
