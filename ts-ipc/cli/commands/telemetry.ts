@@ -9,6 +9,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { parsePositiveInt } from "../flagParser.js";
 import { formatTelemetryEvents, formatTelemetryStats } from "./telemetryFmt.js";
 import type {
   TelemetryEventsResult,
@@ -47,7 +48,15 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
   }
 
   if (subCmd === "trends") {
-    const days = parseInt(parts[1], 10) || 7;
+    const rawDays = parts[1];
+    const days = rawDays === undefined ? 7 : parsePositiveInt(rawDays);
+    if (days === null) {
+      console.error(
+        `${FG_YELLOW}Usage: /telemetry trends [days] (expected a positive integer, got '${rawDays}')${RESET}`,
+      );
+      ctx.rl.prompt();
+      return;
+    }
     ctx.startSpinner(`Loading ${days}-day trends...`);
     try {
       const result = await ctx.client.request("telemetryTrends", { days });
@@ -107,9 +116,14 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
   }
 
   if (subCmd === "events") {
-    const parsedCount = parts[1] ? Number(parts[1]) : 20;
-    const count =
-      Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : 20;
+    const rawCount = parts[1];
+    const count = rawCount === undefined ? 20 : parsePositiveInt(rawCount);
+    if (count === null) {
+      console.error(
+        `${FG_YELLOW}Usage: /telemetry events [count] (expected a positive integer, got '${rawCount}')${RESET}`,
+      );
+      return;
+    }
     ctx.startSpinner(`Loading last ${count} telemetry events...`);
     try {
       const result = await ctx.client.request<TelemetryEventsResult>(

@@ -1,5 +1,6 @@
 import type { ChannelFormatter } from "../formatters/index.js";
 import type { IpcTarget } from "../commandBridge.js";
+import { isFlagLike } from "../../cli/flagParser.js";
 
 /** Keyed-only receiver (#1005): params drift fails typecheck. */
 export type TrustRpcClient = IpcTarget;
@@ -46,38 +47,45 @@ export async function handleGatewayTrust(
 
     if (sub === "add") {
       // /trust add <path> [--scope full|read-only]
+      const usage = `Usage: ${fmt.code("/trust add <path> [--scope full|read-only]")}`;
       const rest = parts.slice(1);
-      const scopeFlagIdx = rest.findIndex(
-        (t) =>
-          t === "--scope" || t === "--scope=full" || t === "--scope=read-only",
-      );
       let scope: "full" | "read-only" | undefined;
-      let pathParts = rest;
-      if (scopeFlagIdx >= 0) {
-        const flag = rest[scopeFlagIdx];
-        if (flag.includes("=")) {
-          scope = flag.split("=")[1] as "full" | "read-only";
-          pathParts = rest.filter((_, i) => i !== scopeFlagIdx);
-        } else {
-          const value = rest[scopeFlagIdx + 1];
-          // A dangling `--scope` must not silently fall back to the
-          // default: an operator typing an incomplete command gets the
-          // usage line, not an unintended (narrower) grant.
-          if (!value || value.startsWith("--")) {
-            return `Usage: ${fmt.code("/trust add <path> [--scope full|read-only]")}`;
+      const pathParts: string[] = [];
+      let endOfFlags = false;
+      for (let i = 0; i < rest.length; i++) {
+        const token = rest[i];
+        if (!endOfFlags) {
+          if (token === "--") {
+            endOfFlags = true;
+            continue;
           }
-          scope = value as "full" | "read-only";
-          pathParts = rest.filter(
-            (_, i) => i !== scopeFlagIdx && i !== scopeFlagIdx + 1,
-          );
+          if (token === "--scope" || token.startsWith("--scope=")) {
+            let value: string | undefined;
+            if (token.startsWith("--scope=")) {
+              value = token.slice("--scope=".length);
+              if (!value) return usage;
+            } else {
+              value = rest[++i];
+              // A dangling `--scope` must not silently fall back to the
+              // default: an operator typing an incomplete command gets the
+              // usage line, not an unintended (narrower) grant.
+              if (!value || isFlagLike(value)) return usage;
+            }
+            if (value !== "full" && value !== "read-only") {
+              return `Invalid scope ${fmt.code(value)}: use ${fmt.code("full")} or ${fmt.code("read-only")}`;
+            }
+            scope = value;
+            continue;
+          }
+          if (isFlagLike(token)) {
+            return `Unrecognized flag ${fmt.code(token)}\n${usage}`;
+          }
         }
-        if (scope !== "full" && scope !== "read-only") {
-          return `Invalid scope ${fmt.code(String(scope))}: use ${fmt.code("full")} or ${fmt.code("read-only")}`;
-        }
+        pathParts.push(token);
       }
       const path = pathParts.join(" ");
       if (!path) {
-        return `Usage: ${fmt.code("/trust add <path> [--scope full|read-only]")}`;
+        return usage;
       }
       const res = await client.request("trust.add", {
         path,
@@ -102,9 +110,25 @@ export async function handleGatewayTrust(
     }
 
     if (sub === "revoke") {
-      const target = parts.slice(1).join(" ");
+      const usage = `Usage: ${fmt.code("/trust revoke <path|sha256>")}`;
+      const rest = parts.slice(1);
+      const targetParts: string[] = [];
+      let endOfFlags = false;
+      for (const token of rest) {
+        if (!endOfFlags) {
+          if (token === "--") {
+            endOfFlags = true;
+            continue;
+          }
+          if (isFlagLike(token)) {
+            return `Unrecognized flag ${fmt.code(token)}\n${usage}`;
+          }
+        }
+        targetParts.push(token);
+      }
+      const target = targetParts.join(" ");
       if (!target) {
-        return `Usage: ${fmt.code("/trust revoke <path|sha256>")}`;
+        return usage;
       }
       const res = await client.request("trust.revoke", {
         target,

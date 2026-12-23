@@ -406,6 +406,13 @@ export interface PromptIo {
  * default — the hint would be a lie otherwise. I/O is injectable so
  * hermetic tests can drive the prompt.
  */
+export class OnboardEofError extends Error {
+  constructor(message = "Input closed (EOF) while waiting for an answer") {
+    super(message);
+    this.name = "OnboardEofError";
+  }
+}
+
 export function question(
   prompt: string,
   fallback: string,
@@ -426,7 +433,7 @@ export function question(
     };
     if (input.readableEnded || input.destroyed) {
       rl.close();
-      reject(new Error("Input closed (EOF) while waiting for an answer"));
+      reject(new OnboardEofError());
       return;
     }
     let settled = false;
@@ -439,7 +446,7 @@ export function question(
         settled = true;
         cleanup();
         rl.close();
-        reject(new Error("Input closed (EOF) while waiting for an answer"));
+        reject(new OnboardEofError());
       }
     };
     io.input.once("end", onEof);
@@ -699,147 +706,163 @@ export async function runOnboard(args: string[]): Promise<number> {
     return 2;
   }
 
-  console.log(`\n${BOLD}Choose a provider:${RESET}`);
-  // Detection pass: surface usable credentials before the choice, and
-  // preselect the matching preset so the default is usually correct.
-  const detectedKeys: string[] = [];
-  const anthropicEnvKey = detectEnvKey("anthropic");
-  const openaiEnvKey = detectEnvKey("openai");
-  if (anthropicEnvKey) {
-    detectedKeys.push(
-      `ANTHROPIC_API_KEY ${DIM}(${maskKeyDisplay(anthropicEnvKey)})${RESET}`,
-    );
-  }
-  if (openaiEnvKey) {
-    detectedKeys.push(
-      `OPENAI_API_KEY ${DIM}(${maskKeyDisplay(openaiEnvKey)})${RESET}`,
-    );
-  }
-  if (detectedKeys.length > 0) {
-    console.log(
-      `  ${FG_GREEN}Detected in environment: ${detectedKeys.join(", ")}${RESET}`,
-    );
-  }
-  for (const line of providerMenuLines()) {
-    console.log(line);
-  }
-  const defaultPreset = anthropicEnvKey ? 1 : openaiEnvKey ? 2 : 1;
-  let presetIdx = 0;
-  for (;;) {
-    const answer = await question(
-      `Provider ${DIM}[1-${PROVIDER_PRESETS.length}]${RESET}`,
-      String(defaultPreset),
-    );
-    const n = Number(answer);
-    if (Number.isInteger(n) && n >= 1 && n <= PROVIDER_PRESETS.length) {
-      presetIdx = n - 1;
-      break;
-    }
-  }
-  const preset = PROVIDER_PRESETS[presetIdx];
-
-  const baseUrlAnswer = await question(
-    `Base URL ${DIM}(empty = protocol default)${RESET}`,
-    preset.defaultBaseUrl ?? "",
-  );
-  const baseUrl = baseUrlAnswer === "" ? null : baseUrlAnswer;
-
-  let model = "";
-  while (model === "") {
-    model = await question(`Model`, preset.defaultModel);
-  }
-
-  const contextWindow = await promptContextWindow(preset.contextWindow);
-
-  let apiKey = "";
-  if (preset.keyRequired) {
-    if (preset.keyUrl) {
-      console.log(`  ${DIM}Get a key: ${preset.keyUrl}${RESET}`);
-    }
-    // Read the preset's OWN env var: detectEnvKey(preset.apiType) would
-    // pair e.g. OPENROUTER_API_KEY with the OPENAI_API_KEY value, showing
-    // one var name while silently using another.
-    const envKey = detectEnvKeyByName(preset.keyEnvVar);
-    if (envKey) {
-      console.log(
-        `  ${FG_GREEN}Detected ${preset.keyEnvVar} in environment (${maskKeyDisplay(envKey)}).${RESET}`,
+  try {
+    console.log(`\n${BOLD}Choose a provider:${RESET}`);
+    // Detection pass: surface usable credentials before the choice, and
+    // preselect the matching preset so the default is usually correct.
+    const detectedKeys: string[] = [];
+    const anthropicEnvKey = detectEnvKey("anthropic");
+    const openaiEnvKey = detectEnvKey("openai");
+    if (anthropicEnvKey) {
+      detectedKeys.push(
+        `ANTHROPIC_API_KEY ${DIM}(${maskKeyDisplay(anthropicEnvKey)})${RESET}`,
       );
-      if (await confirm(`Use the detected environment key`, true)) {
-        apiKey = envKey;
-      }
     }
-    while (apiKey === "") {
-      apiKey = await hiddenQuestion(`API key (input hidden)`);
-      if (apiKey === "") {
-        console.log(
-          `  ${FG_YELLOW}An API key is required for this provider.${RESET}`,
-        );
-      }
+    if (openaiEnvKey) {
+      detectedKeys.push(
+        `OPENAI_API_KEY ${DIM}(${maskKeyDisplay(openaiEnvKey)})${RESET}`,
+      );
     }
-  } else {
-    apiKey = await hiddenQuestion(`API key (optional, Enter to skip)`);
-  }
-
-  const defaultProfileName = preset.id === "primary" ? "primary" : preset.id;
-  const profileNameAnswer = await question(`Profile name`, defaultProfileName);
-  const profileName =
-    profileNameAnswer === "" ? defaultProfileName : profileNameAnswer;
-
-  const draft: ProfileDraft = {
-    profileName,
-    apiType: preset.apiType,
-    baseUrl,
-    model,
-    apiKey: apiKey === "" ? null : apiKey,
-    contextWindow,
-  };
-
-  let setPrimary = true;
-  const otherProfiles = Object.keys(cfg.model_profiles ?? {}).filter(
-    (n) => n !== profileName,
-  );
-  if (otherProfiles.length > 0) {
-    console.log(
-      `  ${DIM}Existing profiles: ${otherProfiles.join(", ")}${RESET}`,
-    );
-    setPrimary = await confirm(
-      `Set "${profileName}" as the primary profile`,
-      true,
-    );
-  }
-
-  // Verify before saving, with a retry loop.
-  if (!options.noProbe) {
+    if (detectedKeys.length > 0) {
+      console.log(
+        `  ${FG_GREEN}Detected in environment: ${detectedKeys.join(", ")}${RESET}`,
+      );
+    }
+    for (const line of providerMenuLines()) {
+      console.log(line);
+    }
+    const defaultPreset = anthropicEnvKey ? 1 : openaiEnvKey ? 2 : 1;
+    let presetIdx = 0;
     for (;;) {
+      const answer = await question(
+        `Provider ${DIM}[1-${PROVIDER_PRESETS.length}]${RESET}`,
+        String(defaultPreset),
+      );
+      const n = parsePositiveInt(answer);
+      if (n !== null && n <= PROVIDER_PRESETS.length) {
+        presetIdx = n - 1;
+        break;
+      }
       console.log(
-        `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
+        `  ${FG_YELLOW}Enter a number from 1 to ${PROVIDER_PRESETS.length}.${RESET}`,
       );
-      const probe = await probeProvider(
-        {
-          apiType: draft.apiType,
-          baseUrl: draft.baseUrl,
-          apiKey: draft.apiKey,
-          model: draft.model,
-        },
-        {
-          allowInsecure:
-            options.allowInsecure || isLoopbackBaseUrl(draft.baseUrl),
-        },
+    }
+    const preset = PROVIDER_PRESETS[presetIdx];
+
+    const baseUrlAnswer = await question(
+      `Base URL ${DIM}(empty = protocol default)${RESET}`,
+      preset.defaultBaseUrl ?? "",
+    );
+    const baseUrl = baseUrlAnswer === "" ? null : baseUrlAnswer;
+
+    let model = "";
+    while (model === "") {
+      model = await question(`Model`, preset.defaultModel);
+    }
+
+    const contextWindow = await promptContextWindow(preset.contextWindow);
+
+    let apiKey = "";
+    if (preset.keyRequired) {
+      if (preset.keyUrl) {
+        console.log(`  ${DIM}Get a key: ${preset.keyUrl}${RESET}`);
+      }
+      // Read the preset's OWN env var: detectEnvKey(preset.apiType) would
+      // pair e.g. OPENROUTER_API_KEY with the OPENAI_API_KEY value, showing
+      // one var name while silently using another.
+      const envKey = detectEnvKeyByName(preset.keyEnvVar);
+      if (envKey) {
+        console.log(
+          `  ${FG_GREEN}Detected ${preset.keyEnvVar} in environment (${maskKeyDisplay(envKey)}).${RESET}`,
+        );
+        if (await confirm(`Use the detected environment key`, true)) {
+          apiKey = envKey;
+        }
+      }
+      while (apiKey === "") {
+        apiKey = await hiddenQuestion(`API key (input hidden)`);
+        if (apiKey === "") {
+          console.log(
+            `  ${FG_YELLOW}An API key is required for this provider.${RESET}`,
+          );
+        }
+      }
+    } else {
+      apiKey = await hiddenQuestion(`API key (optional, Enter to skip)`);
+    }
+
+    const defaultProfileName = preset.id === "primary" ? "primary" : preset.id;
+    const profileNameAnswer = await question(
+      `Profile name`,
+      defaultProfileName,
+    );
+    const profileName =
+      profileNameAnswer === "" ? defaultProfileName : profileNameAnswer;
+
+    const draft: ProfileDraft = {
+      profileName,
+      apiType: preset.apiType,
+      baseUrl,
+      model,
+      apiKey: apiKey === "" ? null : apiKey,
+      contextWindow,
+    };
+
+    let setPrimary = true;
+    const otherProfiles = Object.keys(cfg.model_profiles ?? {}).filter(
+      (n) => n !== profileName,
+    );
+    if (otherProfiles.length > 0) {
+      console.log(
+        `  ${DIM}Existing profiles: ${otherProfiles.join(", ")}${RESET}`,
       );
-      console.log(`  ${probeLine(probe, draft.model)}`);
-      if (probe.ok || probe.status === "unsupported") break;
-      const choice = await question(
-        `${FG_YELLOW}Verification failed.${RESET} [r]etry / [s]ave anyway / [c]ancel`,
-        "r",
+      setPrimary = await confirm(
+        `Set "${profileName}" as the primary profile`,
+        true,
       );
-      const c = choice.toLowerCase();
-      if (c === "s") break;
-      if (c === "c") {
-        console.log(`${DIM}Cancelled — nothing was saved.${RESET}`);
-        return 1;
+    }
+
+    // Verify before saving, with a retry loop.
+    if (!options.noProbe) {
+      for (;;) {
+        console.log(
+          `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
+        );
+        const probe = await probeProvider(
+          {
+            apiType: draft.apiType,
+            baseUrl: draft.baseUrl,
+            apiKey: draft.apiKey,
+            model: draft.model,
+          },
+          {
+            allowInsecure:
+              options.allowInsecure || isLoopbackBaseUrl(draft.baseUrl),
+          },
+        );
+        console.log(`  ${probeLine(probe, draft.model)}`);
+        if (probe.ok || probe.status === "unsupported") break;
+        const choice = await question(
+          `${FG_YELLOW}Verification failed.${RESET} [r]etry / [s]ave anyway / [c]ancel`,
+          "r",
+        );
+        const c = choice.toLowerCase();
+        if (c === "s") break;
+        if (c === "c") {
+          console.log(`${DIM}Cancelled — nothing was saved.${RESET}`);
+          return 1;
+        }
       }
     }
-  }
 
-  return saveAndSummarize(cfg, draft, setPrimary, isFreshConfig);
+    return saveAndSummarize(cfg, draft, setPrimary, isFreshConfig);
+  } catch (err) {
+    if (err instanceof OnboardEofError) {
+      console.error(
+        `${FG_YELLOW}Input closed — re-run kervan init in a terminal.${RESET}`,
+      );
+      return 1;
+    }
+    throw err;
+  }
 }

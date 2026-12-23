@@ -41,6 +41,7 @@ import {
 } from "./docParser.js";
 import {
   parseCommand,
+  isCommandForOtherBot,
   isRegisteredCommand,
   formatError,
   COMMAND_REGISTRY,
@@ -1260,7 +1261,10 @@ async function main() {
       }
     }
 
-    // Command routing
+    // Command routing — ignore commands explicitly addressed to another bot (#1316).
+    if (isCommandForOtherBot(msg.text, botInfo.username)) {
+      return;
+    }
     const parsed = parseCommand(msg.text);
     if (parsed && isRegisteredCommand(msg.text)) {
       if (parsed.command === "/trust" || parsed.command === "/config") {

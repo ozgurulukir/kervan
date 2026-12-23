@@ -67,6 +67,39 @@ fn is_command_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
+/// Split a trailing `@[A-Za-z0-9_]+` bot suffix from a command token (#1307,
+/// #1316). A bare trailing `@` (no suffix chars) is kept whole.
+fn split_bot_suffix(name: &str) -> (&str, Option<&str>) {
+    match name.rfind('@') {
+        Some(at)
+            if at > 0
+                && at + 1 < name.len()
+                && name[at + 1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            (&name[..at], Some(&name[at + 1..]))
+        }
+        _ => (name, None),
+    }
+}
+
+/// Extract the lowercased `@botname` mention from a slash command token, or
+/// `None` if the text is not a slash command or has no valid bot suffix (#1316).
+/// Mirrors the SDK's `extractBotMention`.
+pub fn extract_bot_mention(text: &str) -> Option<String> {
+    if !text.starts_with('/') {
+        return None;
+    }
+    let command = text.trim_matches(is_command_whitespace).strip_prefix('/')?;
+    let name = match command.find(is_command_whitespace) {
+        None => command,
+        Some(index) => &command[..index],
+    };
+    let (_, mention) = split_bot_suffix(name);
+    mention.map(str::to_lowercase)
+}
+
 /// Parse a message that starts with `/` into a lowercased command and trimmed
 /// arguments, or `None` when the text is not a slash command. Leading
 /// whitespace disqualifies it, as does a lone `/` with no command name.
@@ -91,17 +124,7 @@ pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     // lowercase-then-strip order: `name` is lowercased below, and the suffix
     // scan accepts ASCII alphanumerics/underscore either way. A bare
     // trailing `@` (no suffix chars) is kept, matching TS.
-    let stripped = match name.rfind('@') {
-        Some(at)
-            if at + 1 < name.len()
-                && name[at + 1..]
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-        {
-            &name[..at]
-        }
-        _ => name,
-    };
+    let (stripped, _) = split_bot_suffix(name);
     if stripped.is_empty() {
         return None;
     }
