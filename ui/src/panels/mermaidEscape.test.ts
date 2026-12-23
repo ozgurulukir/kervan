@@ -47,9 +47,35 @@ describe("nodeIdMatches", () => {
   it("matches whole tokens, never prefixes (agent_1 vs agent_10)", () => {
     expect(nodeIdMatches("agent_1", "agent_1")).toBe(true);
     expect(nodeIdMatches("render-agent_1-2", "agent_1")).toBe(true);
+    expect(nodeIdMatches("render-agent_1-123", "agent_1")).toBe(true);
+    expect(nodeIdMatches("agent_1-0", "agent_1")).toBe(true);
     expect(nodeIdMatches("render-agent_10-2", "agent_1")).toBe(false);
     expect(nodeIdMatches("render-agent_1-2", "agent_10")).toBe(false);
     expect(nodeIdMatches("agent_12", "agent_1")).toBe(false);
+  });
+
+  it("requires a dash followed by one or more trailing ASCII digits", () => {
+    expect(nodeIdMatches("agent_1-", "agent_1")).toBe(false);
+    expect(nodeIdMatches("agent_1-2a", "agent_1")).toBe(false);
+    expect(nodeIdMatches("agent_1-2-3", "agent_1")).toBe(false);
+  });
+
+  it("enforces a non-word boundary before the escaped token", () => {
+    expect(nodeIdMatches("xagent_1-2", "agent_1")).toBe(false);
+    expect(nodeIdMatches("_agent_1-2", "agent_1")).toBe(false);
+    expect(nodeIdMatches("9agent_1-2", "agent_1")).toBe(false);
+    expect(nodeIdMatches("Xagent_1-2", "agent_1")).toBe(false);
+    expect(nodeIdMatches("prefix:agent_1-2", "agent_1")).toBe(true);
+  });
+
+  it("matches escaped ids with dots converted to underscores literally", () => {
+    expect(nodeIdMatches("a_b-1", "a.b")).toBe(true);
+    expect(nodeIdMatches("axb-1", "a.b")).toBe(false);
+    expect(nodeIdMatches("a.b-1", "a.b")).toBe(false);
+  });
+
+  it("matches dash-prefixed ids without a numeric suffix", () => {
+    expect(nodeIdMatches("render-agent_1", "agent_1")).toBe(true);
   });
 });
 
