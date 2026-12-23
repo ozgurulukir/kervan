@@ -8,8 +8,8 @@
     "reason": "blocking compact_no_progress terminal path in run_query_loop (#1166)"
   },
   "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
-    "max": 388,
-    "reason": "signature_delta capture arm grows the ingest loop (#1055)"
+    "max": 392,
+    "reason": "payload-free ParseError warn-and-continue arm (#1314)"
   },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
     "max": 392,

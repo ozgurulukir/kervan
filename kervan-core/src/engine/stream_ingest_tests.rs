@@ -1296,6 +1296,44 @@ async fn fatal_stream_error_after_finalized_block_keeps_user_prompt() {
     );
 }
 
+/// (#1314) Capture lifecycle WARN messages emitted while a future runs,
+/// without installing a global tracing subscriber.
+async fn capture_warns<F: std::future::Future>(future: F) -> (F::Output, Vec<String>) {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::Layer;
+
+    #[derive(Clone, Default)]
+    struct WarnCollector(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct MessageVisitor<'a>(&'a mut String);
+    impl tracing::field::Visit for MessageVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, "{value:?}");
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for WarnCollector {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut msg = String::new();
+            event.record(&mut MessageVisitor(&mut msg));
+            self.0.lock().unwrap().push(msg);
+        }
+    }
+
+    let collector = WarnCollector::default();
+    let subscriber = tracing_subscriber::registry().with(collector.clone());
+    let output = future.with_subscriber(subscriber).await;
+    let warns = collector.0.lock().unwrap().clone();
+    (output, warns)
+}
+
 async fn ingest_with(
     stream: UnifiedStream,
     config: &QueryLoopConfig,
@@ -1564,7 +1602,7 @@ async fn openai_framed_mixed_valid_and_invalid_lines_continues_turn() {
     let stream = openai_stream(&[mixed, "data: [DONE]"]);
     let (tx, mut rx) = mpsc::channel(16);
     let config = make_test_config();
-    let result = ingest_with(stream, &config, &tx).await;
+    let (result, warns) = capture_warns(ingest_with(stream, &config, &tx)).await;
     assert!(
         matches!(result, StreamIngest::Continue(_)),
         "expected Continue, got {}",
@@ -1577,6 +1615,20 @@ async fn openai_framed_mixed_valid_and_invalid_lines_continues_turn() {
         }
     }
     assert_eq!(text, "first second");
+    let skip_warns: Vec<_> = warns
+        .iter()
+        .filter(|w| w.contains("Skipping unparseable SSE event line"))
+        .collect();
+    assert_eq!(
+        skip_warns.len(),
+        1,
+        "expected one payload-free WARN, got {warns:?}"
+    );
+    assert!(
+        !skip_warns[0].contains("not valid json"),
+        "parse warning leaked the offending payload: {}",
+        skip_warns[0]
+    );
 }
 
 /// (#1314) Anthropic framed block mixing valid deltas and an invalid JSON line
@@ -1599,7 +1651,7 @@ async fn anthropic_framed_mixed_valid_and_invalid_lines_continues_turn() {
     ];
     let (tx, mut rx) = mpsc::channel(16);
     let config = make_test_config();
-    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    let (result, warns) = capture_warns(ingest_with(anthropic_stream(&frames), &config, &tx)).await;
     assert!(
         matches!(result, StreamIngest::Continue(_)),
         "expected Continue, got {}",
@@ -1612,6 +1664,20 @@ async fn anthropic_framed_mixed_valid_and_invalid_lines_continues_turn() {
         }
     }
     assert_eq!(text, "alpha beta");
+    let skip_warns: Vec<_> = warns
+        .iter()
+        .filter(|w| w.contains("Skipping unparseable SSE event line"))
+        .collect();
+    assert_eq!(
+        skip_warns.len(),
+        1,
+        "expected one payload-free WARN, got {warns:?}"
+    );
+    assert!(
+        !skip_warns[0].contains("not valid json"),
+        "parse warning leaked the offending payload: {}",
+        skip_warns[0]
+    );
 }
 
 /// (#1314) Oversized OpenAI SSE frame buffer stays fatal.

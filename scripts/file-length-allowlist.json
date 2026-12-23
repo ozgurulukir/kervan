@@ -264,8 +264,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 864,
-    "reason": "shared cap_signature helper for seed and delta arms plus seed-cap regression test (#1055)"
+    "max": 869,
+    "reason": "log-and-continue per-line SSE ParseError, keep frame overflow fatal (#1314)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 532,
