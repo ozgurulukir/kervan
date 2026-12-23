@@ -6,13 +6,8 @@ use std::sync::OnceLock;
 
 static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
 static STYLE_RE: OnceLock<Regex> = OnceLock::new();
-static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
-static TAG_RE: OnceLock<Regex> = OnceLock::new();
 static ENTITY_RE: OnceLock<Regex> = OnceLock::new();
 static MULTI_NEWLINE_RE: OnceLock<Regex> = OnceLock::new();
-
-/// Tag attribute tail that tolerates `>` inside single/double-quoted values.
-const ATTR_TAIL: &str = r#"(?:[^>"']+|"[^"]*"|'[^']*')*"#;
 
 use crate::tools::trait_def::*;
 
@@ -227,6 +222,120 @@ async fn fetch_and_convert(
     })
 }
 
+/// Remove HTML comments (`<!-- ... -->`), including any `>` inside them,
+/// before tag stripping (#1304): a comment ending at the first inner `>`
+/// would leak the remainder into the text. An unclosed comment drops the
+/// rest of the input.
+fn strip_html_comments(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match rest[start + 4..].find("-->") {
+            Some(end) => rest = &rest[start + 4 + end + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Tag names that become a newline instead of vanishing (`<br>`, `<p>`, ...).
+const BLOCK_TAG_NAMES: [&str; 11] = [
+    "br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr",
+];
+
+/// True when the tag starting at `tag` (just past `<`) is a block-level tag
+/// whose removal should leave a newline.
+fn is_block_tag(tag: &str) -> bool {
+    let name: String = tag
+        .trim_start_matches('/')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    BLOCK_TAG_NAMES.contains(&name.as_str())
+}
+
+/// Scan tags left-to-right, dropping each `<...>` span. A quoted attribute
+/// value is entered only immediately after `=` (plus optional whitespace),
+/// so a stray quote inside an unquoted value (`title=it's`) cannot swallow
+/// the rest of the tag or the following text (#1304), while a `>` inside a
+/// properly quoted value still does not end the tag. Block tags are
+/// replaced with a newline. A `<` that never closes is kept as text.
+fn strip_html_tags(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            // Copy one char (UTF-8 safe: `<` is ASCII, so i is a boundary).
+            let ch_len = utf8_len(bytes[i]);
+            out.push_str(&html[i..i + ch_len]);
+            i += ch_len;
+            continue;
+        }
+        // Only a `<` followed by a tag-name-ish char opens a tag; a stray
+        // `<` in prose (`a < b`) stays literal text.
+        let tag_start_ok = bytes
+            .get(i + 1)
+            .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
+        if !tag_start_ok {
+            out.push('<');
+            i += 1;
+            continue;
+        }
+        // Inside a tag: find its closing `>`.
+        let mut j = i + 1;
+        let mut quoted: Option<u8> = None;
+        let mut last_non_ws: Option<u8> = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            match quoted {
+                Some(q) => {
+                    if b == q {
+                        quoted = None;
+                        last_non_ws = Some(b);
+                    }
+                }
+                None => {
+                    if b == b'>' {
+                        break;
+                    }
+                    if (b == b'"' || b == b'\'') && last_non_ws == Some(b'=') {
+                        quoted = Some(b);
+                    } else if !b.is_ascii_whitespace() {
+                        last_non_ws = Some(b);
+                    }
+                }
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            // Unterminated `<`: keep the remainder as literal text.
+            out.push_str(&html[i..]);
+            break;
+        }
+        if is_block_tag(&html[i + 1..j]) {
+            out.push('\n');
+        }
+        i = j + 1;
+    }
+    out
+}
+
+fn utf8_len(lead: u8) -> usize {
+    if lead < 0x80 {
+        1
+    } else if lead >> 5 == 0b110 {
+        2
+    } else if lead >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}
+
 /// Simple HTML → plain text conversion
 fn html_to_text(html: &str) -> String {
     let mut text = html.to_string();
@@ -241,20 +350,10 @@ fn html_to_text(html: &str) -> String {
         .replace_all(&text, "")
         .into_owned();
 
-    // Replace block-level tags with newlines, then strip remaining tags
-    text = BLOCK_RE
-        .get_or_init(|| {
-            Regex::new(&format!(
-                r"(?i)<(?:br|p|div|h[1-6]|li|tr)(?:\s{ATTR_TAIL})?/?>"
-            ))
-            .expect("valid block regex")
-        })
-        .replace_all(&text, "\n")
-        .into_owned();
-    text = TAG_RE
-        .get_or_init(|| Regex::new(&format!(r"<[a-zA-Z/!?]{ATTR_TAIL}>")).expect("valid tag regex"))
-        .replace_all(&text, "")
-        .into_owned();
+    // Comments first (they may contain `>`), then a quoted-value-aware tag
+    // scan: block tags become newlines, other tags vanish (#1304).
+    text = strip_html_comments(&text);
+    text = strip_html_tags(&text);
 
     // Single-pass entity decoding: `&amp;lt;` stays `&lt;`, never becomes `<`.
     text = ENTITY_RE
@@ -508,5 +607,38 @@ mod tests {
             let result = fetch_and_convert(url, false, 1_048_576).await;
             assert!(result.is_err(), "{} must be rejected", url);
         }
+    }
+
+    /// #1304: a stray quote inside an *unquoted* attribute value must not
+    /// swallow the text after the tag. `title=it's` — the apostrophe is
+    /// literal, the tag ends at the next `>`, and the following quoted
+    /// segment is plain text.
+    #[test]
+    fn test_html_to_text_stray_quote_in_unquoted_value_keeps_text() {
+        let text = html_to_text("<a title=it's broken>hello ' world> tail");
+        assert!(text.contains("hello ' world"), "got: {text:?}");
+        assert!(text.contains("tail"), "got: {text:?}");
+    }
+
+    /// #1304: a `>` inside a properly quoted attribute value does not end
+    /// the tag.
+    #[test]
+    fn test_html_to_text_quoted_gt_does_not_end_tag() {
+        let text = html_to_text(r#"<a title="a > b" href="/x">link text</a>"#);
+        assert_eq!(text, "link text");
+        let text = html_to_text("<a title='a > b'>link text</a>");
+        assert_eq!(text, "link text");
+    }
+
+    /// #1304: comments are stripped whole even when they contain `>`,
+    /// before any tag stripping sees them.
+    #[test]
+    fn test_html_to_text_comment_with_gt_stripped_whole() {
+        let text = html_to_text("before<!-- hidden > comment -->after");
+        assert_eq!(text, "beforeafter");
+        let text = html_to_text("<p>one</p><!-- <div>hidden > --><p>two</p>");
+        assert!(text.contains("one"), "got: {text:?}");
+        assert!(text.contains("two"), "got: {text:?}");
+        assert!(!text.contains("hidden"), "got: {text:?}");
     }
 }

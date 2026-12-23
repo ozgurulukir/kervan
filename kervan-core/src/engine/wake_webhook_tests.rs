@@ -467,3 +467,27 @@ async fn read_response(sock: &mut TcpStream) -> String {
     }
     String::from_utf8_lossy(&buf).to_string()
 }
+
+/// #1306: the request line is SP-separated with exactly three non-empty
+/// tokens. A tab separator, a doubled space, or trailing whitespace yields
+/// an empty/whitespace-bearing token and must fail closed with 400; the
+/// canonical single-space line still parses.
+#[test]
+fn request_line_requires_exact_single_space_tokens() {
+    let ok = b"POST /wake/x HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+    assert!(parse_request(ok).is_ok(), "canonical request line parses");
+
+    for head in [
+        &b"POST\t/wake/x HTTP/1.1\r\nContent-Length: 0\r\n\r\n"[..],
+        b"POST  /wake/x HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+        b"POST /wake/x HTTP/1.1 \r\nContent-Length: 0\r\n\r\n",
+        b"POST /wake/x  HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        assert_eq!(
+            parse_request(head).unwrap_err(),
+            (400, "Bad Request"),
+            "malformed request line must be rejected: {:?}",
+            String::from_utf8_lossy(head)
+        );
+    }
+}
