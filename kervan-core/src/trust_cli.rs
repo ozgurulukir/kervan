@@ -204,14 +204,6 @@ fn execute_revoke(
     Ok((target, removed))
 }
 
-/// Revoke by path or digest; `Ok(None)` = no matching entry.
-pub fn run_revoke(
-    config_path: &Path,
-    args: &[String],
-) -> Result<Option<trust::TrustedWorkspace>, String> {
-    execute_revoke(config_path, args).map(|(_, removed)| removed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,17 +244,19 @@ mod tests {
         assert_eq!(cfg.trust_gate.trusted_workspaces[0].scope, TrustScope::Full);
 
         // Revoke by path.
-        let removed = run_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
-            .unwrap()
-            .expect("entry removed");
+        let (_, removed) = execute_revoke(&cfg_path, &[ws.to_string_lossy().to_string()]).unwrap();
+        let removed = removed.expect("entry removed");
         assert_eq!(removed.path_sha256, entry.path_sha256);
         let cfg = config::load_config_from(&cfg_path);
         assert!(cfg.trust_gate.trusted_workspaces.is_empty());
 
         // Revoke again → None.
-        assert!(run_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
-            .unwrap()
-            .is_none());
+        assert!(
+            execute_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
+                .unwrap()
+                .1
+                .is_none()
+        );
     }
 
     #[test]
@@ -274,9 +268,8 @@ mod tests {
         run_add(&cfg_path, &[ws.to_string_lossy().to_string()]).unwrap();
         let cfg = config::load_config_from(&cfg_path);
         let sha = cfg.trust_gate.trusted_workspaces[0].path_sha256.clone();
-        let removed = run_revoke(&cfg_path, &[sha])
-            .unwrap()
-            .expect("digest match removes");
+        let (_, removed) = execute_revoke(&cfg_path, &[sha]).unwrap();
+        let removed = removed.expect("digest match removes");
         assert_eq!(
             removed.canonical_path,
             trust::canonicalize(&ws).to_string_lossy()
