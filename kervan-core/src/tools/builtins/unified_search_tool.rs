@@ -107,13 +107,14 @@ impl UnifiedSearchTool {
             // A local-only workspace never serves its own entries to remote
             // peers; foreign local-only workspaces are skipped inside the
             // cross-project scan. Use the shared LocalOnly decision.
-            let mut excluded = Vec::new();
+            let mut local_only = std::collections::HashMap::new();
             for h in &deliverable_hits {
-                if self.is_project_local_only(&h.project, &local_project).await {
-                    excluded.push(h.project.clone());
+                if !local_only.contains_key(&h.project) {
+                    let hidden = self.is_project_local_only(&h.project, &local_project).await;
+                    local_only.insert(h.project.clone(), hidden);
                 }
             }
-            deliverable_hits.retain(|h| !excluded.contains(&h.project));
+            deliverable_hits.retain(|h| !local_only.get(&h.project).copied().unwrap_or(false));
             hits.extend(deliverable_hits);
         }
         hits.sort_by(|a, b| {
