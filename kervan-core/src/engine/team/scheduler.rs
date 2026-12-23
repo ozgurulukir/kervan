@@ -37,7 +37,7 @@
 //! let ready = scheduler.get_ready_nodes(&completed, 3);
 //! ```
 
-use petgraph::algo::tarjan_scc;
+use petgraph::algo::toposort;
 use petgraph::stable_graph::{NodeIndex, StableDiGraph};
 use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use petgraph::Direction;
@@ -536,19 +536,19 @@ impl DagScheduler {
         Ok(())
     }
 
-    /// Detect cycles in the DAG using Tarjan's SCC algorithm in O(V + E).
+    /// Detect cycles in the DAG with petgraph's iterative topological sort
+    /// (Kosaraju) in O(V + E). `tarjan_scc` recurses per node, so a chain of
+    /// ~30k dependencies overflows the stack; `toposort` keeps its DFS stack
+    /// on the heap. Its `Cycle` error names a node on a cycle (self-loops
+    /// included), which is exactly the node the error shape reports.
     fn detect_cycles(&self) -> Result<(), SchedulerError> {
-        for scc in tarjan_scc(&self.graph) {
-            if let Some(&idx) = scc.first() {
-                if scc.len() > 1 || self.graph.contains_edge(idx, idx) {
-                    let node_id = self.graph[idx].id.clone();
-                    return Err(SchedulerError {
-                        code: "cycle_detected".to_string(),
-                        message: format!("DAG contains a cycle involving node '{}'", node_id),
-                        node_id: Some(node_id),
-                    });
-                }
-            }
+        if let Err(cycle) = toposort(&self.graph, None) {
+            let node_id = self.graph[cycle.node_id()].id.clone();
+            return Err(SchedulerError {
+                code: "cycle_detected".to_string(),
+                message: format!("DAG contains a cycle involving node '{}'", node_id),
+                node_id: Some(node_id),
+            });
         }
 
         Ok(())

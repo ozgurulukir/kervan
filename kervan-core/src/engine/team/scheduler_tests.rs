@@ -53,6 +53,26 @@ fn detect_cycles_reports_self_loop_node() {
     assert_eq!(err.node_id.as_deref(), Some("self_loop"));
 }
 
+/// Regression guard: cycle detection must stay iterative. A recursive SCC
+/// walk overflows the stack on a chain this deep (the old `tarjan_scc`
+/// code aborted around 30k nodes on a 2 MB stack); `build()` on a 50k-node
+/// chain must succeed in O(V + E).
+#[test]
+fn build_accepts_a_50k_node_dependency_chain() {
+    let mut scheduler = DagScheduler::new();
+    for i in 0..50_000 {
+        let id = format!("n{i:05}");
+        let mut node = DagNode::new(&id, "chain");
+        if i > 0 {
+            node = node.with_dependency(format!("n{:05}", i - 1));
+        }
+        scheduler.add_node(node).unwrap();
+    }
+
+    scheduler.build().unwrap();
+    assert_eq!(scheduler.node_count(), 50_000);
+}
+
 #[test]
 fn skip_dependents_diamond_skips_each_reachable_node_once() {
     let mut scheduler = DagScheduler::new();
