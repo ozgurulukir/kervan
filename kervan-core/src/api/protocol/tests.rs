@@ -179,4 +179,8 @@ fn test_api_error_display() {
         ),
         "Bad request (400): invalid"
     );
+    assert_eq!(
+        format!("{}", ApiError::SseFrameOverflow("too large".to_string())),
+        "SSE frame overflow: too large"
+    );
 }

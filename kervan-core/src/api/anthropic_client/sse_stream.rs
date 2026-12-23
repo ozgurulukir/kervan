@@ -89,7 +89,7 @@ impl Stream for SseStream {
                     if this.buffer.len() > MAX_SSE_FRAME_BYTES {
                         this.buffer.clear();
                         this.pending_bytes.clear();
-                        return Poll::Ready(Some(Err(ApiError::ParseError(format!(
+                        return Poll::Ready(Some(Err(ApiError::SseFrameOverflow(format!(
                             "SSE frame buffer exceeded {} bytes",
                             MAX_SSE_FRAME_BYTES
                         )))));
@@ -198,13 +198,14 @@ fn parse_data(data: &str, scrubber: &WireScrubber) -> Option<Result<ApiStreamEve
         }
     }
 
-    // Parse the JSON data into an ApiStreamEvent
+    // Parse the JSON data into an ApiStreamEvent. Keep the error payload-free
+    // (mirroring OpenAI's normalizer) so malformed SSE lines cannot leak raw
+    // tokens into warnings or logs.
     match serde_json::from_str::<ApiStreamEvent>(data) {
         Ok(event) => Some(Ok(event)),
         Err(e) => Some(Err(ApiError::ParseError(format!(
-            "Failed to parse SSE event JSON: {} (data: {})",
-            e,
-            scrub_error_body(scrubber, data)
+            "Failed to parse SSE event JSON: {}",
+            e
         )))),
     }
 }

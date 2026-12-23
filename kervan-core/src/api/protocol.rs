@@ -143,6 +143,8 @@ pub enum ApiError {
     NetworkError(String),
     #[error("Parse error: {0}")]
     ParseError(String),
+    #[error("SSE frame overflow: {0}")]
+    SseFrameOverflow(String),
     #[error("Rate limited (429)")]
     RateLimited,
     #[error("Server error ({status})")]

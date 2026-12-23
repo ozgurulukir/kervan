@@ -149,7 +149,7 @@ impl Stream for OpenAiSseStream {
                         this.buffer.clear();
                         this.pending_bytes.clear();
                         this.finished = true;
-                        return Poll::Ready(Some(Err(ApiError::ParseError(format!(
+                        return Poll::Ready(Some(Err(ApiError::SseFrameOverflow(format!(
                             "SSE frame buffer exceeded {} bytes",
                             MAX_SSE_FRAME_BYTES
                         )))));

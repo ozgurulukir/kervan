@@ -916,6 +916,14 @@ dialect a gateway uses) as `cache_read_input_tokens` on the emitted
 is the uncached remainder: the two buckets stay disjoint and the cost tracker
 charges each token once instead of charging cached tokens at both rates.
 
+Framed SSE blocks translate each `data:` line individually (OpenAI #1303,
+Anthropic #1314). A per-line `ApiError::ParseError` is recoverable: ingest logs a
+payload-free `WARN` (`Skipping unparseable SSE event line`) and continues with the
+valid sibling deltas, so one corrupt line does not fail the turn on either
+provider. Frame-buffer overflow stays a distinct fatal `ApiError::SseFrameOverflow`,
+and provider error objects and other API errors remain fatal after
+`WireScrubber` scrubbing. The EOF fragment rule (#1196/#1253) is unchanged.
+
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per
 query when the situation says work is pending — the previous tool turn
