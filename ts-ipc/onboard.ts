@@ -18,7 +18,7 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
-import { isFlagLike, splitFlagEq } from "./cli/flagParser.js";
+import { isFlagLike, parsePositiveInt, splitFlagEq } from "./cli/flagParser.js";
 import { ensureWebToken } from "./webToken.js";
 import { maskSecret } from "./mask.js";
 import {
@@ -263,8 +263,8 @@ export function parseOnboardArgs(args: string[]): {
         options.apiKey = value;
         break;
       case "--context-window": {
-        const n = Number(value);
-        if (!Number.isSafeInteger(n) || n <= 0) {
+        const n = parsePositiveInt(value);
+        if (n === null) {
           return {
             options,
             error: `--context-window must be a positive integer (got: ${value})`,
@@ -420,6 +420,30 @@ export function question(
       resolve(trimmed === "" ? fallback : trimmed);
     });
   });
+}
+
+/**
+ * Ask for a strictly positive context window (#1308), re-prompting until the
+ * answer parses via the shared `parsePositiveInt` (digits only \u2014 no `1e6`,
+ * `100.0`, or `+5`). An empty Enter accepts the bracketed default, which
+ * `question` returns in place of the typed answer.
+ */
+export async function promptContextWindow(
+  fallback: number,
+  io?: PromptIo,
+): Promise<number> {
+  for (;;) {
+    const answer = await question(
+      `Context window (tokens)`,
+      String(fallback),
+      io,
+    );
+    const n = parsePositiveInt(answer);
+    if (n !== null) return n;
+    console.log(
+      `  ${FG_YELLOW}Context window must be a positive integer (got: ${answer}).${RESET}`,
+    );
+  }
 }
 
 /** Prompt for a secret with echo disabled (raw-mode keypress capture). */
@@ -693,11 +717,7 @@ export async function runOnboard(args: string[]): Promise<number> {
     model = await question(`Model`, preset.defaultModel);
   }
 
-  const contextAnswer = await question(
-    `Context window (tokens)`,
-    String(preset.contextWindow),
-  );
-  const contextWindow = Number(contextAnswer) || preset.contextWindow;
+  const contextWindow = await promptContextWindow(preset.contextWindow);
 
   let apiKey = "";
   if (preset.keyRequired) {

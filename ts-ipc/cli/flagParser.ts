@@ -12,3 +12,15 @@ export function splitFlagEq(token: string): [string, string | undefined] {
     ? [token, undefined]
     : [token.slice(0, eq), token.slice(eq + 1)];
 }
+
+/**
+ * Strict positive-integer parse shared by CLI flag parsers (#1308): only
+ * decimal digits (no sign, exponent, decimal point, or whitespace), a safe
+ * integer, and >= 1. Returns null instead of throwing so callers keep their
+ * own error shape (onboard returns `{error}`, telemetry throws).
+ */
+export function parsePositiveInt(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}

@@ -167,15 +167,39 @@ pub fn run_list(config_path: &Path) {
     println!("{}", format_list_output(config_path));
 }
 
+/// Parse the revoke target: exactly one positional (path or sha256),
+/// mirroring `parse_add_args` -- a leading `--` ends flag parsing so a
+/// flag-looking path can be named, and any other flag-like token is
+/// rejected instead of being silently treated as the target (#1308).
+fn parse_revoke_args(args: &[String]) -> Result<String, String> {
+    let mut target: Option<String> = None;
+    let mut end_of_flags = false;
+    for arg in args {
+        if !end_of_flags {
+            if arg == "--" {
+                end_of_flags = true;
+                continue;
+            }
+            if is_flag_like(arg) {
+                return Err(format!("trust revoke: unrecognized flag '{arg}'"));
+            }
+        }
+        if target.is_none() {
+            target = Some(arg.clone());
+        } else {
+            return Err("trust revoke: exactly one path or sha256 expected".to_string());
+        }
+    }
+    target.ok_or_else(|| "trust revoke: a path or sha256 digest is required".to_string())
+}
+
 /// Revoke by path or digest; `Ok(None)` = no matching entry.
 pub fn run_revoke(
     config_path: &Path,
     args: &[String],
 ) -> Result<Option<trust::TrustedWorkspace>, String> {
-    let target = args
-        .first()
-        .ok_or("trust revoke: a path or sha256 digest is required")?;
-    trust::revoke_from(config_path, target).map_err(|e| format!("trust revoke: {e}"))
+    let target = parse_revoke_args(args)?;
+    trust::revoke_from(config_path, &target).map_err(|e| format!("trust revoke: {e}"))
 }
 
 #[cfg(test)]
@@ -293,5 +317,37 @@ mod tests {
             let err = parse_add_args(&bad).unwrap_err();
             assert!(err.contains("--scope requires a value"), "{err}");
         }
+    }
+    #[test]
+    fn revoke_accepts_plain_path_and_digest() {
+        assert_eq!(
+            parse_revoke_args(&["/some/ws".to_string()]).unwrap(),
+            "/some/ws"
+        );
+        let sha = "a".repeat(64);
+        assert_eq!(parse_revoke_args(&[sha.clone()]).unwrap(), sha);
+        // Bare `-` is a positional, not a flag (is_flag_like excludes it).
+        assert_eq!(parse_revoke_args(&["-".to_string()]).unwrap(), "-");
+    }
+
+    #[test]
+    fn revoke_end_of_flags_allows_flag_named_target() {
+        // #1308: `--` ends flag parsing (parity with `trust add`).
+        assert_eq!(
+            parse_revoke_args(&["--".to_string(), "--weird-workspace".to_string()]).unwrap(),
+            "--weird-workspace"
+        );
+    }
+
+    #[test]
+    fn revoke_rejects_flag_like_extra_and_missing_targets() {
+        let err = parse_revoke_args(&["--json".to_string()]).unwrap_err();
+        assert!(err.contains("unrecognized flag '--json'"), "{err}");
+        let err = parse_revoke_args(&["/ws".to_string(), "extra".to_string()]).unwrap_err();
+        assert!(err.contains("exactly one"), "{err}");
+        let err = parse_revoke_args(&[]).unwrap_err();
+        assert!(err.contains("required"), "{err}");
+        let err = parse_revoke_args(&["--".to_string()]).unwrap_err();
+        assert!(err.contains("required"), "{err}");
     }
 }

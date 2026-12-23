@@ -19,7 +19,7 @@ import type {
   TelemetryStatsResult,
   TelemetryTrendsResult,
 } from "../protocol/telemetry.js";
-import { isFlagLike } from "./flagParser.js";
+import { isFlagLike, parsePositiveInt } from "./flagParser.js";
 import {
   formatTelemetryEvents,
   formatTelemetryStats,
@@ -63,9 +63,9 @@ const VALUE_FLAGS = new Set([
   "--out",
 ]);
 
-function parsePositiveInt(raw: string, flag: string): number {
-  const n = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) {
+function parsePositiveIntFlag(raw: string, flag: string): number {
+  const n = parsePositiveInt(raw);
+  if (n === null) {
     throw new Error(
       `Invalid ${flag} value: '${raw}' (expected positive integer)`,
     );
@@ -108,8 +108,10 @@ export function parseTelemetryArgs(
         throw new Error(`Missing value for ${flagName}`);
       }
       if (flagName === "--since") rawSince = val;
-      else if (flagName === "--days") days = parsePositiveInt(val, "--days");
-      else if (flagName === "--count") count = parsePositiveInt(val, "--count");
+      else if (flagName === "--days")
+        days = parsePositiveIntFlag(val, "--days");
+      else if (flagName === "--count")
+        count = parsePositiveIntFlag(val, "--count");
       else if (flagName === "--cursor") cursor = val;
       else if (flagName === "--format") format = val.toLowerCase();
       else if (flagName === "--out") outPath = val;
