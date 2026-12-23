@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { emptyTab } from "./controllerRuntime";
+import { addPermissionBlock, addTrustBlock } from "./frameModel";
 import type { ToolCardState } from "./types";
 import {
+  capTranscriptFor,
   clearTranscript,
+  countPendingPrompts,
   inheritDraft,
   markUserRowUnsent,
   mergeComposer,
@@ -105,5 +108,91 @@ describe("turnState helpers", () => {
     tab.rows.push({ kind: "user", id: "u1", text: "hi" });
     expect(clearTranscript(tab)).toEqual({ ok: true });
     expect(tab.rows).toEqual([]);
+    expect(tab.pendingPromptCount).toBe(0);
+  });
+
+  it("tracks pendingPromptCount across add, trust replacement, trim, and clear", () => {
+    const tab = emptyTab("/w");
+    expect(tab.pendingPromptCount).toBe(0);
+
+    addPermissionBlock(tab, {
+      toolUseId: "p1",
+      toolName: "Shell",
+      input: {},
+    });
+    expect(tab.pendingPromptCount).toBe(1);
+
+    addTrustBlock(tab, {
+      key: "k1",
+      canonicalPath: "/w",
+      sha256: "abc",
+    });
+    expect(tab.pendingPromptCount).toBe(2);
+
+    // Replacing an undecided trust card with the same key keeps the count stable.
+    addTrustBlock(tab, {
+      key: "k1",
+      canonicalPath: "/w",
+      sha256: "def",
+    });
+    expect(tab.pendingPromptCount).toBe(2);
+
+    // Replacing a decided trust card with an undecided one increments the count.
+    for (const row of tab.rows) {
+      if (row.kind !== "assistant") continue;
+      for (const block of row.blocks) {
+        if (block.kind === "trust" && block.card.key === "k1") {
+          block.card.decided = "full";
+          tab.pendingPromptCount -= 1;
+        }
+      }
+    }
+    expect(tab.pendingPromptCount).toBe(1);
+    addTrustBlock(tab, {
+      key: "k1",
+      canonicalPath: "/w",
+      sha256: "ghi",
+    });
+    expect(tab.pendingPromptCount).toBe(2);
+
+    // Trimming rows that own pending prompts recomputes pendingPromptCount.
+    tab.currentAssistantId = null;
+    tab.rows.push({ kind: "user", id: "u1", text: "keep" });
+    expect(capTranscriptFor(tab, 1)).toBe(1);
+    expect(tab.pendingPromptCount).toBe(0);
+    expect(countPendingPrompts(tab.rows)).toBe(0);
+
+    // Clearing resets pendingPromptCount to 0.
+    addPermissionBlock(tab, {
+      toolUseId: "p2",
+      toolName: "Read",
+      input: {},
+    });
+    expect(tab.pendingPromptCount).toBe(1);
+    expect(clearTranscript(tab)).toEqual({ ok: true });
+    expect(tab.pendingPromptCount).toBe(0);
+  });
+
+  it("keeps pendingPromptCount accurate when addTrustBlock triggers trimming", () => {
+    const tab = emptyTab("/w");
+    addTrustBlock(tab, {
+      key: "k1",
+      canonicalPath: "/w",
+      sha256: "old",
+    });
+    expect(tab.pendingPromptCount).toBe(1);
+
+    // Force assistantBlocks(tab) inside addTrustBlock to allocate and trim the old row.
+    tab.currentAssistantId = null;
+    for (let i = 0; i < 300; i++) {
+      tab.rows.push({ kind: "user", id: `u${i}`, text: `msg ${i}` });
+    }
+    addTrustBlock(tab, {
+      key: "k1",
+      canonicalPath: "/w",
+      sha256: "new",
+    });
+    expect(tab.pendingPromptCount).toBe(1);
+    expect(countPendingPrompts(tab.rows)).toBe(1);
   });
 });

@@ -1,4 +1,4 @@
-import { For, Show, createEffect } from "solid-js";
+import { For, Show, createEffect, createMemo } from "solid-js";
 import { KervanMark } from "../../components/Icons";
 import type { ChatController } from "../controller";
 import { STREAM_STICK_THRESHOLD_PX, isNearBottom } from "../streamUx";
@@ -26,18 +26,9 @@ export function Transcript(props: TranscriptProps) {
   let container: HTMLDivElement | undefined;
   let stick = true;
 
-  const hasPendingPrompt = () =>
-    props.tab.rows.some(
-      (row) =>
-        row.kind === "assistant" &&
-        row.blocks.some(
-          (block) =>
-            (block.kind === "permission" &&
-              block.card.decision === undefined) ||
-            (block.kind === "trust" && block.card.decided === undefined),
-        ),
-    );
-  const busy = () => props.tab.isBusy && !hasPendingPrompt();
+  const busy = createMemo(
+    () => props.tab.isBusy && props.tab.pendingPromptCount === 0,
+  );
   const retryOffer = () => {
     const offer = props.controller.state.retryOffer;
     if (!offer) return null;

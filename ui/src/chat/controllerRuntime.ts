@@ -2,6 +2,7 @@
  * Shared runtime for the chat controller (#1237): Solid store, deferred
  * mutations, Transport-backed send, retry control, and persistence.
  */
+import { batch } from "solid-js";
 import { createStore, produce, type SetStoreFunction } from "solid-js/store";
 import { handleTabFrame, type FrameEffects } from "./frames";
 import type { ReconnectOptions, RetryControl } from "./reconnect";
@@ -99,8 +100,13 @@ export function createRuntime(
     } finally {
       mutationDepth -= 1;
     }
-    if (mutationDepth === 0) {
-      while (deferred.length) deferred.shift()?.();
+    if (mutationDepth === 0 && deferred.length > 0) {
+      const queue = deferred.splice(0);
+      batch(() => {
+        for (let i = 0; i < queue.length; i++) {
+          queue[i]?.();
+        }
+      });
     }
   };
   const setStatus = (text: string, tone = ""): void => {
