@@ -575,15 +575,15 @@ impl MeshDiscoveryManager {
         self.pairing_state.rejections().list().await
     }
 
-    /// Whether the discovery service is actually running. `start` returns
-    /// a stopped handle (no mDNS daemon, no browse/register tasks) when
-    /// `discovery_enabled=false` or `discovery_mode="disabled"`, and that
-    /// handle still lands in the stack — so handle presence alone must
-    /// never be reported as "available"/running (#1299 M1 review).
+    /// Pure predicate behind [`Self::is_running`].
+    pub fn is_running_state(enabled: bool, mode: &str, has_daemon: bool) -> bool {
+        enabled && mode != "disabled" && has_daemon
+    }
+
+    /// True only when enabled, mode != `"disabled"`, and mDNS daemon is live (#1299 M1 review).
     pub fn is_running(&self) -> bool {
-        self.config.discovery_enabled
-            && self.config.discovery_mode != "disabled"
-            && self.mdns_daemon.is_some()
+        let (cfg, has_d) = (&self.config, self.mdns_daemon.is_some());
+        Self::is_running_state(cfg.discovery_enabled, &cfg.discovery_mode, has_d)
     }
 
     /// Returns list of all currently discovered peers on LAN.

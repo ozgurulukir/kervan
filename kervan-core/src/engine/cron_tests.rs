@@ -327,10 +327,10 @@ async fn unparseable_persisted_schedule_is_reported_once_at_load() {
 
 /// #1305 acceptance: exactly one WARN per bad persisted job across the
 /// full load+boot sequence (`new_with_path` load, then `start_scheduler`).
-/// Counts real `tracing` records through the production wiring; the
-/// scheduler is aborted right after its startup warn point, before the
-/// first tick. Disabled jobs keep the documented skip (no warn).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// Runs on `current_thread` so the thread-local subscriber guard captures
+/// warnings emitted across `.await` points without `block_in_place` or a
+/// fixed sleep (#1323). Disabled jobs keep the documented skip (no warn).
+#[tokio::test(flavor = "current_thread")]
 async fn bad_schedule_warns_exactly_once_across_load_and_scheduler_start() {
     use std::io::{self, Write};
     use tracing_subscriber::fmt::MakeWriter;
@@ -390,21 +390,21 @@ async fn bad_schedule_warns_exactly_once_across_load_and_scheduler_start() {
                 .with_ansi(false)
                 .with_writer(buf.clone()),
         );
-    tracing::subscriber::with_default(subscriber, || {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                let manager = Arc::new(CronManager::new_with_path(path));
-                let run_fn: Arc<
-                    dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
-                > = Arc::new(|_, _| tokio::spawn(async move { String::new() }));
-                let scheduler = tokio::spawn(manager.start_scheduler(run_fn));
-                // Let the constructor -> scheduler startup sequence run
-                // past its warn point, then abort before the first tick.
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                scheduler.abort();
-            })
-        })
-    });
+    {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let manager = Arc::new(CronManager::new_with_path(path));
+        let run_fn: Arc<
+            dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
+        > = Arc::new(|_, _| tokio::spawn(async move { String::new() }));
+        let scheduler = tokio::spawn(manager.start_scheduler(run_fn));
+        // On `current_thread`, yielding drives `start_scheduler` straight
+        // past its startup path to its first sleep before aborting.
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        scheduler.abort();
+        let _ = scheduler.await;
+    }
     let text = String::from_utf8_lossy(&buf.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
         .into_owned();
     assert_eq!(

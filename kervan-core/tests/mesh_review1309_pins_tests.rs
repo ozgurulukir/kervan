@@ -105,3 +105,43 @@ async fn stopped_discovery_handle_reports_not_running() {
         assert!(!disc.is_running(), "stopped handle must not report running");
     }
 }
+
+#[test]
+fn is_running_state_requires_all_three_conjuncts() {
+    assert!(MeshDiscoveryManager::is_running_state(
+        true, "passive", true
+    ));
+    assert!(MeshDiscoveryManager::is_running_state(true, "active", true));
+    assert!(!MeshDiscoveryManager::is_running_state(
+        false, "passive", true
+    ));
+    assert!(!MeshDiscoveryManager::is_running_state(
+        true, "disabled", true
+    ));
+    assert!(!MeshDiscoveryManager::is_running_state(
+        true, "passive", false
+    ));
+}
+
+#[tokio::test]
+async fn passive_discovery_start_reports_running_when_mdns_binds() {
+    let dir = TempDir::new().unwrap();
+    let identity =
+        NodeIdentity::load_or_create(dir.path().join("id.json"), Some("node-p".into())).unwrap();
+    let reg = Arc::new(RwLock::new(
+        PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+    ));
+    let cfg = MeshConfig {
+        discovery_enabled: true,
+        discovery_mode: "passive".into(),
+        ..Default::default()
+    };
+    let disc = MeshDiscoveryManager::start(identity, cfg, reg, None)
+        .await
+        .expect("passive discovery start");
+    assert!(
+        disc.is_running(),
+        "passive discovery handle must report running"
+    );
+    disc.shutdown();
+}
