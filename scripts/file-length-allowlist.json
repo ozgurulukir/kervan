@@ -28,8 +28,8 @@
     "reason": "kervan-web.cmd wrapper pins KERVAN_WEB_DEFAULT_ROOTS (#1298)"
   },
   "install.sh": {
-    "max": 366,
-    "reason": "kervan-web wrapper script pins KERVAN_WEB_DEFAULT_ROOTS (#1298)"
+    "max": 370,
+    "reason": "rm -f before the kervan-web wrapper heredoc so a pre-existing bin symlink cannot brick the installed binary on upgrade (PR #1310 review B1, #1298)"
   },
   "kervan-core/src/api/error_scrub.rs": {
     "max": 311,

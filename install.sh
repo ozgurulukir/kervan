@@ -111,6 +111,10 @@ bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
 # the state root. A tiny wrapper pins the rung to the operator home without
 # overriding an explicit operator setting. `exec` keeps PID/signal semantics
 # (`current_exe` still resolves to the real binary for the #1297 watch).
+# A pre-#1298 install left this path as a symlink to the real binary;
+# `>` would follow it and overwrite the binary with the wrapper text,
+# bricking every later invocation in an exec loop (PR #1310 review B1).
+rm -f "$BIN_DIR/kervan-web"
 cat > "$BIN_DIR/kervan-web" << EOF
 #!/bin/sh
 export KERVAN_WEB_DEFAULT_ROOTS="\${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"
