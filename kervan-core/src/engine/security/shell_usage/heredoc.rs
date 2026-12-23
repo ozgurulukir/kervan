@@ -4,6 +4,8 @@
 //! sub-300-line module: the redirection clauses and the heredoc bodies fail
 //! in different directions and are tested separately.
 
+use std::collections::VecDeque;
+
 /// Remove heredoc bodies so body lines never reach `split_segments`.
 ///
 /// A line-initial token of a heredoc body would otherwise be counted as a
@@ -19,7 +21,7 @@ pub(super) fn strip_heredocs(cmd: &str) -> String {
     let mut quote: Option<char> = None;
     // Delimiters of heredocs opened on the current line, in order: whether to
     // ignore leading tabs (`<<-`) and the tag itself.
-    let mut pending: Vec<(bool, String)> = Vec::new();
+    let mut pending: VecDeque<(bool, String)> = VecDeque::new();
     let mut i = 0;
     while i < chars.len() {
         if !pending.is_empty() && chars[i] == '\n' {
@@ -66,7 +68,7 @@ pub(super) fn strip_heredocs(cmd: &str) -> String {
                 // No usable delimiter means the operator is malformed; a body
                 // may still follow, so consume to end-of-input rather than
                 // risk counting (or storing) its lines.
-                pending.push(tag.unwrap_or((false, String::new())));
+                pending.push_back(tag.unwrap_or((false, String::new())));
                 i = next;
             }
             _ => {
@@ -131,10 +133,9 @@ fn tracked_tag(strip_tabs: bool, tag: String) -> Option<(bool, String)> {
 fn consume_heredoc_bodies(
     chars: &[char],
     mut i: usize,
-    pending: &mut Vec<(bool, String)>,
+    pending: &mut VecDeque<(bool, String)>,
 ) -> usize {
-    while !pending.is_empty() {
-        let (strip_tabs, tag) = pending.remove(0);
+    while let Some((strip_tabs, tag)) = pending.pop_front() {
         if tag.is_empty() {
             // Malformed operator: nothing after it can be a sane command.
             return chars.len();
@@ -161,4 +162,18 @@ fn consume_heredoc_bodies(
         // exactly how much a real shell would have swallowed anyway.
     }
     i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_heredocs_consumes_multiple_bodies_in_fifo_order() {
+        let cmd = "cat <<FIRST <<-SECOND\nsecret_first\nFIRST\n\tsecret_second\n\tSECOND\necho ok";
+        let stripped = strip_heredocs(cmd);
+        assert!(!stripped.contains("secret_first"));
+        assert!(!stripped.contains("secret_second"));
+        assert!(stripped.contains("echo ok"));
+    }
 }

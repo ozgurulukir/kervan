@@ -325,8 +325,8 @@ pub struct SharedState {
     pub data: HashMap<String, serde_json::Value>,
 
     /// Progress reports from agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub progress: Vec<ProgressReport>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub progress: std::collections::VecDeque<ProgressReport>,
 }
 
 impl SharedState {
@@ -354,9 +354,9 @@ impl SharedState {
     ) {
         const MAX_PROGRESS_REPORTS: usize = 500;
         if self.progress.len() >= MAX_PROGRESS_REPORTS {
-            self.progress.remove(0);
+            self.progress.pop_front();
         }
-        self.progress.push(ProgressReport {
+        self.progress.push_back(ProgressReport {
             agent_id: agent_id.into(),
             message: message.into(),
             progress,

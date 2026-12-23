@@ -173,6 +173,21 @@ fn pending_consent_cap_evicts_oldest_first() {
 }
 
 #[test]
+fn pending_consent_cap_evicts_multiple_with_deterministic_tie_break() {
+    let now = 1_000_000u64;
+    let mut map: PendingConsentMap = PendingConsentMap::new();
+    for id in ["node-c", "node-a", "node-b", "node-d"] {
+        let (k, v) = pending_item(id, now - 10);
+        map.insert(k, v);
+    }
+    let evicted = admit_pending_consent(&mut map, 600, 2, now);
+    assert_eq!(evicted, vec!["node-a".to_string(), "node-b".to_string()]);
+    assert_eq!(map.len(), 2);
+    assert!(map.contains_key("node-c"));
+    assert!(map.contains_key("node-d"));
+}
+
+#[test]
 fn pending_consent_cap_floor_is_one() {
     let now = 1_000_000u64;
     let mut map: PendingConsentMap = PendingConsentMap::new();
