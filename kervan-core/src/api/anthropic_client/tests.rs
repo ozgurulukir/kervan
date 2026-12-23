@@ -1,4 +1,4 @@
-use super::sse_stream::parse_next_sse_event;
+use super::sse_stream::parse_next_sse_events;
 use super::*;
 use crate::api::protocol::{ApiError, ApiStreamEvent};
 
@@ -7,7 +7,9 @@ use crate::api::protocol::{ApiError, ApiStreamEvent};
 #[test]
 fn test_parse_sse_event_basic() {
     let mut buffer = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let result = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(result.is_some());
     let event = result.unwrap().unwrap();
     match event {
@@ -22,7 +24,9 @@ fn test_parse_sse_event_basic() {
 #[test]
 fn test_parse_sse_event_data_only() {
     let mut buffer = "data: {\"type\":\"ping\"}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let result = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(result.is_some());
     let event = result.unwrap().unwrap();
     assert!(matches!(event, ApiStreamEvent::Ping));
@@ -31,14 +35,18 @@ fn test_parse_sse_event_data_only() {
 #[test]
 fn test_parse_sse_event_done_sentinel() {
     let mut buffer = "data: [DONE]\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let result = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(result.is_none());
 }
 
 #[test]
 fn test_parse_sse_event_incomplete_buffer() {
     let mut buffer = "event: ping\ndata: {\"type\":\"pi".to_string();
-    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let result = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(result.is_none());
     // Buffer should be unchanged
     assert_eq!(buffer, "event: ping\ndata: {\"type\":\"pi");
@@ -49,11 +57,15 @@ fn test_parse_sse_event_multiple_events() {
     let mut buffer =
         "data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"message_stop\"}\n\n".to_string();
 
-    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let first = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(first.is_some());
     assert!(matches!(first.unwrap().unwrap(), ApiStreamEvent::Ping));
 
-    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let second = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(second.is_some());
     assert!(matches!(
         second.unwrap().unwrap(),
@@ -66,7 +78,9 @@ fn test_parse_sse_event_multiple_events() {
 #[test]
 fn test_parse_sse_event_invalid_json() {
     let mut buffer = "data: {not valid json}\n\n".to_string();
-    let result = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let result = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(result.is_some());
     let err = result.unwrap().unwrap_err();
     assert!(matches!(err, ApiError::ParseError(_)));
@@ -76,13 +90,19 @@ fn test_parse_sse_event_invalid_json() {
 fn test_parse_sse_event_empty_lines_skipped() {
     let mut buffer = "\n\nevent: ping\n\ndata: {\"type\":\"ping\"}\n\n".to_string();
     // First double-newline produces an event block with no data line -> None
-    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let first = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(first.is_none());
     // The "event: ping" block also has no data line
-    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let second = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(second.is_none());
     // Now the actual data event
-    let third = parse_next_sse_event(&mut buffer, &WireScrubber::default());
+    let third = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next();
     assert!(third.is_some());
     assert!(matches!(third.unwrap().unwrap(), ApiStreamEvent::Ping));
 }
@@ -344,14 +364,18 @@ fn eof_drops_a_truncated_data_fragment() {
 #[test]
 fn crlf_framed_events_are_parsed_without_stalling() {
     let mut buffer = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_crlf\"}}\r\n\r\ndata: {\"type\":\"ping\"}\r\n\r\n".to_string();
-    let first = parse_next_sse_event(&mut buffer, &WireScrubber::default())
+    let first = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next()
         .expect("first event")
         .expect("ok event");
     match first {
         ApiStreamEvent::MessageStart { message } => assert_eq!(message["id"], "msg_crlf"),
         other => panic!("expected MessageStart, got {other:?}"),
     }
-    let second = parse_next_sse_event(&mut buffer, &WireScrubber::default())
+    let second = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next()
         .expect("second event")
         .expect("ok event");
     assert!(matches!(second, ApiStreamEvent::Ping));
@@ -434,7 +458,9 @@ fn invalid_byte_stream_does_not_stall_later_events() {
 #[test]
 fn multiline_data_block_joins_with_newline() {
     let mut buffer = "data: {\"type\":\ndata: \"ping\"}\n\n".to_string();
-    let event = parse_next_sse_event(&mut buffer, &WireScrubber::default())
+    let event = parse_next_sse_events(&mut buffer, &WireScrubber::default())
+        .into_iter()
+        .next()
         .expect("event")
         .expect("ok");
     assert!(matches!(event, ApiStreamEvent::Ping));
@@ -447,4 +473,42 @@ fn multiline_data_block_at_eof_joins_with_newline() {
     let events = collect_sse(vec![b"data: {\"type\":\ndata: \"message_stop\"}".to_vec()]);
     assert_eq!(events.len(), 1);
     assert!(matches!(events[0], Ok(ApiStreamEvent::MessageStop)));
+}
+
+/// #1303: two complete events batched into one SSE block (joined payload is
+/// not one JSON document) translate per-line on the framed path.
+#[test]
+fn two_payload_block_translates_per_line() {
+    let mut buffer = "data: {\"type\":\"ping\"}\ndata: {\"type\":\"message_stop\"}\n\n".to_string();
+    let results = parse_next_sse_events(&mut buffer, &WireScrubber::default());
+    assert_eq!(results.len(), 2, "both payloads must surface: {results:?}");
+    assert!(matches!(results[0], Ok(ApiStreamEvent::Ping)));
+    assert!(matches!(results[1], Ok(ApiStreamEvent::MessageStop)));
+    assert!(buffer.is_empty());
+}
+
+/// #1303: the same batched block at EOF (separator-less remainder) also
+/// translates per-line instead of being dropped as a fragment.
+#[test]
+fn eof_two_payload_block_translates_per_line() {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    let items: Vec<Result<Bytes, reqwest::Error>> = vec![Ok(Bytes::from_static(
+        b"data: {\"type\":\"ping\"}\ndata: {\"type\":\"message_stop\"}",
+    ))];
+    let mut stream = SseStream::new(futures::stream::iter(items));
+    let events = futures::executor::block_on(async move {
+        let mut out = Vec::new();
+        while let Some(ev) = stream.next().await {
+            out.push(ev);
+        }
+        out
+    });
+    assert_eq!(
+        events.len(),
+        2,
+        "both EOF payloads must surface: {events:?}"
+    );
+    assert!(matches!(events[0], Ok(ApiStreamEvent::Ping)));
+    assert!(matches!(events[1], Ok(ApiStreamEvent::MessageStop)));
 }

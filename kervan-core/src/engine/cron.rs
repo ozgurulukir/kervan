@@ -98,6 +98,27 @@ pub struct CronManager {
     result_tx: broadcast::Sender<CronResult>,
 }
 
+/// Enabled jobs whose persisted schedule no longer parses (#1305):
+/// `add_job` validates at write time, so this means hand-edited state or
+/// a grammar change; the tick loop silently skips such jobs, so warn once
+/// at load — in `new_with_path`, the single constructor choke point.
+fn unparseable_schedules(jobs: &[CronJob]) -> Vec<&CronJob> {
+    jobs.iter()
+        .filter(|job| job.enabled && parse_schedule(&job.schedule).is_err())
+        .collect()
+}
+
+fn warn_unparseable_schedules(jobs: &[CronJob]) {
+    for job in unparseable_schedules(jobs) {
+        if let Err(error) = parse_schedule(&job.schedule) {
+            warn!(
+                "Cron: job '{}' ({}) has unparseable schedule '{}': {}; it will never run",
+                job.name, job.id, job.schedule, error
+            );
+        }
+    }
+}
+
 impl Default for CronManager {
     fn default() -> Self {
         Self::new()
@@ -118,6 +139,7 @@ impl CronManager {
     /// Construct a `CronManager` with a custom configuration path (for hermetic testing).
     pub fn new_with_path(config_path: PathBuf) -> Self {
         let jobs = Self::load_jobs(&config_path);
+        warn_unparseable_schedules(&jobs);
         let (result_tx, _) = broadcast::channel(64);
         Self {
             jobs: Mutex::new(jobs),
@@ -352,6 +374,8 @@ impl CronManager {
         >,
     ) {
         info!("Cron: scheduler started");
+        // Unparseable schedules already warned once at load
+        // (`new_with_path`); warning again here would double-log (#1305).
         let mut last_check: std::collections::HashMap<String, Instant> =
             std::collections::HashMap::new();
         let in_flight = Arc::clone(&self.in_flight);
