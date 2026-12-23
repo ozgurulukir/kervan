@@ -62,7 +62,7 @@ describe("controllerRuntime", () => {
     }
   });
 
-  it("clears the deferred queue if a callback throws", () => {
+  it("runs remaining deferred callbacks after one throws, then rethrows", () => {
     const runtime = createRuntime({ persist: false });
     runtime.setState("tabs", "/a", emptyTab("/a", "A"));
 
@@ -71,12 +71,19 @@ describe("controllerRuntime", () => {
         runtime.deferOrRun(() => {
           throw new Error("boom");
         });
-        runtime.deferOrRun(() => runtime.setState("rpcError", "stale"));
+        runtime.deferOrRun(() => runtime.setState("rpcError", "e1"));
+        runtime.deferOrRun(() => runtime.setState("status", "text", "s1"));
       });
     }).toThrow("boom");
 
+    // Callbacks queued after the throwing one still ran in the same drain.
+    expect(runtime.state.rpcError).toBe("e1");
+    expect(runtime.state.status.text).toBe("s1");
+
+    // The queue was fully drained, not retained for a later flush.
     runtime.runMutation("/a", () => {});
-    expect(runtime.state.rpcError).toBeNull();
+    expect(runtime.state.rpcError).toBe("e1");
+    expect(runtime.state.status.text).toBe("s1");
   });
 
   it("decrements pendingPromptCount once per permission and trust decision", () => {
