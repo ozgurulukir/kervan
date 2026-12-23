@@ -9,11 +9,9 @@ use crate::utils::command::run_command_async;
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Strict `git branch -vv` upstream tracking bracket: `[remote/branch]` with
-/// optional `: ahead N`, `: behind N`, `: gone` divergence, or a local-branch
-/// upstream (`[main: behind 1]`) which git only prints with divergence.
-/// Plain `[main]` and commit-message brackets like `[look ahead]` must never
-/// match (#1288).
+/// Strict `git branch -vv` upstream tracking bracket: `[remote/branch]`
+/// (optional divergence) or local-branch upstream with divergence.
+/// Plain `[main]` / subject brackets like `[look ahead]` never match (#1288).
 static TRACKING_RE: OnceLock<Regex> = OnceLock::new();
 
 fn tracking_re() -> &'static Regex {
@@ -167,13 +165,10 @@ impl BranchManager {
 
     /// Parse `git branch -vv` output into a list of BranchInfo.
     ///
-    /// `remotes` names the repo's known `git remote`s (#1302): a tracking
-    /// bracket is only stripped when its `[name/branch]` prefix names a
-    /// known remote, so a commit subject like `[fix/foo] initial` on an
-    /// untracked branch survives intact. The empty-remote form (no known
-    /// remotes) keeps every bracket unless it carries divergence — the
-    /// shape git only prints for a real upstream.
-    fn parse_branch_vv_with_remotes(output: &str, remotes: &[String]) -> Vec<BranchInfo> {
+    /// #1302: a bracket strips only when its prefix names a known remote
+    /// (`Some`: `[fix/foo]` subjects survive) or carries divergence.
+    /// `None` (query failed) keeps `origin` known; `Some([])` strips none.
+    fn parse_branch_vv_with_remotes(output: &str, remotes: Option<&[String]>) -> Vec<BranchInfo> {
         let mut branches = Vec::new();
 
         for line in output.lines() {
@@ -230,12 +225,12 @@ impl BranchManager {
                         Some((head, _)) => (head, true),
                         None => (bracket, false),
                     };
-                    // With no remote directory available, `origin` (git's
-                    // universal default remote name) still counts as known
-                    // so plain `[origin/...]` brackets keep stripping.
+                    // `None` keeps git's universal default `origin` known;
+                    // `Some(list)` trusts only listed names (remote-less
+                    // repos strip no plain bracket on name alone).
                     let is_known_remote = remote_part.split_once('/').is_some_and(|(name, _)| {
-                        remotes.iter().any(|r| r == name)
-                            || (remotes.is_empty() && name == "origin")
+                        remotes.is_some_and(|list| list.iter().any(|r| r == name))
+                            || (remotes.is_none() && name == "origin")
                     });
                     if !has_divergence && !is_known_remote {
                         last_commit_msg = after_hash.to_string();
@@ -284,22 +279,24 @@ impl BranchManager {
             return Err(GitIntegrationError::CommandFailed(output.stderr));
         }
 
-        // Known remote names gate tracking-bracket stripping (#1302); a
-        // failed `git remote` query degrades to the strict divergence-only
-        // rule instead of failing the listing.
-        let remotes = run_command_async("git", &["remote"], cwd)
-            .await
-            .map(|out| {
+        // Known remotes gate bracket stripping (#1302); a failed query
+        // (`None`) keeps the `origin` exception instead of failing.
+        let remotes = match run_command_async("git", &["remote"], cwd).await {
+            Ok(out) if out.success() => Some(
                 out.stdout
                     .lines()
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
                     .map(str::to_string)
-                    .collect::<Vec<String>>()
-            })
-            .unwrap_or_default();
+                    .collect::<Vec<String>>(),
+            ),
+            _ => None,
+        };
 
-        Ok(Self::parse_branch_vv_with_remotes(&output.stdout, &remotes))
+        Ok(Self::parse_branch_vv_with_remotes(
+            &output.stdout,
+            remotes.as_deref(),
+        ))
     }
 }
 
@@ -311,7 +308,7 @@ mod tests {
     fn test_parse_branch_vv_current() {
         // Simulate output with a current branch marker
         let output = "* feature/auth abc1234 [origin/feature/auth] Add OAuth flow";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         assert_eq!(branches.len(), 1);
         assert!(branches[0].is_current);
         assert_eq!(branches[0].name, "feature/auth");
@@ -327,7 +324,7 @@ mod tests {
   bugfix/xyz  deadbee [origin/bugfix/xyz: behind 2] Fix crash
   local-only  11112222 Untracked local commit
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         assert_eq!(branches.len(), 4);
         assert!(branches[0].is_current);
         assert_eq!(branches[0].name, "main");
@@ -340,7 +337,7 @@ mod tests {
 
     #[test]
     fn test_parse_branch_vv_empty() {
-        let branches = BranchManager::parse_branch_vv_with_remotes("", &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes("", None);
         assert!(branches.is_empty());
     }
 
@@ -376,7 +373,7 @@ mod tests {
   master     11112222 [origin/master] Master
   feature    22223333 Old feature
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         let names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
         assert!(names.contains(&"main"));
         assert!(names.contains(&"old-branch"));
@@ -393,7 +390,7 @@ mod tests {
   feat-two   9876543 [BUG] fixed error
   feat-three 1111222 normal commit with [nested] info
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         assert_eq!(branches.len(), 4);
         let expected = [
             ("main", 1, "[WIP unclosed bracket in commit"),
@@ -449,7 +446,7 @@ mod tests {
 * (HEAD detached at def5678) def5678 [look ahead] [fix/foo] initial
   (HEAD detached from abc1234) abc1234 Detached
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         assert_eq!(branches.len(), 2);
         assert_eq!(branches[0].name, "main");
         assert_eq!(branches[0].ahead, 2);
@@ -473,7 +470,7 @@ mod tests {
   plainlocal 2222333 [main] [fix/foo] initial
   lookahead  3333444 [look ahead] not tracking
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &[]);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, None);
         assert_eq!(branches.len(), 4);
 
         assert_eq!(branches[0].name, "localtrack");
@@ -507,7 +504,7 @@ mod tests {
   foreign    1111222 [upstream/main] Vendor sync
   diverged   2222333 [origin/main: ahead 1] Work in progress
 ";
-        let branches = BranchManager::parse_branch_vv_with_remotes(output, &remotes);
+        let branches = BranchManager::parse_branch_vv_with_remotes(output, Some(&remotes));
         assert_eq!(branches.len(), 4);
 
         assert_eq!(branches[0].last_commit_msg, "[fix/foo] initial");
@@ -521,6 +518,9 @@ mod tests {
 
         // Divergence shape (#1292) strips regardless of the remote list.
         assert_eq!(branches[3].ahead, 1);
+        // Genuinely remote-less (`Some([])`): even `origin` is unknown.
+        let remote_less = BranchManager::parse_branch_vv_with_remotes(output, Some(&[]));
+        assert_eq!(remote_less[1].last_commit_msg, "[origin/main] Latest merge");
         assert_eq!(branches[3].last_commit_msg, "Work in progress");
     }
 }

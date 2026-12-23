@@ -87,10 +87,15 @@ impl OpenAiSseStream {
 
 /// Payloads to translate for one SSE block (#1303): the joined `data:`
 /// payload first; when it is not valid JSON (two complete events batched
-/// into one block), each `data:` line that is valid JSON on its own —
-/// except at EOF, where a *single* unparseable payload is a fragment cut
-/// mid-JSON and stays dropped (the #1196 fragment rule), while two or
-/// more complete lines are a batched block and still translate per-line.
+/// into one block), fall back to translating each `data:` line on its own.
+/// On the framed (separator-terminated) path every line is complete by
+/// definition, so all lines translate — an invalid line surfaces as a
+/// `ParseError` from the translator while its valid siblings still deliver
+/// (the Anthropic framed fallback does the same, #1313 NIT-2). At EOF the
+/// #1196 fragment rule applies instead: a *single* unparseable payload is
+/// a fragment cut mid-JSON and stays dropped, valid lines translate only
+/// when at least two are complete, and invalid lines stay dropped (a cut
+/// fragment must not surface as an error).
 fn block_payloads(block: &str, at_eof: bool) -> Vec<String> {
     let Some(joined) = join_data_lines(block) else {
         return Vec::new();
@@ -98,11 +103,15 @@ fn block_payloads(block: &str, at_eof: bool) -> Vec<String> {
     if joined == "[DONE]" || serde_json::from_str::<Value>(&joined).is_ok() {
         return vec![joined];
     }
-    let valid: Vec<String> = data_line_values(block)
+    let lines = data_line_values(block);
+    if !at_eof {
+        return lines;
+    }
+    let valid: Vec<String> = lines
         .into_iter()
         .filter(|line| line == "[DONE]" || serde_json::from_str::<Value>(line).is_ok())
         .collect();
-    if at_eof && valid.len() < 2 {
+    if valid.len() < 2 {
         return Vec::new();
     }
     valid
@@ -218,7 +227,7 @@ impl OpenAiSseStream {
             // Joined payload first; fall back to per-line translation when
             // the joined payload is not one JSON document (#1303). Every
             // translated event is queued; the first is returned now.
-            for payload in block_payloads(&block, true) {
+            for payload in block_payloads(&block, false) {
                 let translated = self.translate_chunk(&payload);
                 self.pending_events.extend(translated);
             }

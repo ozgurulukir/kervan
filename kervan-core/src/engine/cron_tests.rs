@@ -308,9 +308,9 @@ async fn unparseable_persisted_schedule_is_reported_once_at_load() {
     )
     .unwrap();
 
-    // Reloading from disk is the load/boot path: `new_with_path` logs each
-    // unparseable enabled schedule once (visible in test logs as a warn with
-    // the job id and the raw `every 10` schedule).
+    // Reloading from disk is the load path: `new_with_path` warns once per
+    // unparseable enabled schedule (count-pinned by
+    // `bad_schedule_warns_exactly_once_across_load_and_scheduler_start`).
     let manager = CronManager::new_with_path(path);
     let jobs = manager.jobs.lock().await.clone();
     assert_eq!(jobs.len(), 3);
@@ -322,5 +322,102 @@ async fn unparseable_persisted_schedule_is_reported_once_at_load() {
         reported,
         ["bad-1"],
         "only the enabled broken job is reported"
+    );
+}
+
+/// #1305 acceptance: exactly one WARN per bad persisted job across the
+/// full load+boot sequence (`new_with_path` load, then `start_scheduler`).
+/// Counts real `tracing` records through the production wiring; the
+/// scheduler is aborted right after its startup warn point, before the
+/// first tick. Disabled jobs keep the documented skip (no warn).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_schedule_warns_exactly_once_across_load_and_scheduler_start() {
+    use std::io::{self, Write};
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct BufWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> MakeWriter<'a> for SharedBuf {
+        type Writer = BufWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            BufWriter(std::sync::Arc::clone(&self.0))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cron.json");
+    let job = |id: &str, name: &str, schedule: &str, enabled: bool| CronJob {
+        id: id.to_string(),
+        name: name.to_string(),
+        prompt: "p".to_string(),
+        schedule: schedule.to_string(),
+        cwd: Some("/tmp".to_string()),
+        enabled,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        last_run: None,
+        last_result: None,
+    };
+    std::fs::write(
+        &path,
+        serde_json::to_string(&[
+            job("bad-1", "broken", "every 10", true),
+            job("good-1", "fine", "every 1h", true),
+            job("off-1", "off", "every 10", false),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(buf.clone()),
+        );
+    tracing::subscriber::with_default(subscriber, || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let manager = Arc::new(CronManager::new_with_path(path));
+                let run_fn: Arc<
+                    dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
+                > = Arc::new(|_, _| tokio::spawn(async move { String::new() }));
+                let scheduler = tokio::spawn(manager.start_scheduler(run_fn));
+                // Let the constructor -> scheduler startup sequence run
+                // past its warn point, then abort before the first tick.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                scheduler.abort();
+            })
+        })
+    });
+    let text = String::from_utf8_lossy(&buf.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .into_owned();
+    assert_eq!(
+        text.matches("has unparseable schedule 'every 10'").count(),
+        1,
+        "exactly one warn for the bad enabled job; got:\n{text}"
+    );
+    assert!(
+        text.contains("bad-1") && text.contains("every 10"),
+        "warn names the job and raw schedule: {text}"
+    );
+    assert!(
+        !text.contains("off-1") && !text.contains("good-1"),
+        "disabled/valid jobs never warn: {text}"
     );
 }

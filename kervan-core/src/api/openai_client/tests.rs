@@ -957,3 +957,31 @@ fn eof_two_payload_block_translates_per_line() {
         "both EOF payloads must translate: {events:?}"
     );
 }
+
+/// #1313 (follow-up to #1303): one framed block mixing a valid delta with
+/// an invalid-JSON line must still deliver the valid delta — framed lines
+/// are complete by definition, so the EOF `>= 2 complete lines` fragment
+/// guard must not apply on the framed path. The invalid line surfaces as
+/// a ParseError, mirroring the Anthropic framed fallback (NIT-2 parity).
+#[test]
+fn framed_mixed_valid_and_invalid_lines() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"aa\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}\n",
+        "data: {not valid json}\n\n"
+    );
+    let results = collect_results(vec![body.as_bytes().to_vec()]);
+    let texts: Vec<&str> = results
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => delta["text"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["aa"], "valid sibling must survive: {results:?}");
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(ApiError::ParseError(_)))),
+        "invalid line must surface a ParseError: {results:?}"
+    );
+}
