@@ -1,5 +1,7 @@
 use super::{
-    iso8601, newer_sources, staleness_warning, BuildIdentity, StalenessWatch, MAX_NAMED_FILES,
+    detect_stale_causes, is_newer_than, iso8601, newer_sources, newest_mtime_under,
+    staleness_warning, watch_roots_line, BuildIdentity, StaleCause, StalenessWatch,
+    MAX_NAMED_FILES,
 };
 use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
@@ -77,7 +79,7 @@ fn watch_warns_once_per_changed_set() {
         started_at() + Duration::from_secs(1),
     );
     let first = watch.check().unwrap();
-    assert!(first.contains("one.rs"));
+    assert!(first.contains("one.rs"), "{first}");
     assert!(watch.check().is_none());
 
     stamp(
@@ -85,7 +87,10 @@ fn watch_warns_once_per_changed_set() {
         started_at() + Duration::from_secs(1),
     );
     let second = watch.check().unwrap();
-    assert!(second.contains("one.rs") && second.contains("two.rs"));
+    assert!(
+        second.contains("one.rs") && second.contains("two.rs"),
+        "{second}"
+    );
     assert!(watch.check().is_none());
 
     fs::remove_file(dir.path().join("one.rs")).unwrap();
@@ -108,5 +113,126 @@ fn watch_warns_again_when_the_same_newer_set_returns() {
     assert!(
         watch.check().is_some(),
         "a set that becomes newer again must warn again"
+    );
+}
+
+#[test]
+fn exe_touched_after_start_is_stale_and_named_in_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("kervan-web");
+    stamp(&exe, started_at() + Duration::from_secs(5));
+    assert!(is_newer_than(&exe, started_at()));
+    assert!(!is_newer_than(&dir.path().join("missing"), started_at()));
+
+    let causes = detect_stale_causes(
+        dir.path().join("src").as_path(),
+        Some(&exe),
+        None,
+        started_at(),
+    );
+    assert_eq!(causes, vec![StaleCause::Executable(exe.clone())]);
+
+    let mut watch = StalenessWatch::with_artifacts(
+        dir.path().join("src"),
+        started_at(),
+        Some(exe.clone()),
+        None,
+    );
+    let warning = watch.check().unwrap();
+    assert!(warning.starts_with("STALE GATEWAY: "), "{warning}");
+    assert!(
+        warning.contains("was replaced after this process started"),
+        "{warning}"
+    );
+    assert!(warning.contains(&exe.display().to_string()), "{warning}");
+    assert!(warning.contains("restart kervan-web"), "{warning}");
+    assert!(
+        watch.check().is_none(),
+        "unchanged cause set stays debounced"
+    );
+}
+
+#[test]
+fn ui_asset_newer_than_start_is_stale_and_oldest_tree_is_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let ui = dir.path().join("ui");
+    let nested = ui.join("assets");
+    fs::create_dir_all(&nested).unwrap();
+    stamp(
+        &ui.join("index.html"),
+        started_at() - Duration::from_secs(10),
+    );
+    stamp(
+        &nested.join("app.js"),
+        started_at() + Duration::from_secs(3),
+    );
+    assert_eq!(
+        newest_mtime_under(&ui),
+        Some(started_at() + Duration::from_secs(3))
+    );
+    assert_eq!(newest_mtime_under(&dir.path().join("absent")), None);
+
+    let causes = detect_stale_causes(
+        dir.path().join("src").as_path(),
+        None,
+        Some(&ui),
+        started_at(),
+    );
+    assert_eq!(
+        causes,
+        vec![StaleCause::UiAssets {
+            dir: ui.clone(),
+            newest: started_at() + Duration::from_secs(3),
+        }]
+    );
+
+    // Nothing newer anywhere: quiet watch, no warning.
+    let mut watch = StalenessWatch::with_artifacts(
+        dir.path().join("src"),
+        started_at(),
+        Some(dir.path().join("old-exe")),
+        Some(ui.clone()),
+    );
+    stamp(
+        &dir.path().join("old-exe"),
+        started_at() - Duration::from_secs(1),
+    );
+    stamp(
+        &nested.join("app.js"),
+        started_at() - Duration::from_secs(1),
+    );
+    assert!(watch.check().is_none());
+}
+
+#[test]
+fn watch_roots_line_names_resolved_and_absent_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let line = watch_roots_line(&src, None, Some(&dir.path().join("ui-missing")));
+    assert!(line.starts_with("[web] Staleness watch roots: "), "{line}");
+    assert!(line.contains(&format!("src={}", src.display())), "{line}");
+    assert!(line.contains("exe=(absent)"), "{line}");
+    assert!(line.contains("(absent)"), "{line}");
+}
+
+#[test]
+fn mixed_source_and_exe_causes_keep_both_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    stamp(&src.join("mod.rs"), started_at() + Duration::from_secs(1));
+    let exe = dir.path().join("kervan-web");
+    stamp(&exe, started_at() + Duration::from_secs(2));
+    let mut watch = StalenessWatch::with_artifacts(src, started_at(), Some(exe), None);
+    let warning = watch.check().unwrap();
+    assert!(warning.contains("src module(s) newer"), "{warning}");
+    assert!(
+        warning.contains("was replaced after this process started"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("Rebuild and restart kervan-web"),
+        "{warning}"
     );
 }

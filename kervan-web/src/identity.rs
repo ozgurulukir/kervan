@@ -3,7 +3,11 @@
 //!
 //! A compiled binary does not load source modules at runtime, so a newer
 //! `src/*.rs` file means the running binary predates the source: the warning
-//! asks for a rebuild and restart rather than a restart alone.
+//! asks for a rebuild and restart rather than a restart alone. On installs
+//! there is no checkout to watch (#1297), so the deployed artifacts are
+//! watched too: the running executable and the served UI bundle. A deployed
+//! file replaced after `started_at` means this process holds the old bytes
+//! (binary) or may serve a stale bundle, and only a restart picks it up.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fs;
@@ -74,6 +78,44 @@ fn walk(dir: &Path, started_at: SystemTime, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// True when `path` exists and was modified after `started_at`. Missing or
+/// unreadable paths are quiet — this is a diagnostic, never a failure.
+pub fn is_newer_than(path: &Path, started_at: SystemTime) -> bool {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified > started_at)
+}
+
+/// Newest mtime under `dir` (any file, recursive), or `None` when the tree
+/// is absent or holds no file. Pure helper so the UI-assets cause is
+/// fixture-testable without a running server.
+pub fn newest_mtime_under(dir: &Path) -> Option<SystemTime> {
+    let mut newest: Option<SystemTime> = None;
+    fn visit(dir: &Path, newest: &mut Option<SystemTime>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                visit(&path, newest);
+            } else if kind.is_file() {
+                let modified = entry.metadata().and_then(|meta| meta.modified());
+                if let Ok(modified) = modified {
+                    if newest.is_none_or(|current| modified > current) {
+                        *newest = Some(modified);
+                    }
+                }
+            }
+        }
+    }
+    visit(dir, &mut newest);
+    newest
+}
+
 pub fn staleness_warning(src_dir: &Path, newer: &[PathBuf], started_at: SystemTime) -> String {
     let names: Vec<String> = newer
         .iter()
@@ -101,43 +143,9 @@ pub fn staleness_warning(src_dir: &Path, newer: &[PathBuf], started_at: SystemTi
     )
 }
 
-/// Debounces the warning by the newer-file set: a changed set warns once, an
-/// unchanged set stays quiet, and an empty set is never announced.
-pub struct StalenessWatch {
-    src_dir: PathBuf,
-    started_at: SystemTime,
-    signature: Option<String>,
-}
-
-impl StalenessWatch {
-    pub fn new(src_dir: PathBuf, started_at: SystemTime) -> Self {
-        Self {
-            src_dir,
-            started_at,
-            signature: None,
-        }
-    }
-
-    pub fn check(&mut self) -> Option<String> {
-        let newer = newer_sources(&self.src_dir, self.started_at);
-        if newer.is_empty() {
-            // Forget the last set: the same sources can become newer again and
-            // must warn again instead of being debounced forever (#1254 review).
-            self.signature = None;
-            return None;
-        }
-        let signature = newer
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\0");
-        if self.signature.as_deref() == Some(signature.as_str()) {
-            return None;
-        }
-        self.signature = Some(signature);
-        Some(staleness_warning(&self.src_dir, &newer, self.started_at))
-    }
-}
+pub use crate::staleness_watch::{
+    detect_stale_causes, watch_roots_line, StaleCause, StalenessWatch,
+};
 
 #[cfg(test)]
 #[path = "identity_tests.rs"]
