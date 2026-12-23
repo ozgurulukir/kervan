@@ -121,12 +121,10 @@ impl RootsSource {
 /// sits inside the Kervan state root, or it does not resolve at all
 /// (deleted cwd, the `.` sentinel `main.rs` uses when `current_dir` fails).
 pub fn fallback_cwd_unusable(cwd: &Path, state_root: Option<&Path>) -> bool {
-    let canonical = canonicalize_path(cwd);
-    let Some(canonical) = canonical else {
+    let Some(canonical) = canonicalize_path(cwd) else {
         return true;
     };
-    state_root.is_some_and(|root| is_within_root(&canonical, root, cfg!(windows)))
-        || is_sensitive_workspace(&canonical, state_root)
+    is_sensitive_workspace(&canonical, state_root)
 }
 
 /// Precedence: CLI flag > env > config > launcher default > cwd fallback.

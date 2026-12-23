@@ -180,8 +180,7 @@ impl StalenessWatch {
         }
         self.signature = Some(signature);
         let mut warning = format!(
-            "STALE GATEWAY: {} was replaced after this process started (started {}); \
-             restart kervan-web to pick it up.",
+            "STALE GATEWAY: {} (started {}); restart kervan-web to pick it up.",
             causes
                 .iter()
                 .map(StaleCause::describe)

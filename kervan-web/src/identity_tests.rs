@@ -157,8 +157,11 @@ fn exe_touched_after_start_is_stale_and_named_in_warning() {
     );
     let warning = watch.check().unwrap();
     assert!(warning.starts_with("STALE GATEWAY: "), "{warning}");
-    assert!(
-        warning.contains("was replaced after this process started"),
+    assert_eq!(
+        warning
+            .matches("was replaced after this process started")
+            .count(),
+        1,
         "{warning}"
     );
     assert!(warning.contains(&exe.display().to_string()), "{warning}");

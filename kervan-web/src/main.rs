@@ -48,11 +48,12 @@ async fn main() -> ExitCode {
     // (this executable, the resolved UI dir) — the only staleness signals an
     // installed gateway has. `current_exe` failure is quiet (source-only).
     let exe = std::env::current_exe().ok();
+    let ui_dir = static_serve::resolve_ui_dir();
     let mut watch = identity::StalenessWatch::with_artifacts(
         src_dir,
         identity.started_at,
         exe,
-        Some(static_serve::resolve_ui_dir()),
+        Some(ui_dir.clone()),
     );
     tracing::info!("{}", watch.watch_roots_line());
     if let Some(warning) = watch.check() {
@@ -110,12 +111,8 @@ async fn main() -> ExitCode {
             .join(", "),
         roots_source.as_str()
     );
-    let state = GatewayState::new(
-        Some(expected_token),
-        Some(options.host.clone()),
-        static_serve::resolve_ui_dir(),
-    )
-    .with_allowed_roots(allowed_roots);
+    let state = GatewayState::new(Some(expected_token), Some(options.host.clone()), ui_dir)
+        .with_allowed_roots(allowed_roots);
     let connections = server::Connections::default();
     let router = server::router_with_connections(state, guard.clone(), connections.clone());
     match server::serve_with_state(listener, guard, router, connections).await {
