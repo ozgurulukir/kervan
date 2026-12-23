@@ -25,12 +25,19 @@ export interface MeshToolConsentRequest {
 }
 
 export interface MeshStatusResult {
+  /** Mirrors `server_running`: a transport server is actually bound. */
   enabled: boolean;
   node_id: string;
   node_urn: string;
   alias: string;
-  bind_addr: string;
-  listen_port: number;
+  /** Absent (unbound) when no transport listener is running (#1299). */
+  bind_addr?: string;
+  /** Absent (unbound) when no transport listener is running (#1299). */
+  listen_port?: number;
+  /** Whether the mesh transport server is actually running (#1299). */
+  server_running?: boolean;
+  /** Whether a discovery service is actually running (#1299). */
+  discovery_running?: boolean;
   active_peer_count: number;
   pending_consent_count: number;
   pinned_peer_count: number;
@@ -71,6 +78,10 @@ export type MeshScanResult =
   | {
       discovered: MeshDiscoveredPeer[];
       rejections?: BeaconRejectionSummary[];
+      /** "disabled" when mesh.enabled=false, "unavailable" when mesh is
+       *  on but no discovery service is running, else "available" (#1299). */
+      discovery_state?: "available" | "disabled" | "unavailable";
+      mesh_enabled?: boolean;
     }
   | MeshDiscoveredPeer[];
 

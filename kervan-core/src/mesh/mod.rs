@@ -127,8 +127,23 @@ pub struct MeshStatus {
     pub node_id: String,
     pub node_urn: String,
     pub alias: String,
-    pub bind_addr: String,
-    pub listen_port: u16,
+    /// `None` when no transport listener is actually bound (#1299): the
+    /// configured bind address must not be advertised as a live socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_addr: Option<String>,
+    /// `None` when no transport listener is actually bound (#1299).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    /// Whether the mesh transport server is actually running in this
+    /// daemon (#1299) — distinct from the `mesh.enabled` config flag,
+    /// which reflects intent only. `enabled` mirrors this field.
+    #[serde(default)]
+    pub server_running: bool,
+    /// Whether a discovery service is actually running in this daemon
+    /// (#1299) — the config flag AND a live discovery handle.
+    /// `discovery_enabled` mirrors this field.
+    #[serde(default)]
+    pub discovery_running: bool,
     pub active_peer_count: usize,
     pub pending_consent_count: usize,
     pub pinned_peer_count: usize,

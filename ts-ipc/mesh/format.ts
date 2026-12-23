@@ -105,9 +105,18 @@ export function formatMeshScanMarkdown(
   discovered: MeshDiscoveredPeer[],
   formatCode: (s: string) => string,
   rejections: BeaconRejectionSummary[] = [],
+  discoveryState?: "available" | "disabled" | "unavailable",
 ): string {
   const lines: string[] = [];
-  if (discovered.length === 0) {
+  if (discoveryState === "disabled") {
+    lines.push(
+      "Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.",
+    );
+  } else if (discoveryState === "unavailable") {
+    lines.push(
+      "Mesh discovery is unavailable in this daemon — the discovery service is not running.",
+    );
+  } else if (discovered.length === 0) {
     lines.push("No active peers discovered on local subnet.");
   } else {
     lines.push(`### Discovered Mesh Candidates (${discovered.length} found)`);
@@ -133,14 +142,25 @@ export function formatMeshStatusMarkdown(
   res: MeshStatusResult,
   formatter: { bold(text: string): string; code(text: string): string },
 ): string {
+  const serverRunning =
+    res.server_running ?? (res.enabled && res.listen_port !== undefined);
   const lines = [
     `### Fleet Mesh Topology Status`,
     `- **Node Alias**: ${formatter.code(sanitizeAlias(res.alias))}`,
     `- **Node URN**: ${formatter.code(res.node_urn)}`,
-    `- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``,
+  ];
+  if (!serverRunning) {
+    lines.push(
+      "- **Listen Socket**: (unbound — mesh server not running)",
+      "- **Mesh**: disabled",
+    );
+  } else {
+    lines.push(`- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``);
+  }
+  lines.push(
     `- **Active Peers**: ${res.active_peer_count} connected`,
     `- **Pinned Peers**: ${res.pinned_peer_count}`,
-  ];
+  );
   if (res.pending_consent_count > 0) {
     lines.push(
       `- **Consent Gate**: ${res.pending_consent_count} pending approval`,

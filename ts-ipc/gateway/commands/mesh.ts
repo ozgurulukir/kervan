@@ -75,10 +75,14 @@ export async function handleGatewayMesh(
 
       case "scan": {
         const res = await client.request("meshScan", {});
+        const discoveryState = Array.isArray(res)
+          ? undefined
+          : res?.discovery_state;
         return formatMeshScanMarkdown(
           normalizeMeshDiscovered(res),
           (s) => formatter.code(s),
           normalizeMeshRejections(res),
+          discoveryState,
         );
       }
 

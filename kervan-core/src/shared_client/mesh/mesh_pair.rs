@@ -7,43 +7,29 @@ pub(crate) async fn scm_mesh_pair(
     id: RequestId,
     endpoint: String,
 ) {
-    let (id_path, peers_path) = get_state_paths(shared);
+    // #1300: fail loud BEFORE any handshake when no mesh server is
+    // running. Without the live server there is nowhere to record a
+    // quarantined candidate, so the old shadow-identity dial quarantined
+    // the peer into the void while the CLI printed an approvable id.
+    if shared.mesh_server().is_none() {
+        let mut guard = writer.lock().await;
+        super::log_send(
+            guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    "mesh is disabled; set mesh.enabled=true in ~/.kervan/config.json and restart the daemon, then run mesh pair again".to_string(),
+                )
+                .await,
+        );
+        return;
+    }
 
-    let (identity, registry) = if let Some(srv) = shared.mesh_server() {
-        (srv.state.identity.clone(), srv.state.registry.clone())
-    } else {
-        let cfg = shared.config().mesh;
-        let identity = match NodeIdentity::load_or_create(&id_path, cfg.node_alias) {
-            Ok(id) => id,
-            Err(e) => {
-                let mut guard = writer.lock().await;
-                super::log_send(
-                    guard
-                        .send_error(Some(id), JSONRPC_APP_ERROR, format!("Identity error: {e}"))
-                        .await,
-                );
-                return;
-            }
-        };
-
-        let registry = match PeerRegistry::load_or_create(&peers_path) {
-            Ok(reg) => Arc::new(RwLock::new(reg)),
-            Err(e) => {
-                let mut guard = writer.lock().await;
-                super::log_send(
-                    guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("Peer registry error: {e}"),
-                        )
-                        .await,
-                );
-                return;
-            }
-        };
-        (identity, registry)
-    };
+    // The guard above guarantees a live server, so the identity/registry
+    // come from it — there is no shadow fallback any more (#1300).
+    let srv = shared.mesh_server().expect("mesh server checked above");
+    let identity = srv.state.identity.clone();
+    let registry = srv.state.registry.clone();
 
     let local_listen_port = shared.mesh_server().map(|s| s.local_addr.port());
     match MeshClient::connect_stream_with_listen_port(

@@ -288,10 +288,17 @@ async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std
             } else {
                 "Disabled"
             };
-            println!(
-                "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
-                s.enabled, sanitize_alias(&s.alias), s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
-            );
+            if !s.server_running {
+                println!(
+                    "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          false (mesh server not running)\n  Local Node:       {} ({})\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}",
+                    sanitize_alias(&s.alias), s.node_urn, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count
+                );
+            } else {
+                println!(
+                    "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
+                    s.enabled, sanitize_alias(&s.alias), s.node_urn, s.bind_addr.as_deref().unwrap_or("?"), s.listen_port.unwrap_or(0), s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
+                );
+            }
             print_rejections(&s.beacon_rejections, "  Beacon Rejections");
         }
         Err(err) => {
@@ -328,12 +335,22 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
             let val = if resp.is_array() {
-                resp
+                resp.clone()
             } else {
-                resp.get("discovered").cloned().unwrap_or(resp)
+                resp.get("discovered").cloned().unwrap_or(resp.clone())
             };
             let items: Vec<kervan_core::mesh::DiscoveredPeer> = serde_json::from_value(val)?;
-            if items.is_empty() {
+            let discovery_state = resp
+                .get("discovery_state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if discovery_state == "disabled" {
+                println!("Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.");
+                println!("Set mesh.enabled=true and restart the daemon to scan the local subnet.");
+            } else if discovery_state == "unavailable" {
+                println!("Mesh discovery is unavailable in this daemon — the discovery service is not running.");
+                println!("Check mesh.discovery_enabled / mesh.discovery_mode in ~/.kervan/config.json and restart the daemon.");
+            } else if items.is_empty() {
                 if rejections.is_empty() {
                     println!("No Kervan peers discovered on local network.");
                     println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");

@@ -44,6 +44,9 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0)
     };
 
+    // #1299: `discovery_enabled` reflects reality — the config flag AND a
+    // live discovery service. `MeshDiscoveryManager::start` still constructs
+    // a stopped handle for `discovery_enabled=false`, so gate on the flag.
     let (discovery_enabled, discovered_peer_count, beacon_rejections) =
         if let Some(disc) = shared.mesh_discovery() {
             (
@@ -52,8 +55,9 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
                 disc.list_rejections().await,
             )
         } else {
-            (cfg.discovery_enabled, 0, Vec::new())
+            (false, 0, Vec::new())
         };
+    let discovery_running = discovery_enabled;
 
     let (bridge_active, bridge_fwd, bridge_recv) = if let Some(bridge) = shared.mesh_bridge() {
         let (active, fwd, recv) = bridge.stats().await;
@@ -77,13 +81,31 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         Vec::new()
     };
 
+    // #1299: `enabled` mirrors whether a transport server is actually
+    // running — not the `mesh.enabled` config flag, which only states
+    // intent (it stays false here only when the daemon was started with
+    // mesh off, which is exactly the reported case).
+    let server_running = shared.mesh_server().is_some();
+    let enabled = server_running;
+    // Never advertise an unbound socket as listening: without a live
+    // server the configured bind/port describe intent, not a socket.
+    let (bind_addr, listen_port) = match shared.mesh_server() {
+        Some(srv) => (
+            Some(srv.local_addr.ip().to_string()),
+            Some(srv.local_addr.port()),
+        ),
+        None => (None, None),
+    };
+
     let status = MeshStatus {
-        enabled: cfg.enabled,
+        enabled,
         node_id,
         node_urn,
         alias,
-        bind_addr: cfg.bind_addr,
-        listen_port: cfg.listen_port,
+        bind_addr,
+        listen_port,
+        server_running,
+        discovery_running,
         active_peer_count,
         pending_consent_count,
         pinned_peer_count,
@@ -164,13 +186,19 @@ pub(crate) async fn scm_mesh_scan(
     timeout_ms: Option<u64>,
 ) {
     let should_probe = probe.unwrap_or(true);
-    let (discovered, rejections) = if let Some(disc) = shared.mesh_discovery() {
+    // #1299: distinguish "discovery is not running" from "discovery ran
+    // and found nothing" — an empty scan must never again read as proof
+    // that the subnet was actually scanned.
+    let (discovered, rejections, discovery_state) = if let Some(disc) = shared.mesh_discovery() {
         (
             disc.scan_with_probe(should_probe, timeout_ms).await,
             disc.list_rejections().await,
+            "available",
         )
+    } else if shared.config().mesh.enabled {
+        (Vec::new(), Vec::new(), "unavailable")
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), "disabled")
     };
 
     let mut guard = writer.lock().await;
@@ -178,7 +206,12 @@ pub(crate) async fn scm_mesh_scan(
         guard
             .send_response(
                 id,
-                json!({ "discovered": discovered, "rejections": rejections }),
+                json!({
+                    "discovered": discovered,
+                    "rejections": rejections,
+                    "discovery_state": discovery_state,
+                    "mesh_enabled": discovery_state != "disabled",
+                }),
             )
             .await,
     );

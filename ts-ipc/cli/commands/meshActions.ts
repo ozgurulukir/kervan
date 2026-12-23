@@ -56,9 +56,19 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
   console.log(
     `  ${BOLD}Node URN:${RESET}         ${FG_GRAY}${res.node_urn}${RESET}`,
   );
-  console.log(
-    `  ${BOLD}Listen Socket:${RESET}    ${res.bind_addr}:${res.listen_port}`,
-  );
+  // #1299: never advertise an unbound socket as listening.
+  const serverRunning =
+    res.server_running ?? (res.enabled && res.listen_port !== undefined);
+  if (!serverRunning) {
+    console.log(
+      `  ${BOLD}Mesh:${RESET}             ${FG_YELLOW}disabled${RESET} ${DIM}(mesh.enabled=false in ~/.kervan/config.json — no listener bound)${RESET}`,
+    );
+    console.log(`  ${BOLD}Listen Socket:${RESET}    ${DIM}(unbound)${RESET}`);
+  } else {
+    console.log(
+      `  ${BOLD}Listen Socket:${RESET}    ${res.bind_addr}:${res.listen_port}`,
+    );
+  }
   console.log(
     `  ${BOLD}Active Peers:${RESET}     ${FG_GREEN}${res.active_peer_count}${RESET} connected`,
   );
@@ -179,6 +189,30 @@ export async function handleMeshScan(
 
   const discovered = normalizeMeshDiscovered(res);
   const rejections = normalizeMeshRejections(res);
+  // #1299: "discovery not running" must never read as an empty scan.
+  const discoveryState = Array.isArray(res) ? undefined : res?.discovery_state;
+  if (discoveryState === "disabled") {
+    console.log(
+      `\n${FG_YELLOW}Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.${RESET}`,
+    );
+    console.log(
+      `${DIM}Set mesh.enabled=true in ~/.kervan/config.json and restart the daemon, then scan again.${RESET}`,
+    );
+    logBeaconRejections(rejections, "Rejected Discovery Beacons");
+    console.log();
+    return;
+  }
+  if (discoveryState === "unavailable") {
+    console.log(
+      `\n${FG_YELLOW}Mesh discovery is unavailable in this daemon — the discovery service is not running.${RESET}`,
+    );
+    console.log(
+      `${DIM}Check mesh.discovery_enabled / mesh.discovery_mode in ~/.kervan/config.json and restart the daemon.${RESET}`,
+    );
+    logBeaconRejections(rejections, "Rejected Discovery Beacons");
+    console.log();
+    return;
+  }
   if (discovered.length === 0) {
     console.log(`\n${DIM}No active peers discovered on local subnet.${RESET}`);
     logBeaconRejections(rejections, "Rejected Discovery Beacons");
@@ -271,6 +305,9 @@ export async function handleMeshPair(
         `  ${BOLD}Node ID:${RESET}  ${res.peer.node_id}\n`,
     );
   } else if (res.status === "pending_consent" && res.candidate_peer) {
+    // #1300: the daemon only returns pending_consent from the live-server
+    // path, where the candidate was actually recorded at the Consent
+    // Gate — so the approve/reject lines below are always actionable.
     console.log(
       `\n${FG_YELLOW}${BOLD}Mesh Pairing Quarantined at Consent Gate${RESET}\n` +
         `  ${BOLD}Candidate:${RESET} ${FG_CYAN}${sanitizeAlias(sanitizeTerminalText(res.candidate_peer.alias))}${RESET} (${res.candidate_peer.node_urn})\n` +
