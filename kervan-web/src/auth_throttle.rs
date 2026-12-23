@@ -4,7 +4,7 @@
 //! short exponential delay; after `lockout_after` guesses it buys a long
 //! lockout. The clock is injected so tests prove the schedule without sleeping.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 pub struct AuthThrottleOptions {
@@ -40,10 +40,15 @@ pub struct ThrottleDecision {
     pub retry_after_ms: u64,
 }
 
+struct ThrottleState {
+    records: HashMap<String, FailureRecord>,
+    lru: BTreeSet<(u64, String)>,
+}
+
 pub struct AuthThrottle {
     options: AuthThrottleOptions,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
-    records: Mutex<HashMap<String, FailureRecord>>,
+    state: Mutex<ThrottleState>,
 }
 
 impl Default for AuthThrottle {
@@ -70,7 +75,10 @@ impl AuthThrottle {
         Self {
             options,
             now,
-            records: Mutex::new(HashMap::new()),
+            state: Mutex::new(ThrottleState {
+                records: HashMap::new(),
+                lru: BTreeSet::new(),
+            }),
         }
     }
 
@@ -80,8 +88,8 @@ impl AuthThrottle {
 
     pub fn admit(&self, key: Option<&str>, at: Option<u64>) -> ThrottleDecision {
         let at = self.at(at);
-        let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        match records.get(key.unwrap_or("unknown")) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match state.records.get(key.unwrap_or("unknown")) {
             Some(record) if at < record.blocked_until => ThrottleDecision {
                 allowed: false,
                 retry_after_ms: record.blocked_until - at,
@@ -96,8 +104,9 @@ impl AuthThrottle {
     pub fn record_failure(&self, key: Option<&str>, at: Option<u64>) {
         let at = self.at(at);
         let key = key.unwrap_or("unknown").to_owned();
-        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let failures = records.get(&key).map_or(0, |record| record.failures) + 1;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = state.records.get(&key).copied();
+        let failures = prev.map_or(0, |record| record.failures) + 1;
         let blocked_until = if failures >= self.options.lockout_after {
             at.saturating_add(self.options.lockout_ms)
         } else {
@@ -109,7 +118,17 @@ impl AuthThrottle {
                 .min(self.options.max_delay_ms);
             at.saturating_add(delay)
         };
-        records.insert(
+        match prev {
+            Some(old) if old.last_seen == at => {}
+            Some(old) => {
+                state.lru.remove(&(old.last_seen, key.clone()));
+                state.lru.insert((at, key.clone()));
+            }
+            None => {
+                state.lru.insert((at, key.clone()));
+            }
+        }
+        state.records.insert(
             key,
             FailureRecord {
                 failures,
@@ -117,32 +136,33 @@ impl AuthThrottle {
                 last_seen: at,
             },
         );
-        self.trim(&mut records);
+        self.trim(&mut state);
     }
 
     pub fn record_success(&self, key: Option<&str>) {
-        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        records.remove(key.unwrap_or("unknown"));
+        let key = key.unwrap_or("unknown");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(removed) = state.records.remove(key) {
+            state.lru.remove(&(removed.last_seen, key.to_owned()));
+        }
     }
 
     pub fn size(&self) -> usize {
-        self.records.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .records
+            .len()
     }
 
     /// A flood of distinct source addresses must not grow the map forever.
-    /// The least recently seen client is evicted first.
-    fn trim(&self, records: &mut HashMap<String, FailureRecord>) {
-        while records.len() > self.options.capacity {
-            let oldest = records
-                .iter()
-                .min_by_key(|(_, record)| record.last_seen)
-                .map(|(key, _)| key.clone());
-            match oldest {
-                Some(key) => {
-                    records.remove(&key);
-                }
-                None => break,
-            }
+    /// The least recently seen client is evicted first; ties break on key.
+    fn trim(&self, state: &mut ThrottleState) {
+        while state.records.len() > self.options.capacity {
+            let Some((_, key)) = state.lru.pop_first() else {
+                break;
+            };
+            state.records.remove(&key);
         }
     }
 }

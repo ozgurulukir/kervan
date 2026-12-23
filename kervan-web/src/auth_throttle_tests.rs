@@ -72,3 +72,85 @@ fn default_clock_is_used_when_time_is_not_injected() {
     let decision = throttle.admit(Some("ip"), None);
     assert_eq!(decision.retry_after_ms, 1_000);
 }
+
+fn assert_state_in_sync(throttle: &AuthThrottle) {
+    let state = throttle.state.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(state.records.len(), state.lru.len());
+}
+
+#[test]
+fn flood_beyond_default_capacity_evicts_least_recently_seen() {
+    let opts = AuthThrottleOptions {
+        base_delay_ms: 10_000,
+        max_delay_ms: 30_000,
+        lockout_after: 8,
+        lockout_ms: 60_000,
+        capacity: 512,
+    };
+    let throttle = AuthThrottle::with_clock(opts, Arc::new(|| 0));
+    for i in 0..1_024u64 {
+        let key = format!("client-{i}");
+        throttle.record_failure(Some(&key), Some(i));
+    }
+    assert_eq!(throttle.size(), 512);
+    assert_state_in_sync(&throttle);
+    for i in 0..512u64 {
+        let key = format!("client-{i}");
+        assert!(throttle.admit(Some(&key), Some(1_024)).allowed);
+    }
+    for i in 512..1_024u64 {
+        let key = format!("client-{i}");
+        assert!(!throttle.admit(Some(&key), Some(1_024)).allowed);
+    }
+}
+
+#[test]
+fn equal_timestamp_ties_break_deterministically_on_key() {
+    let throttle = AuthThrottle::with_clock(options(), Arc::new(|| 0));
+    throttle.record_failure(Some("b"), Some(10));
+    throttle.record_failure(Some("a"), Some(10));
+    throttle.record_failure(Some("c"), Some(10));
+    assert_eq!(throttle.size(), 2);
+    assert_state_in_sync(&throttle);
+    // "a" sorts before "b" and "c" on equal timestamps, so "a" is evicted.
+    assert!(throttle.admit(Some("a"), Some(11)).allowed);
+    assert!(!throttle.admit(Some("b"), Some(11)).allowed);
+    assert!(!throttle.admit(Some("c"), Some(11)).allowed);
+}
+
+#[test]
+fn updating_existing_client_refreshes_recency() {
+    let mut opts = options();
+    opts.lockout_after = 10;
+    let throttle = AuthThrottle::with_clock(opts, Arc::new(|| 0));
+    throttle.record_failure(Some("a"), Some(0));
+    throttle.record_failure(Some("b"), Some(1));
+    // Refresh "a" so "b" becomes least recently seen.
+    throttle.record_failure(Some("a"), Some(2));
+    throttle.record_failure(Some("c"), Some(3));
+    assert_eq!(throttle.size(), 2);
+    assert_state_in_sync(&throttle);
+    assert!(throttle.admit(Some("b"), Some(4)).allowed);
+    assert!(!throttle.admit(Some("a"), Some(4)).allowed);
+    assert!(!throttle.admit(Some("c"), Some(4)).allowed);
+}
+
+#[test]
+fn record_success_keeps_records_and_lru_in_sync() {
+    let mut opts = options();
+    opts.capacity = 3;
+    let throttle = AuthThrottle::with_clock(opts, Arc::new(|| 0));
+    throttle.record_failure(Some("a"), Some(0));
+    throttle.record_failure(Some("b"), Some(1));
+    throttle.record_failure(Some("c"), Some(2));
+    throttle.record_success(Some("b"));
+    assert_eq!(throttle.size(), 2);
+    assert_state_in_sync(&throttle);
+    throttle.record_failure(Some("d"), Some(3));
+    assert_eq!(throttle.size(), 3);
+    assert!(!throttle.admit(Some("a"), Some(4)).allowed);
+    throttle.record_failure(Some("e"), Some(4));
+    assert_eq!(throttle.size(), 3);
+    assert!(throttle.admit(Some("a"), Some(5)).allowed);
+    assert_state_in_sync(&throttle);
+}
