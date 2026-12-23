@@ -186,7 +186,6 @@ impl UnifiedSearchTool {
         let local_scored = store
             .search_scored(query, cat_filter.clone(), incident_only, limit * 2)
             .await;
-
         let mut all_hits = Vec::new();
         let mut local_ids = Vec::new();
 

@@ -60,7 +60,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1425,
+    "max": 1403,
     "reason": "shared instruction_candidate_paths extraction for stat signature (#1143)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
@@ -120,11 +120,11 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/projection/mod.rs": {
-    "max": 956,
+    "max": 955,
     "reason": "Per-URN seq-aware event application, downstream invalidation on externally folded hash changes, and three hermetic projection regression tests (#1188)"
   },
   "kervan-core/src/engine/catalog/search/bm25.rs": {
-    "max": 336,
+    "max": 332,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
@@ -144,7 +144,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 600,
+    "max": 597,
     "reason": "log unparseable persisted schedules once at load/boot (#1305)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
@@ -172,7 +172,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/spec.rs": {
-    "max": 769,
+    "max": 753,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/fixture_dispatch.rs": {
@@ -204,7 +204,7 @@
     "reason": "fractional decay with idempotent recency anchor advancement (#1246)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
-    "max": 793,
+    "max": 782,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/store.rs": {
@@ -228,7 +228,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2841,
+    "max": 2838,
     "reason": "stat-signature cache cell replacing Option<String> instruction cache (#1143)"
   },
   "kervan-core/src/engine/query_loop.rs": {
@@ -240,7 +240,7 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/security.rs": {
-    "max": 1558,
+    "max": 1327,
     "reason": "shell usage module wiring (#886)"
   },
   "kervan-core/src/engine/session_memory.rs": {
@@ -256,11 +256,11 @@
     "reason": "session_kind cron/wake classification (#1106) + tui keep-for-history note (#1081)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1519,
+    "max": 1518,
     "reason": "hermetic instructions loader in the test engine helper (#1098)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
-    "max": 736,
+    "max": 735,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
@@ -280,7 +280,7 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5097,
+    "max": 5094,
     "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
   },
   "kervan-core/src/engine/team/manager.rs": {
@@ -304,7 +304,7 @@
     "reason": "exact subagent_task wire key-set pin lands in the round-trip test (#958)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
-    "max": 1746,
+    "max": 1732,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/team/shared_state.rs": {
@@ -364,7 +364,7 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/wake.rs": {
-    "max": 983,
+    "max": 982,
     "reason": "wake guard-skip feed emit (#1104) + HISTORY_RESULT_SNIPPET_CHARS prompt teaching (#1103)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
@@ -396,7 +396,7 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1821,
+    "max": 1820,
     "reason": "install the configured exact-secret scrubber on the daemon search engine (#1187)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -540,7 +540,7 @@
     "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/skills_cli.rs": {
-    "max": 764,
+    "max": 763,
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/skills_install.rs": {
@@ -552,7 +552,7 @@
     "reason": "Shell alias advertised on every platform and matched in policy (#870)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
-    "max": 536,
+    "max": 535,
     "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
@@ -596,7 +596,7 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2611,
+    "max": 2610,
     "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
@@ -624,7 +624,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2531,
+    "max": 2530,
     "reason": "headless temp-scratch admission test and actionable boundary denial messages (#1082 #1087)"
   },
   "kervan-core/src/tools/trait_def.rs": {
@@ -632,7 +632,7 @@
     "reason": "write-boundary remedy names the default temp scratch boundary (#1082)"
   },
   "kervan-core/src/trust_cli.rs": {
-    "max": 378,
+    "max": 371,
     "reason": "print parsed target on revoke not-found with regression test (#1308)"
   },
   "kervan-core/src/trust_gate.rs": {
