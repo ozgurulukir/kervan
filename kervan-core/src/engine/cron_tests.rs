@@ -260,3 +260,67 @@ fn claim_run_slot_prevents_overlapping_runs() {
         "slot released after the run ends"
     );
 }
+
+/// #1305: a persisted enabled job with an unparseable schedule (`every 10`
+/// has no unit) is reported once at load; valid and disabled jobs are not.
+/// The detection runs on the loaded state in `CronManager::new_with_path`,
+/// so reloading the tempdir file exercises the boot path.
+#[tokio::test]
+async fn unparseable_persisted_schedule_is_reported_once_at_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cron.json");
+    let bad = CronJob {
+        id: "bad-1".to_string(),
+        name: "broken".to_string(),
+        prompt: "p".to_string(),
+        schedule: "every 10".to_string(),
+        cwd: Some("/tmp".to_string()),
+        enabled: true,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        last_run: None,
+        last_result: None,
+    };
+    let good = CronJob {
+        id: "good-1".to_string(),
+        name: "fine".to_string(),
+        prompt: "p".to_string(),
+        schedule: "every 1h".to_string(),
+        cwd: Some("/tmp".to_string()),
+        enabled: true,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        last_run: None,
+        last_result: None,
+    };
+    let disabled_bad = CronJob {
+        id: "off-1".to_string(),
+        name: "off".to_string(),
+        prompt: "p".to_string(),
+        schedule: "every 10".to_string(),
+        cwd: Some("/tmp".to_string()),
+        enabled: false,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        last_run: None,
+        last_result: None,
+    };
+    std::fs::write(
+        &path,
+        serde_json::to_string(&[bad, good, disabled_bad]).unwrap(),
+    )
+    .unwrap();
+
+    // Reloading from disk is the load/boot path: `new_with_path` logs each
+    // unparseable enabled schedule once (visible in test logs as a warn with
+    // the job id and the raw `every 10` schedule).
+    let manager = CronManager::new_with_path(path);
+    let jobs = manager.jobs.lock().await.clone();
+    assert_eq!(jobs.len(), 3);
+    let reported: Vec<&str> = unparseable_schedules(&jobs)
+        .iter()
+        .map(|j| j.id.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        ["bad-1"],
+        "only the enabled broken job is reported"
+    );
+}
