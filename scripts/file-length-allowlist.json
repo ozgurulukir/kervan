@@ -24,12 +24,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.ps1": {
-    "max": 425,
-    "reason": "Build and install the Rust kervan-web binary on Windows (#1235)"
+    "max": 430,
+    "reason": "kervan-web.cmd wrapper pins KERVAN_WEB_DEFAULT_ROOTS (#1298)"
   },
   "install.sh": {
-    "max": 356,
-    "reason": "Install the Rust kervan-web binary and retire the tsx launcher (#1235)"
+    "max": 370,
+    "reason": "rm -f before the kervan-web wrapper heredoc so a pre-existing bin symlink cannot brick the installed binary on upgrade (PR #1310 review B1, #1298)"
   },
   "kervan-core/src/api/error_scrub.rs": {
     "max": 311,

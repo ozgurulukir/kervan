@@ -3,7 +3,11 @@
 //!
 //! A compiled binary does not load source modules at runtime, so a newer
 //! `src/*.rs` file means the running binary predates the source: the warning
-//! asks for a rebuild and restart rather than a restart alone.
+//! asks for a rebuild and restart rather than a restart alone. On installs
+//! there is no checkout to watch (#1297), so the deployed artifacts are
+//! watched too: the running executable and the served UI bundle. A deployed
+//! file replaced after `started_at` means this process holds the old bytes
+//! (binary) or may serve a stale bundle, and only a restart picks it up.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fs;
@@ -11,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub const STALENESS_INTERVAL: Duration = Duration::from_secs(60);
+/// Cap on files named in a staleness warning before the rest fold into a count.
 pub const MAX_NAMED_FILES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -74,70 +79,46 @@ fn walk(dir: &Path, started_at: SystemTime, found: &mut Vec<PathBuf>) {
     }
 }
 
-pub fn staleness_warning(src_dir: &Path, newer: &[PathBuf], started_at: SystemTime) -> String {
-    let names: Vec<String> = newer
-        .iter()
-        .take(MAX_NAMED_FILES)
-        .map(|path| {
-            path.strip_prefix(src_dir)
-                .unwrap_or(path)
-                .display()
-                .to_string()
-        })
-        .collect();
-    let rest = newer.len() - names.len();
-    let more = if rest > 0 {
-        format!(" (+{rest} more)")
-    } else {
-        String::new()
-    };
-    format!(
-        "STALE GATEWAY: {} src module(s) newer than this process (started {}): {}{}. \
-         Rebuild and restart kervan-web to pick them up.",
-        newer.len(),
-        iso8601(started_at),
-        names.join(", "),
-        more
-    )
+/// Mtime of `path`, or `None` when missing/unreadable. The staleness cause
+/// carries the exe mtime so a *second* replacement under a still-running
+/// process changes the signature and re-warns (M1, PR #1310 review).
+pub fn modified_at(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-/// Debounces the warning by the newer-file set: a changed set warns once, an
-/// unchanged set stays quiet, and an empty set is never announced.
-pub struct StalenessWatch {
-    src_dir: PathBuf,
-    started_at: SystemTime,
-    signature: Option<String>,
-}
-
-impl StalenessWatch {
-    pub fn new(src_dir: PathBuf, started_at: SystemTime) -> Self {
-        Self {
-            src_dir,
-            started_at,
-            signature: None,
+/// Newest mtime under `dir` (any file, recursive), or `None` when the tree
+/// is absent or holds no file. Pure helper so the UI-assets cause is
+/// fixture-testable without a running server.
+pub fn newest_mtime_under(dir: &Path) -> Option<SystemTime> {
+    let mut newest: Option<SystemTime> = None;
+    fn visit(dir: &Path, newest: &mut Option<SystemTime>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                visit(&path, newest);
+            } else if kind.is_file() {
+                let modified = entry.metadata().and_then(|meta| meta.modified());
+                if let Ok(modified) = modified {
+                    if newest.is_none_or(|current| modified > current) {
+                        *newest = Some(modified);
+                    }
+                }
+            }
         }
     }
-
-    pub fn check(&mut self) -> Option<String> {
-        let newer = newer_sources(&self.src_dir, self.started_at);
-        if newer.is_empty() {
-            // Forget the last set: the same sources can become newer again and
-            // must warn again instead of being debounced forever (#1254 review).
-            self.signature = None;
-            return None;
-        }
-        let signature = newer
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\0");
-        if self.signature.as_deref() == Some(signature.as_str()) {
-            return None;
-        }
-        self.signature = Some(signature);
-        Some(staleness_warning(&self.src_dir, &newer, self.started_at))
-    }
+    visit(dir, &mut newest);
+    newest
 }
+
+pub use crate::staleness_watch::{
+    detect_stale_causes, watch_roots_line, StaleCause, StalenessWatch,
+};
 
 #[cfg(test)]
 #[path = "identity_tests.rs"]

@@ -106,8 +106,22 @@ fi
 WEB_BIN="$SCRIPT_DIR/kervan-core/target/release/kervan-web"
 [ -x "$WEB_BIN" ] || { echo "error: kervan-web binary missing; run: cargo build --release --locked -p kervan-web" >&2; exit 1; }
 bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
-rm -f "$BIN_DIR/kervan-web" && ln -sf "$INSTALL_DIR/bin/kervan-web" "$BIN_DIR/kervan-web"
-echo "✓ Rust binary kervan-web → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-web"
+# #1298: the launcher-default rung was dead on installs (bare binary, no env),
+# so a fresh install fell through to the launch cwd — which can sit inside
+# the state root. A tiny wrapper pins the rung to the operator home without
+# overriding an explicit operator setting. `exec` keeps PID/signal semantics
+# (`current_exe` still resolves to the real binary for the #1297 watch).
+# A pre-#1298 install left this path as a symlink to the real binary;
+# `>` would follow it and overwrite the binary with the wrapper text,
+# bricking every later invocation in an exec loop (PR #1310 review B1).
+rm -f "$BIN_DIR/kervan-web"
+cat > "$BIN_DIR/kervan-web" << EOF
+#!/bin/sh
+export KERVAN_WEB_DEFAULT_ROOTS="\${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"
+exec "$INSTALL_DIR/bin/kervan-web" "\$@"
+EOF
+chmod 0755 "$BIN_DIR/kervan-web"
+echo "✓ Rust binary kervan-web → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-web (wrapper)"
 
 if [ -d "$SCRIPT_DIR/ui/dist" ]; then
   UI_DEST="$INSTALL_DIR/web/ui"

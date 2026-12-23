@@ -44,7 +44,18 @@ async fn main() -> ExitCode {
     tracing::info!("{}", identity.line());
 
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut watch = identity::StalenessWatch::new(src_dir, identity.started_at);
+    // #1297: installs have no checkout, so also watch the deployed artifacts
+    // (this executable, the resolved UI dir) — the only staleness signals an
+    // installed gateway has. `current_exe` failure is quiet (source-only).
+    let exe = std::env::current_exe().ok();
+    let ui_dir = static_serve::resolve_ui_dir();
+    let mut watch = identity::StalenessWatch::with_artifacts(
+        src_dir,
+        identity.started_at,
+        exe,
+        Some(ui_dir.clone()),
+    );
+    tracing::info!("{}", watch.watch_roots_line());
     if let Some(warning) = watch.check() {
         tracing::warn!("{warning}");
     }
@@ -83,26 +94,25 @@ async fn main() -> ExitCode {
         .map(|web| web.allowed_roots)
         .unwrap_or_default();
     let declared_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let allowed_roots = kervan_web::workspace_roots::resolve_gateway_roots(
+    // #1298: the resolver reports which ladder rung won (_source=..._) so a
+    // fresh install falling through to cwd/home-substituted is visible.
+    let (allowed_roots, roots_source) = kervan_web::workspace_roots::resolve_gateway_roots(
         &args,
         &config_roots,
         &declared_cwd,
         &|message| tracing::warn!("[web] {message}"),
     );
     tracing::info!(
-        "[web] Allowed workspace roots: {}",
+        "[web] Allowed workspace roots: {} (source={})",
         allowed_roots
             .iter()
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        roots_source.as_str()
     );
-    let state = GatewayState::new(
-        Some(expected_token),
-        Some(options.host.clone()),
-        static_serve::resolve_ui_dir(),
-    )
-    .with_allowed_roots(allowed_roots);
+    let state = GatewayState::new(Some(expected_token), Some(options.host.clone()), ui_dir)
+        .with_allowed_roots(allowed_roots);
     let connections = server::Connections::default();
     let router = server::router_with_connections(state, guard.clone(), connections.clone());
     match server::serve_with_state(listener, guard, router, connections).await {

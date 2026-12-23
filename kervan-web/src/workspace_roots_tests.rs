@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    canonicalize_path, is_allowed_workspace, is_sensitive_workspace, is_within_root,
-    outside_roots_frame_message, parse_allowed_roots_flag, resolve_allowed_roots, split_csv,
-    ResolveAllowedRootsInput, ALLOWED_ROOTS_ENV, DEFAULT_ROOTS_ENV,
+    canonicalize_path, fallback_cwd_unusable, is_allowed_workspace, is_sensitive_workspace,
+    is_within_root, outside_roots_frame_message, parse_allowed_roots_flag, resolve_allowed_roots,
+    split_csv, ResolveAllowedRootsInput, RootsSource, ALLOWED_ROOTS_ENV, DEFAULT_ROOTS_ENV,
 };
 
 fn scratch() -> tempfile::TempDir {
@@ -67,9 +67,12 @@ fn resolution_follows_cli_env_config_default_then_fallback() {
                     config_roots: cfg_r,
                     launcher_default_raw: def_r,
                     fallback_cwd: &fallback,
+                    home: None,
+                    state_root: None,
                 },
                 &noop,
             )
+            .0
         };
 
     let cli_s = cli.to_string_lossy().to_string();
@@ -103,6 +106,49 @@ fn resolution_follows_cli_env_config_default_then_fallback() {
 }
 
 #[test]
+fn blank_config_roots_fall_through_instead_of_tagging_source_config() {
+    // M3 (PR #1310 review): config entries that are all blank filter to
+    // zero candidates, so the rung must not claim `source=config`; the
+    // ladder falls through to the next rung.
+    let dir = scratch();
+    let default = mkdir(dir.path(), "default");
+    let fallback = mkdir(dir.path(), "fallback");
+    let blank_cfg = ["".to_string(), "   ".to_string()];
+    let def_s = default.to_string_lossy().to_string();
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &blank_cfg,
+            launcher_default_raw: Some(&def_s),
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &|_| {},
+    );
+    assert_eq!(roots, vec![canon(&default)]);
+    assert_eq!(source, RootsSource::LauncherDefault);
+
+    // With no later rung either, the guarded cwd fallback answers — still
+    // not `config`.
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &blank_cfg,
+            launcher_default_raw: None,
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &|_| {},
+    );
+    assert_eq!(roots, vec![canon(&fallback)]);
+    assert_eq!(source, RootsSource::Cwd);
+}
+
+#[test]
 fn unusable_entries_are_dropped_and_nonexistent_paths_fail_closed() {
     let dir = scratch();
     let real = mkdir(dir.path(), "real");
@@ -113,13 +159,15 @@ fn unusable_entries_are_dropped_and_nonexistent_paths_fail_closed() {
         real.display(),
         dir.path().join("missing").display()
     );
-    let roots = resolve_allowed_roots(
+    let (roots, _) = resolve_allowed_roots(
         &ResolveAllowedRootsInput {
             cli_roots: Some(&raw),
             env_raw: None,
             config_roots: &[],
             launcher_default_raw: None,
             fallback_cwd: dir.path(),
+            home: None,
+            state_root: None,
         },
         &warn,
     );
@@ -199,4 +247,77 @@ fn refusal_frame_names_effective_roots_never_the_client_cwd() {
     assert!(message.contains(ALLOWED_ROOTS_ENV));
     assert!(message.contains("web.allowed_roots"));
     assert!(outside_roots_frame_message(&[]).contains("(none set)"));
+}
+
+#[test]
+fn cwd_inside_state_root_is_replaced_by_home_with_source_tag() {
+    let dir = scratch();
+    let state = mkdir(dir.path(), "state");
+    let cwd_inside = mkdir(&state, "launch");
+    let home = mkdir(dir.path(), "home");
+    let warnings = std::cell::RefCell::new(Vec::new());
+    let warn = |m: &str| warnings.borrow_mut().push(m.to_owned());
+    assert!(fallback_cwd_unusable(&cwd_inside, Some(&canon(&state))));
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &[],
+            launcher_default_raw: None,
+            fallback_cwd: &cwd_inside,
+            home: Some(home.clone()),
+            state_root: Some(canon(&state)),
+        },
+        &warn,
+    );
+    assert_eq!(roots, vec![canon(&home)]);
+    assert_eq!(source, RootsSource::HomeSubstituted);
+    assert_eq!(source.as_str(), "home-substituted");
+    assert!(
+        warnings.borrow().iter().any(|m| m.contains("substituting")),
+        "{:?}",
+        warnings.borrow()
+    );
+}
+
+#[test]
+fn normal_cwd_stays_cwd_and_launcher_default_still_wins() {
+    let dir = scratch();
+    let cwd = mkdir(dir.path(), "work");
+    let state = mkdir(dir.path(), "state");
+    let home = mkdir(dir.path(), "home");
+    let default = mkdir(dir.path(), "default");
+    let noop = |_: &str| {};
+    assert!(!fallback_cwd_unusable(&cwd, Some(&canon(&state))));
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &[],
+            launcher_default_raw: None,
+            fallback_cwd: &cwd,
+            home: Some(home.clone()),
+            state_root: Some(canon(&state)),
+        },
+        &noop,
+    );
+    assert_eq!(roots, vec![canon(&cwd)]);
+    assert_eq!(source.as_str(), "cwd");
+
+    // The launcher-default rung wins over the guarded cwd fallback (#1298):
+    // even an inside-state cwd is not consulted when the rung resolves.
+    let inside = mkdir(&state, "launch");
+    let def_s = default.to_string_lossy().to_string();
+    let input = ResolveAllowedRootsInput {
+        cli_roots: None,
+        env_raw: None,
+        config_roots: &[],
+        launcher_default_raw: Some(&def_s),
+        fallback_cwd: &inside,
+        home: Some(home.clone()),
+        state_root: Some(canon(&state)),
+    };
+    let (roots, source) = resolve_allowed_roots(&input, &noop);
+    assert_eq!(roots, vec![canon(&default)]);
+    assert_eq!(source.as_str(), "launcher-default");
 }

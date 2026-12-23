@@ -365,11 +365,16 @@ $launchers = @(
 foreach ($l in $launchers) {
     Write-CmdLauncher $l.Name ($envHeader + $l.Extra + "`ncall `"%KERVAN_HOME%\node_modules\.bin\tsx.cmd`" `"%KERVAN_HOME%\$($l.Entry)`" %*")
 }
-# #1235: the web gateway is the Rust binary in bin\, not a tsx launcher.
-$staleWebLauncher = Join-Path $binDir 'kervan-web.cmd'
-if (Test-Path $staleWebLauncher) {
-    Remove-Item $staleWebLauncher -Force
-}
+# #1298: the web gateway is the Rust binary in bin\ (#1235 retired the tsx
+# launcher), but a bare exe launch left KERVAN_WEB_DEFAULT_ROOTS unset, so
+# the launcher-default rung was dead and a fresh install fell through to the
+# launch cwd. Re-pin the knob in a thin .cmd wrapper (same exec shape as the
+# other launchers); an operator-set value still wins via `if not defined`.
+Write-CmdLauncher 'kervan-web' ($envHeader + @"
+
+if not defined KERVAN_WEB_DEFAULT_ROOTS set "KERVAN_WEB_DEFAULT_ROOTS=%USERPROFILE%"
+call "%KERVAN_HOME%\bin\kervan-web.exe" %*
+"@)
 
 # 8. Add $binDir to User PATH (idempotent)
 if (-not $NoPath) {

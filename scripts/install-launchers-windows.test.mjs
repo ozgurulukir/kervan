@@ -364,9 +364,22 @@ describe("install.ps1 self-contained destination (#930)", () => {
       fs.existsSync(path.join(fixture.home, "bin", "kervan-web.exe")),
       "the compiled kervan-web.exe was not installed into bin\\",
     );
+    // #1298: the .cmd surface is now the env-pinning wrapper for the Rust
+    // binary (the old tsx launcher it retired is gone either way).
+    const webCmd = path.join(fixture.bin, "kervan-web.cmd");
+    assert.ok(fs.existsSync(webCmd), "kervan-web.cmd wrapper missing");
+    const webCmdBody = fs.readFileSync(webCmd, "utf8");
     assert.ok(
-      !fs.existsSync(path.join(fixture.bin, "kervan-web.cmd")),
-      "a legacy kervan-web.cmd tsx launcher must not be generated",
+      webCmdBody.includes("KERVAN_WEB_DEFAULT_ROOTS=%USERPROFILE%"),
+      "wrapper must pin KERVAN_WEB_DEFAULT_ROOTS to %USERPROFILE%",
+    );
+    assert.ok(
+      webCmdBody.includes("kervan-web.exe"),
+      "wrapper must call the installed Rust binary",
+    );
+    assert.ok(
+      !webCmdBody.toLowerCase().includes("tsx"),
+      "wrapper must not resurrect the legacy tsx launcher",
     );
     assert.match(run.stdout, /✓ 5 entries resolve/);
     // The WhatsApp crypto patch ran from the copied tree.
