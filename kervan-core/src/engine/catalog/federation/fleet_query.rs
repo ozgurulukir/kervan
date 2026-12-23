@@ -106,6 +106,8 @@ use crate::engine::catalog::CatalogError;
 use super::FederatedCatalog;
 
 /// Upper bound on concurrent cross-project catalog/memory I/O operations.
+/// In `aggregate_fleet_status` this bound nests (8 projects × 8 freshness
+/// checks each), so up to 64 freshness checks can run concurrently.
 pub const FLEET_IO_CONCURRENCY: usize = 8;
 
 /// Query and aggregate fleet-wide deliverable status across all registered projects.
