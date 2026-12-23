@@ -325,7 +325,7 @@ mod tests {
             "/some/ws"
         );
         let sha = "a".repeat(64);
-        assert_eq!(parse_revoke_args(&[sha.clone()]).unwrap(), sha);
+        assert_eq!(parse_revoke_args(std::slice::from_ref(&sha)).unwrap(), sha);
         // Bare `-` is a positional, not a flag (is_flag_like excludes it).
         assert_eq!(parse_revoke_args(&["-".to_string()]).unwrap(), "-");
     }
