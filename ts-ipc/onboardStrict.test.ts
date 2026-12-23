@@ -2,8 +2,17 @@
 // interactive prompt (re-prompt on invalid input).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { parseOnboardArgs, promptContextWindow } from "./onboard.js";
+import {
+  OnboardEofError,
+  parseOnboardArgs,
+  promptContextWindow,
+  question,
+  runOnboard,
+} from "./onboard.js";
 import { parsePositiveInt } from "./cli/flagParser.js";
 
 describe("parsePositiveInt (#1308) — shared strict parser", () => {
@@ -124,5 +133,89 @@ describe("promptContextWindow re-prompts on invalid input (#1308)", () => {
     });
     const n = await promptContextWindow(32768, { input, output });
     assert.equal(n, 32768);
+  });
+});
+
+describe("OnboardEofError (#1318)", () => {
+  it("question() rejects with OnboardEofError on already-ended input", async () => {
+    const input = Readable.from([]);
+    input.resume();
+    await new Promise((r) => input.once("end", r));
+    const output = new Writable({
+      write(_c, _e, cb) {
+        cb();
+      },
+    });
+    await assert.rejects(
+      () => question("Model", "default", { input, output }),
+      (err: unknown) =>
+        err instanceof OnboardEofError && /EOF|Input closed/.test(err.message),
+    );
+  });
+
+  it("runOnboard prints a friendly line and returns 1 when interactive wizard hits EOF", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-onboard-"));
+    const origHome = process.env.KERVAN_HOME;
+    const origInTty = process.stdin.isTTY;
+    const origOutTty = process.stdout.isTTY;
+    const origErr = console.error;
+    const origLog = console.log;
+    const errors: string[] = [];
+    process.env.KERVAN_HOME = tmpHome;
+    Object.defineProperty(process.stdin, "isTTY", {
+      value: true,
+      configurable: true,
+    });
+    Object.defineProperty(process.stdout, "isTTY", {
+      value: true,
+      configurable: true,
+    });
+    console.error = (...a: unknown[]) => {
+      errors.push(a.join(" "));
+    };
+    console.log = () => {};
+    // Force an already-ended stdin check inside question().
+    const origEnded = Object.getOwnPropertyDescriptor(
+      process.stdin,
+      "readableEnded",
+    );
+    Object.defineProperty(process.stdin, "readableEnded", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      const code = await runOnboard([]);
+      assert.equal(code, 1);
+      assert.ok(
+        errors.some((l) => /Input closed/.test(l) && /kervan init/.test(l)),
+        `expected friendly EOF message, got: ${JSON.stringify(errors)}`,
+      );
+      assert.ok(
+        errors.every((l) => !/\n\s+at\s+/.test(l)),
+        `expected no stack trace, got: ${JSON.stringify(errors)}`,
+      );
+    } finally {
+      console.error = origErr;
+      console.log = origLog;
+      if (origHome === undefined) {
+        delete process.env.KERVAN_HOME;
+      } else {
+        process.env.KERVAN_HOME = origHome;
+      }
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      Object.defineProperty(process.stdin, "isTTY", {
+        value: origInTty,
+        configurable: true,
+      });
+      Object.defineProperty(process.stdout, "isTTY", {
+        value: origOutTty,
+        configurable: true,
+      });
+      if (origEnded) {
+        Object.defineProperty(process.stdin, "readableEnded", origEnded);
+      } else {
+        delete (process.stdin as { readableEnded?: boolean }).readableEnded;
+      }
+    }
   });
 });

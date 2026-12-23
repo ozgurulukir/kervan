@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   CANONICAL_COMMAND_REGISTRY,
+  extractBotMention,
   GatewayCommandBridge,
   isPrivilegedCommand,
   isRegisteredCommand,
@@ -58,6 +59,62 @@ describe("Gateway CommandBridge", () => {
     assert.equal(isRegisteredCommand("/tools"), true);
     assert.equal(isRegisteredCommand("/compact"), true);
     assert.equal(isRegisteredCommand("/unknown_foo"), false);
+  });
+
+  it("parseCommand matches shared Rust/TS parity vectors (#1316)", () => {
+    const path = new URL(
+      "../../kervan-web/tests/command_parity_vectors.json",
+      import.meta.url,
+    );
+    const vectors = JSON.parse(fs.readFileSync(path, "utf8")) as [
+      string,
+      string | null,
+      string | null,
+    ][];
+    assert.ok(vectors.length >= 15);
+    for (const [input, command, args] of vectors) {
+      assert.deepEqual(
+        parseCommand(input),
+        command === null ? null : { command, args: args ?? "" },
+        `input: ${JSON.stringify(input)}`,
+      );
+    }
+  });
+
+  it("extractBotMention extracts trailing @botname suffix (#1316)", () => {
+    assert.equal(extractBotMention("/model@kervan_bot gpt-oss"), "kervan_bot");
+    assert.equal(extractBotMention("/MODEL@Other_Bot"), "other_bot");
+    assert.equal(extractBotMention("/model@bot@other x"), "other");
+    assert.equal(extractBotMention("/model gpt-oss"), null);
+    assert.equal(extractBotMention("/model@"), null);
+    assert.equal(extractBotMention("/model@bot-x"), null);
+    assert.equal(extractBotMention("/@other_bot"), null);
+    assert.equal(extractBotMention("  /model@other_bot"), null);
+    assert.equal(extractBotMention("hello @other_bot"), null);
+  });
+
+  it("handleHistory rejects invalid counts instead of defaulting (#1315)", async () => {
+    const calls: unknown[] = [];
+    const bridge = new GatewayCommandBridge(
+      {
+        async request(method: string, params?: unknown) {
+          calls.push({ method, params });
+          return { messages: [] };
+        },
+      },
+      markdownFormatter,
+    );
+    for (const bad of ["5abc", "-3", "0", "2.0", "1e0"]) {
+      const out = await bridge.handleHistory(bad);
+      assert.match(out, /positive integer/i, bad);
+    }
+    assert.equal(calls.length, 0);
+    await bridge.handleHistory("");
+    await bridge.handleHistory("15");
+    assert.deepEqual(calls, [
+      { method: "talkTail", params: { count: 10 } },
+      { method: "talkTail", params: { count: 15 } },
+    ]);
   });
 
   it("isRegisteredCommand rejects Object.prototype keys (#752)", () => {

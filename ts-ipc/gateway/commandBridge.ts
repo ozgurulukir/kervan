@@ -64,6 +64,7 @@ import {
   handleGatewayShutdown,
 } from "./commands/session.js";
 import { handleGatewayTrust } from "./commands/trust.js";
+import { parsePositiveInt } from "../cli/flagParser.js";
 import {
   handleGatewayCatalogHistory,
   handleGatewayCatalogInspect,
@@ -152,6 +153,22 @@ export function parseCommand(
     command: name,
     args: wsIdx === -1 ? "" : trimmed.slice(wsIdx + 1).trim(),
   };
+}
+
+/**
+ * Extract a trailing `@botname` mention (lowercased) from a slash command
+ * token, or null if not a slash command or no valid `@[a-z0-9_]+` suffix.
+ * Telegram-only; the Rust web mirror does not address commands to a bot.
+ */
+export function extractBotMention(text: string): string | null {
+  if (!text || !text.startsWith("/")) return null;
+  const trimmed = text.trim();
+  const wsIdx = trimmed.search(/\s/);
+  const rawName = (
+    wsIdx === -1 ? trimmed : trimmed.slice(0, wsIdx)
+  ).toLowerCase();
+  const match = /@([a-z0-9_]+)$/.exec(rawName);
+  return match && match.index > 1 ? match[1] : null;
 }
 
 /**
@@ -461,7 +478,14 @@ export class GatewayCommandBridge {
   }
 
   async handleHistory(args = ""): Promise<string> {
-    const count = parseInt(args.trim(), 10) || 10;
+    const raw = args.trim();
+    const count = raw === "" ? 10 : parsePositiveInt(raw);
+    if (count === null) {
+      return this.formatError(
+        "Invalid count",
+        `Usage: ${this.formatter.code("/history [n]")} (positive integer)`,
+      );
+    }
     const result = await this.client.request("talkTail", { count });
     return this.formatHistory(result.messages);
   }

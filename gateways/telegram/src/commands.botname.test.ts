@@ -6,7 +6,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommand as sharedParseCommand } from "kervan-ipc/gateway";
-import { parseCommand } from "./commands.js";
+import {
+  extractBotMention,
+  isCommandForOtherBot,
+  parseCommand,
+} from "./commands.js";
 
 describe("telegram @botname strip (#1307)", () => {
   it("parseCommand resolves /model@botname to /model with args intact", () => {
@@ -44,4 +48,39 @@ describe("telegram @botname strip (#1307)", () => {
       assert.deepEqual(parseCommand(text), sharedParseCommand(text));
     });
   }
+});
+
+describe("telegram @botname filter (#1316)", () => {
+  it("extractBotMention returns the lowercased suffix or null", () => {
+    assert.equal(extractBotMention("/model@other_bot gpt-oss"), "other_bot");
+    assert.equal(extractBotMention("/MODEL@Kervan_Bot"), "kervan_bot");
+    assert.equal(extractBotMention("/model@bot@other x"), "other");
+    assert.equal(extractBotMention("/model gpt-oss"), null);
+    assert.equal(extractBotMention("/model@"), null);
+    assert.equal(extractBotMention("/model@bot-x"), null);
+    assert.equal(extractBotMention("/@other_bot"), null);
+    assert.equal(extractBotMention("  /model@other_bot"), null);
+    assert.equal(extractBotMention("hello @other_bot"), null);
+  });
+
+  it("ignores commands addressed to another bot and allows own or bare commands", () => {
+    assert.equal(
+      isCommandForOtherBot("/model@other_bot gpt-oss", "kervan_bot"),
+      true,
+    );
+    assert.equal(
+      isCommandForOtherBot("/model@KERVAN_BOT gpt-oss", "kervan_bot"),
+      false,
+    );
+    assert.equal(
+      isCommandForOtherBot("/model@kervan_bot", "KERVAN_BOT"),
+      false,
+    );
+    assert.equal(isCommandForOtherBot("/model gpt-oss", "kervan_bot"), false);
+    assert.equal(
+      isCommandForOtherBot("/model@other_bot gpt-oss", undefined),
+      false,
+    );
+    assert.equal(isCommandForOtherBot("hello world", "kervan_bot"), false);
+  });
 });

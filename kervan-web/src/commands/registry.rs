@@ -67,6 +67,25 @@ fn is_command_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
+/// Split a trailing `@[a-z0-9_]+` bot suffix from a lowercased command token
+/// (#1307, #1316). Lowercasing before the suffix scan mirrors TypeScript's
+/// `rawName.replace(/@[a-z0-9_]+$/, "")` (including Unicode case folds like
+/// U+212A Kelvin sign); a bare trailing `@` has no suffix and is kept.
+fn split_bot_suffix(name: &str) -> (String, Option<String>) {
+    let lowered = name.to_lowercase();
+    match lowered.rfind('@') {
+        Some(at)
+            if at + 1 < lowered.len()
+                && lowered[at + 1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            (lowered[..at].to_owned(), Some(lowered[at + 1..].to_owned()))
+        }
+        _ => (lowered, None),
+    }
+}
+
 /// Parse a message that starts with `/` into a lowercased command and trimmed
 /// arguments, or `None` when the text is not a slash command. Leading
 /// whitespace disqualifies it, as does a lone `/` with no command name.
@@ -87,26 +106,14 @@ pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     if name.is_empty() {
         return None;
     }
-    // Strip a trailing `@[A-Za-z0-9_]+` bot suffix (#1307), mirroring the TS
-    // lowercase-then-strip order: `name` is lowercased below, and the suffix
-    // scan accepts ASCII alphanumerics/underscore either way. A bare
-    // trailing `@` (no suffix chars) is kept, matching TS.
-    let stripped = match name.rfind('@') {
-        Some(at)
-            if at + 1 < name.len()
-                && name[at + 1..]
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-        {
-            &name[..at]
-        }
-        _ => name,
-    };
+    // Lowercase before stripping the trailing `@[a-z0-9_]+` suffix (#1307,
+    // #1316), mirroring TS `parseCommand`; a bare trailing `@` is kept.
+    let (stripped, _) = split_bot_suffix(name);
     if stripped.is_empty() {
         return None;
     }
     Some(ParsedCommand {
-        command: format!("/{}", stripped.to_lowercase()),
+        command: format!("/{stripped}"),
         args: args.to_owned(),
     })
 }

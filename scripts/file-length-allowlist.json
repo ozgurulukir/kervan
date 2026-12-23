@@ -8,8 +8,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1400,
-    "reason": "settle-hook bound, backstop suppression and turn-start cooperative bail (#1076, review fix)"
+    "max": 1404,
+    "reason": "filter commands addressed to another @botname before dispatch (#1316)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1267,
@@ -660,8 +660,8 @@
     "reason": "clamp oversize --limit, reject extra export destinations, accept inline flag-like values (#1296)"
   },
   "ts-ipc/cli/commands/meshActions.ts": {
-    "max": 334,
-    "reason": "distinguish mesh.enabled=false from discovery-only disabled in mesh scan (#1299)"
+    "max": 345,
+    "reason": "strict positive-int parsing for /mesh scan --timeout (#1315)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 456,
@@ -696,8 +696,8 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 852,
-    "reason": "shared tokenizer help text and strict flag parsing wiring (#1307, #1308)"
+    "max": 876,
+    "reason": "strict positive-int parsing for /history (#1315) and extractBotMention helper (#1316)"
   },
   "ts-ipc/gateway/turnRunner.ts": {
     "max": 311,
@@ -708,8 +708,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 845,
-    "reason": "remove both EOF listeners on question() settlement (#1311)"
+    "max": 868,
+    "reason": "strict positive-int provider menu (#1315) and OnboardEofError handling in runOnboard (#1318)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 398,

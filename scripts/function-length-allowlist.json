@@ -1,7 +1,7 @@
 {
   "gateways/telegram/src/gateway.ts::main": {
-    "max": 1172,
-    "reason": "settle token, backstop delivery and turn-start cooperative bail (#1076, review fix)"
+    "max": 1175,
+    "reason": "ignore commands addressed to another @botname (#1316)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 770,

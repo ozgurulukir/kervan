@@ -8,9 +8,12 @@
  */
 import {
   CANONICAL_COMMAND_REGISTRY,
+  extractBotMention,
   isRegisteredCommand as sharedIsRegisteredCommand,
   parseCommand as sharedParseCommand,
 } from "kervan-ipc/gateway";
+
+export { extractBotMention };
 
 export interface InitializeResult {
   capabilities: { tools: boolean; streaming: boolean; permissions: boolean };
@@ -90,6 +93,20 @@ export function parseCommand(
 
 export function isRegisteredCommand(text: string): boolean {
   return sharedIsRegisteredCommand(text, COMMAND_REGISTRY);
+}
+
+/**
+ * True when `text` is a slash command explicitly addressed to a different bot
+ * (`/model@other_bot` in a group chat). When `botUsername` is unknown, fail
+ * open so single-bot chats keep working.
+ */
+export function isCommandForOtherBot(
+  text: string,
+  botUsername: string | undefined,
+): boolean {
+  if (!botUsername) return false;
+  const mention = extractBotMention(text);
+  return mention !== null && mention !== botUsername.toLowerCase();
 }
 
 export interface TelegramMenuCommand {

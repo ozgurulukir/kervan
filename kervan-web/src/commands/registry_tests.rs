@@ -91,6 +91,8 @@ fn parse_command_strips_botname_suffix() {
         ("/model@ gpt-oss", "/model@", "gpt-oss"),
         // `@` mid-token with non-suffix chars after it is not stripped.
         ("/model@bot-x gpt-oss", "/model@bot-x", "gpt-oss"),
+        // U+212A Kelvin sign lowercases to ASCII 'k' before the suffix scan.
+        ("/model@Kervan", "/model", ""),
     ] {
         assert_eq!(
             parse_command(input),

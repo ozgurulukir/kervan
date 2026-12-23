@@ -1,0 +1,22 @@
+[
+  ["/model@kervan_bot gpt-oss", "/model", "gpt-oss"],
+  ["/model@kervan_bot", "/model", ""],
+  ["/MODEL@Other_Bot", "/model", ""],
+  ["/model@bot@other x", "/model@bot", "x"],
+  ["/model@Kervan", "/model", ""],
+  ["/model@", "/model@", ""],
+  ["/model@ gpt-oss", "/model@", "gpt-oss"],
+  ["/model@bot-x gpt-oss", "/model@bot-x", "gpt-oss"],
+  ["/@other_bot", null, null],
+  ["/@", "/@", ""],
+  ["  /tools", null, null],
+  ["not a command", null, null],
+  ["/", null, null],
+  ["/ args", null, null],
+  ["/model\ngpt-4o", "/model", "gpt-4o"],
+  ["/model﻿gpt-4o", "/model", "gpt-4o"],
+  ["/modelgpt-4o", "/modelgpt-4o", ""],
+  ["/task run some task", "/task", "run some task"],
+  ["/MODEL 日本語 🚀", "/model", "日本語 🚀"],
+  ["/model arg", "/model", "arg"]
+]

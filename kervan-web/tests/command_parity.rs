@@ -118,6 +118,27 @@ fn parser_whitespace_and_lone_slash_parity_with_typescript() {
     );
 }
 
+/// Shared parser vectors (#1316) consumed by both Rust `parse_command` here
+/// and TS `parseCommand` in `ts-ipc/gateway/commandBridge.test.ts`. A drift in
+/// either parser against the fixture fails that language's suite.
+#[test]
+fn parser_shared_vectors_match_typescript() {
+    use kervan_web::commands::parse_command;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/command_parity_vectors.json");
+    let raw = fs::read_to_string(&path).expect("read shared command parity vectors");
+    let vectors: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("parse vectors");
+    assert!(vectors.len() >= 15, "shared parity fixture too small");
+    for vector in vectors {
+        let input = vector[0].as_str().expect("vector input");
+        let expected_command = vector[1].as_str();
+        let expected_args = vector[2].as_str().unwrap_or("");
+        let actual = parse_command(input).map(|p| (p.command, p.args));
+        let expected = expected_command.map(|c| (c.to_owned(), expected_args.to_owned()));
+        assert_eq!(actual, expected, "input: {input:?}");
+    }
+}
+
 /// Read the `/...` strings out of `CANONICAL_COMMANDS`.
 fn parse_rust_registry(source: &str) -> BTreeSet<String> {
     let declaration = source

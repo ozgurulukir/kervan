@@ -16,6 +16,7 @@ import {
   sanitizeTerminalText,
 } from "../../sanitize.js";
 import type { CliContext } from "../types.js";
+import { parsePositiveInt } from "../flagParser.js";
 import type {
   BeaconRejectionSummary,
   MeshDiscoveredPeer,
@@ -174,8 +175,18 @@ export async function handleMeshScan(
 ): Promise<void> {
   const probe = !args.includes("--no-probe");
   const timeoutIdx = args.indexOf("--timeout");
-  const timeoutMs =
-    timeoutIdx >= 0 ? Number(args[timeoutIdx + 1]) || undefined : undefined;
+  let timeoutMs: number | undefined;
+  if (timeoutIdx >= 0) {
+    const raw = args[timeoutIdx + 1];
+    const parsed = raw !== undefined ? parsePositiveInt(raw) : null;
+    if (parsed === null) {
+      console.error(
+        `\n${FG_YELLOW}Usage: /mesh scan [--no-probe] [--timeout <ms>] (expected a positive integer)${RESET}\n`,
+      );
+      return;
+    }
+    timeoutMs = parsed;
+  }
   ctx.startSpinner(
     probe
       ? "Scanning local network for mesh peers (probing reachability)..."
