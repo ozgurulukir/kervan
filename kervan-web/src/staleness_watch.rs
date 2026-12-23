@@ -4,7 +4,7 @@
 //! the length ratchet. `identity` re-exports everything here, so existing
 //! `identity::*` paths (binary, tests) keep working unchanged.
 
-use crate::identity::{is_newer_than, iso8601, newer_sources, newest_mtime_under};
+use crate::identity::{iso8601, modified_at, newer_sources, newest_mtime_under};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -13,8 +13,10 @@ use std::time::SystemTime;
 pub enum StaleCause {
     /// `src/*.rs` newer than the process — only reachable from a checkout.
     Sources(Vec<PathBuf>),
-    /// The running executable file was replaced after boot (#1297).
-    Executable(PathBuf),
+    /// The running executable file was replaced after boot (#1297); carries
+    /// its mtime so a second replacement re-warns instead of matching the
+    /// debounced signature forever (M1, PR #1310 review).
+    Executable(PathBuf, SystemTime),
     /// A UI-bundle file is newer than the process (#1297); carries the
     /// newest such mtime so the warning can name *when* it changed.
     UiAssets { dir: PathBuf, newest: SystemTime },
@@ -26,7 +28,7 @@ impl StaleCause {
     fn describe(&self) -> String {
         match self {
             Self::Sources(newer) => {
-                // Name the modules (capped like `staleness_warning`) so the
+                // Name the modules (capped at `MAX_NAMED_FILES`) so the
                 // warning stays actionable without the legacy formatter.
                 let shown: Vec<String> = newer
                     .iter()
@@ -46,10 +48,11 @@ impl StaleCause {
                     more
                 )
             }
-            Self::Executable(exe) => {
+            Self::Executable(exe, modified) => {
                 format!(
-                    "executable {} was replaced after this process started",
-                    exe.display()
+                    "executable {} was replaced after this process started (modified {})",
+                    exe.display(),
+                    iso8601(*modified)
                 )
             }
             Self::UiAssets { dir, newest } => format!(
@@ -74,8 +77,10 @@ pub fn detect_stale_causes(
     if !newer.is_empty() {
         causes.push(StaleCause::Sources(newer));
     }
-    if let Some(exe) = exe.filter(|exe| is_newer_than(exe, started_at)) {
-        causes.push(StaleCause::Executable(exe.to_path_buf()));
+    if let Some(exe) = exe {
+        if let Some(modified) = modified_at(exe).filter(|m| *m > started_at) {
+            causes.push(StaleCause::Executable(exe.to_path_buf(), modified));
+        }
     }
     if let Some(ui_dir) = ui_dir {
         if let Some(newest) = newest_mtime_under(ui_dir) {
@@ -92,7 +97,8 @@ pub fn detect_stale_causes(
 
 /// Boot line naming every watch root and whether it resolved, so a missing
 /// checkout on an install reads as an expected state, not a silent gap
-/// (#1297). `resolved` roots are the canonical paths actually watched.
+/// (#1297). A root renders its path plain when it exists, `(absent)` when
+/// it does not; `src_dir` is the CARGO_MANIFEST_DIR join, not canonicalized.
 pub fn watch_roots_line(src_dir: &Path, exe: Option<&Path>, ui_dir: Option<&Path>) -> String {
     let render = |label: &str, root: Option<&Path>| match root {
         Some(root) if root.exists() => format!("{label}={}", root.display()),
@@ -184,21 +190,13 @@ impl StalenessWatch {
         );
         // Checkout builds can still act on the source signal: a restart
         // alone will not compile the newer modules, it needs a rebuild.
+        // `causes` already holds the scan (single tree walk per check).
         if causes
             .iter()
             .any(|cause| matches!(cause, StaleCause::Sources(_)))
         {
-            let newer = newer_sources(&self.src_dir, self.started_at);
-            warning.push_str(&format!(" {}", staleness_warning_tail(&newer)));
+            warning.push_str(" Rebuild and restart kervan-web to pick them up.");
         }
         Some(warning)
     }
-}
-
-/// The actionable tail of [`staleness_warning`], reused by
-/// [`StalenessWatch::check`] so a mixed-cause warning keeps both the
-/// deployed-artifact wording and the rebuild instruction.
-fn staleness_warning_tail(newer: &[PathBuf]) -> String {
-    let _ = newer;
-    "Rebuild and restart kervan-web to pick them up.".to_owned()
 }

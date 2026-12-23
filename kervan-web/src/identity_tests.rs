@@ -1,10 +1,9 @@
 use super::{
     detect_stale_causes, is_newer_than, iso8601, newer_sources, newest_mtime_under,
-    staleness_warning, watch_roots_line, BuildIdentity, StaleCause, StalenessWatch,
-    MAX_NAMED_FILES,
+    watch_roots_line, BuildIdentity, StaleCause, StalenessWatch, MAX_NAMED_FILES,
 };
 use std::fs::{self, File, FileTimes};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 fn started_at() -> SystemTime {
@@ -57,17 +56,26 @@ fn finds_only_newer_rust_sources_recursively_in_sorted_order() {
 #[test]
 fn warning_names_at_most_eight_files_and_folds_the_rest_into_a_count() {
     let dir = tempfile::tempdir().unwrap();
-    let newer: Vec<PathBuf> = (0..MAX_NAMED_FILES + 2)
-        .map(|index| dir.path().join(format!("{index:02}.rs")))
-        .collect();
-    let warning = staleness_warning(dir.path(), &newer, started_at());
-    assert!(warning.contains("STALE GATEWAY: 10 src module(s)"));
-    assert!(warning.contains("00.rs, 01.rs"));
-    assert!(warning.contains(" (+2 more)"));
-    assert!(warning.contains("Rebuild and restart kervan-web"));
-    assert!(!warning.contains("09.rs"));
+    for index in 0..MAX_NAMED_FILES + 2 {
+        stamp(
+            &dir.path().join(format!("{index:02}.rs")),
+            started_at() + Duration::from_secs(1),
+        );
+    }
+    let mut watch = StalenessWatch::new(dir.path().to_path_buf(), started_at());
+    let warning = watch.check().unwrap();
+    // The describe() rendering folded into the warning keeps the legacy cap:
+    // 8 named files, the rest as a count, both instructions present.
+    assert!(warning.contains("STALE GATEWAY:"), "{warning}");
+    assert!(warning.contains("10 src module(s)"), "{warning}");
+    assert!(warning.contains("/00.rs, "), "{warning}");
+    assert!(warning.contains(" (+2 more)"), "{warning}");
+    assert!(
+        warning.contains("Rebuild and restart kervan-web"),
+        "{warning}"
+    );
+    assert!(!warning.contains("09.rs"), "{warning}");
 }
-
 #[test]
 fn watch_warns_once_per_changed_set() {
     let dir = tempfile::tempdir().unwrap();
@@ -130,7 +138,13 @@ fn exe_touched_after_start_is_stale_and_named_in_warning() {
         None,
         started_at(),
     );
-    assert_eq!(causes, vec![StaleCause::Executable(exe.clone())]);
+    assert_eq!(
+        causes,
+        vec![StaleCause::Executable(
+            exe.clone(),
+            started_at() + Duration::from_secs(5)
+        )]
+    );
 
     let mut watch = StalenessWatch::with_artifacts(
         dir.path().join("src"),
@@ -147,8 +161,26 @@ fn exe_touched_after_start_is_stale_and_named_in_warning() {
     assert!(warning.contains(&exe.display().to_string()), "{warning}");
     assert!(warning.contains("restart kervan-web"), "{warning}");
     assert!(
+        warning.contains("was replaced after this process started (modified "),
+        "{warning}"
+    );
+    assert!(
         watch.check().is_none(),
         "unchanged cause set stays debounced"
+    );
+
+    // M1 (PR #1310 review): a SECOND replacement while the process still
+    // runs carries a newer mtime, so the signature changes and it re-warns
+    // instead of staying debounced forever.
+    stamp(&exe, started_at() + Duration::from_secs(9));
+    let rewrapped = watch.check().unwrap();
+    assert!(
+        rewrapped.contains("was replaced after this process started (modified "),
+        "{rewrapped}"
+    );
+    assert!(
+        watch.check().is_none(),
+        "the second replacement debounces at its own mtime"
     );
 }
 

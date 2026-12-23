@@ -106,6 +106,49 @@ fn resolution_follows_cli_env_config_default_then_fallback() {
 }
 
 #[test]
+fn blank_config_roots_fall_through_instead_of_tagging_source_config() {
+    // M3 (PR #1310 review): config entries that are all blank filter to
+    // zero candidates, so the rung must not claim `source=config`; the
+    // ladder falls through to the next rung.
+    let dir = scratch();
+    let default = mkdir(dir.path(), "default");
+    let fallback = mkdir(dir.path(), "fallback");
+    let blank_cfg = ["".to_string(), "   ".to_string()];
+    let def_s = default.to_string_lossy().to_string();
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &blank_cfg,
+            launcher_default_raw: Some(&def_s),
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &|_| {},
+    );
+    assert_eq!(roots, vec![canon(&default)]);
+    assert_eq!(source, RootsSource::LauncherDefault);
+
+    // With no later rung either, the guarded cwd fallback answers — still
+    // not `config`.
+    let (roots, source) = resolve_allowed_roots(
+        &ResolveAllowedRootsInput {
+            cli_roots: None,
+            env_raw: None,
+            config_roots: &blank_cfg,
+            launcher_default_raw: None,
+            fallback_cwd: &fallback,
+            home: None,
+            state_root: None,
+        },
+        &|_| {},
+    );
+    assert_eq!(roots, vec![canon(&fallback)]);
+    assert_eq!(source, RootsSource::Cwd);
+}
+
+#[test]
 fn unusable_entries_are_dropped_and_nonexistent_paths_fail_closed() {
     let dir = scratch();
     let real = mkdir(dir.path(), "real");

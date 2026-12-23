@@ -46,6 +46,19 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
     value.filter(|v| !v.trim().is_empty())
 }
 
+/// Config roots after trimming/dropping blanks, or `None` when nothing
+/// survives filtering — a rung that yields no candidates must not tag the
+/// boot line `source=config` with zero roots (M3, PR #1310 review); the
+/// ladder falls through to the next rung instead.
+fn config_candidates(config_roots: &[String]) -> Option<Vec<String>> {
+    let candidates: Vec<String> = config_roots
+        .iter()
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty())
+        .collect();
+    (!candidates.is_empty()).then_some(candidates)
+}
+
 fn canonicalize_entries(entries: &[String], warn: &dyn Fn(&str)) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for entry in entries {
@@ -131,16 +144,8 @@ pub fn resolve_allowed_roots(
             (split_csv(raw), RootsSource::Cli)
         } else if let Some(raw) = non_blank(input.env_raw) {
             (split_csv(raw), RootsSource::Env)
-        } else if !input.config_roots.is_empty() {
-            (
-                input
-                    .config_roots
-                    .iter()
-                    .map(|r| r.trim().to_owned())
-                    .filter(|r| !r.is_empty())
-                    .collect(),
-                RootsSource::Config,
-            )
+        } else if let Some(cfg) = config_candidates(input.config_roots) {
+            (cfg, RootsSource::Config)
         } else if let Some(raw) = non_blank(input.launcher_default_raw) {
             (split_csv(raw), RootsSource::LauncherDefault)
         } else if fallback_cwd_unusable(input.fallback_cwd, input.state_root.as_deref()) {

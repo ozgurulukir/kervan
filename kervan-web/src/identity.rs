@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub const STALENESS_INTERVAL: Duration = Duration::from_secs(60);
+/// Cap on files named in a staleness warning before the rest fold into a count.
 pub const MAX_NAMED_FILES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -81,9 +82,14 @@ fn walk(dir: &Path, started_at: SystemTime, found: &mut Vec<PathBuf>) {
 /// True when `path` exists and was modified after `started_at`. Missing or
 /// unreadable paths are quiet — this is a diagnostic, never a failure.
 pub fn is_newer_than(path: &Path, started_at: SystemTime) -> bool {
-    fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|modified| modified > started_at)
+    modified_at(path).is_some_and(|modified| modified > started_at)
+}
+
+/// Mtime of `path`, or `None` when missing/unreadable. The staleness cause
+/// carries the exe mtime so a *second* replacement under a still-running
+/// process changes the signature and re-warns (M1, PR #1310 review).
+pub fn modified_at(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 /// Newest mtime under `dir` (any file, recursive), or `None` when the tree
@@ -114,33 +120,6 @@ pub fn newest_mtime_under(dir: &Path) -> Option<SystemTime> {
     }
     visit(dir, &mut newest);
     newest
-}
-
-pub fn staleness_warning(src_dir: &Path, newer: &[PathBuf], started_at: SystemTime) -> String {
-    let names: Vec<String> = newer
-        .iter()
-        .take(MAX_NAMED_FILES)
-        .map(|path| {
-            path.strip_prefix(src_dir)
-                .unwrap_or(path)
-                .display()
-                .to_string()
-        })
-        .collect();
-    let rest = newer.len() - names.len();
-    let more = if rest > 0 {
-        format!(" (+{rest} more)")
-    } else {
-        String::new()
-    };
-    format!(
-        "STALE GATEWAY: {} src module(s) newer than this process (started {}): {}{}. \
-         Rebuild and restart kervan-web to pick them up.",
-        newer.len(),
-        iso8601(started_at),
-        names.join(", "),
-        more
-    )
 }
 
 pub use crate::staleness_watch::{
