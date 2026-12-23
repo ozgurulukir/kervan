@@ -93,6 +93,14 @@ async fn main() -> ExitCode {
         .web
         .map(|web| web.allowed_roots)
         .unwrap_or_default();
+    // #1319: a blank HOME makes the installed wrapper export a blank
+    // KERVAN_WEB_DEFAULT_ROOTS; name HOME explicitly here (the resolver warns
+    // under the derived var name) so operators know which knob is empty.
+    if std::env::var("HOME").is_ok_and(|v| v.trim().is_empty()) {
+        tracing::warn!(
+            "[web] HOME is set but blank/whitespace-only; falling through to the guarded cwd rung"
+        );
+    }
     let declared_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // #1298: the resolver reports which ladder rung won (_source=..._) so a
     // fresh install falling through to cwd/home-substituted is visible.

@@ -164,7 +164,7 @@ pub fn resolve_allowed_roots(
     if let Some(entries) = env_val(
         input.launcher_default_raw,
         DEFAULT_ROOTS_ENV,
-        "cwd fallback",
+        "guarded cwd/home fallback",
     ) {
         return pick(entries, RootsSource::LauncherDefault);
     }

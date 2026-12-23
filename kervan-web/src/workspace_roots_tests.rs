@@ -373,4 +373,9 @@ fn blank_env_roots_warn_and_fall_through() {
         "{:?}",
         warnings.borrow()
     );
+    assert!(
+        warnings.borrow()[0].contains("guarded cwd/home fallback"),
+        "{:?}",
+        warnings.borrow()
+    );
 }

@@ -1,7 +1,7 @@
 use super::{
     detect_stale_causes, iso8601, modified_at, newer_sources, newer_sources_bounded,
     newest_mtime_under, newest_mtime_under_bounded, watch_roots_line, BuildIdentity, StaleCause,
-    StalenessWatch, MAX_NAMED_FILES, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
+    StalenessWatch, MAX_NAMED_FILES,
 };
 use std::fs::{self, File, FileTimes};
 use std::path::Path;
@@ -278,7 +278,6 @@ fn mixed_source_and_exe_causes_keep_both_instructions() {
 
 #[test]
 fn staleness_walks_stop_at_depth_and_entry_caps() {
-    let _ = (MAX_WALK_DEPTH, MAX_WALK_ENTRIES);
     // Depth cap: file at depth 0 is visible; file at depth 2 is skipped when max_depth=1.
     let dir = tempfile::tempdir().unwrap();
     let d1 = dir.path().join("d1");
