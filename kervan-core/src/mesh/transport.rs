@@ -85,6 +85,34 @@ pub struct MeshTransportServer {
     shutdown_notify: Arc<Notify>,
 }
 
+impl MeshServerState {
+    /// Records a Consent Gate candidate: insert-time maintenance (issue
+    /// #413) prunes expired candidates and enforces the capacity bound
+    /// (`mesh.max_peers`) by evicting the oldest, under one write
+    /// acquisition so concurrent first-encounters cannot slip past the
+    /// bound. Shared by the inbound responder path and the outbound pair
+    /// path (`mesh_pair.rs`): a candidate the CLI advertises as
+    /// approvable must actually be recorded locally (#1300). The Noise
+    /// session is deliberately NOT retained (issue #446): approval
+    /// re-establishes via the pinned reconnect path instead of inserting
+    /// a stream-less "active" session.
+    pub async fn record_pending_consent(&self, item: PendingConsentItem) {
+        let mut pending = self.pending_consent.write().await;
+        let evicted = admit_pending_consent(
+            &mut pending,
+            self.pending_consent_ttl_secs,
+            self.pending_consent_max,
+            item.created_at,
+        );
+        for evicted_node in &evicted {
+            debug!(
+                "[mesh] Consent Gate candidate '{evicted_node}' evicted (expired or capacity bound)"
+            );
+        }
+        pending.insert(item.candidate_peer.node_id.clone(), item);
+    }
+}
+
 impl MeshTransportServer {
     /// Starts the mesh transport server on the configured bind address and port.
     pub async fn start<R: IntoSharedRegistry>(
@@ -864,29 +892,10 @@ async fn handle_incoming_connection_inner(
             remote_addr: remote_addr.to_string(),
             created_at: now_secs(),
         };
-        // Insert-time maintenance (issue #413): expired candidates are pruned
-        // and the capacity bound (mesh.max_peers) is enforced by evicting the
-        // oldest candidates — the map can no longer grow at handshake rate.
-        // Admit and insert share one write acquisition so concurrent
-        // first-encounters cannot slip past the bound. The Noise session is
-        // deliberately NOT retained (issue #446): its framed stream dies with
-        // this handler, so approval re-establishes via the pinned reconnect
-        // path instead of inserting a stream-less "active" session.
-        {
-            let mut pending = state.pending_consent.write().await;
-            let evicted = admit_pending_consent(
-                &mut pending,
-                state.pending_consent_ttl_secs,
-                state.pending_consent_max,
-                item.created_at,
-            );
-            for evicted_node in &evicted {
-                debug!(
-                    "[mesh] Consent Gate candidate '{evicted_node}' evicted (expired or capacity bound)"
-                );
-            }
-            pending.insert(peer.node_id.clone(), item);
-        }
+        // Insert-time maintenance (issue #413) lives in
+        // `record_pending_consent` so the outbound pair path records the
+        // exact same bounded semantics (#1300).
+        state.record_pending_consent(item).await;
 
         // Notify client of quarantined Consent Gate status
         let ack = session

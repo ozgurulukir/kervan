@@ -12,7 +12,6 @@ use kervan_core::mesh::{
 };
 use serde_json::json;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
 use super::WriterRef;
 use crate::SharedState;
@@ -44,3 +43,5 @@ pub(super) use mesh_status::{scm_mesh_peers, scm_mesh_pending, scm_mesh_scan, sc
 mod mailbox_message_json_tests;
 #[cfg(test)]
 mod mesh_loopback_tests;
+#[cfg(test)]
+mod mesh_status_tests;

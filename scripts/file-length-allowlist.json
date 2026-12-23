@@ -432,8 +432,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/discovery.rs": {
-    "max": 704,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias before logging (#997)"
+    "max": 715,
+    "reason": "is_running() gate for honest scan/status disabled state (#1299 review M1)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
     "max": 412,
@@ -484,16 +484,16 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1051,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); sanitize peer alias before logging (#997)"
+    "max": 1060,
+    "reason": "record_pending_consent factored method on MeshServerState, inbound + outbound recording (#1300 review B1)"
   },
   "kervan-core/src/mesh/worker.rs": {
     "max": 824,
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 1029,
-    "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
+    "max": 1060,
+    "reason": "distinguish mesh.enabled=false from discovery-only disabled in mesh scan (#1299)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 555,
@@ -658,6 +658,10 @@
   "ts-ipc/cli/commands/evolution.ts": {
     "max": 316,
     "reason": "clamp oversize --limit, reject extra export destinations, accept inline flag-like values (#1296)"
+  },
+  "ts-ipc/cli/commands/meshActions.ts": {
+    "max": 334,
+    "reason": "distinguish mesh.enabled=false from discovery-only disabled in mesh scan (#1299)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 456,

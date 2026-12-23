@@ -283,6 +283,83 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     }
   });
 
+  it("handleMeshScan prints the disabled message when discovery is off (#1299)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        client: {
+          async call(method: string) {
+            assert.equal(method, "meshScan");
+            return {
+              discovered: [],
+              rejections: [],
+              discovery_state: "disabled" as const,
+              mesh_enabled: false,
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await handleMeshScan(ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(allOutput.includes("Mesh is disabled"), allOutput);
+      assert.ok(allOutput.includes("mesh.enabled=false"), allOutput);
+      assert.ok(
+        !allOutput.includes("No active peers discovered on local subnet"),
+        allOutput,
+      );
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("handleMeshStatus prints Mesh: disabled and no bound socket when the server is off (#1299)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        client: {
+          async call(method: string) {
+            assert.equal(method, "meshStatus");
+            return {
+              enabled: false,
+              alias: "me",
+              node_urn: "urn:me",
+              active_peer_count: 0,
+              pinned_peer_count: 0,
+              pending_consent_count: 0,
+              server_running: false,
+              discovery_running: false,
+              discovery_enabled: false,
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await handleMeshStatus(ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(allOutput.includes("Mesh:"), allOutput);
+      assert.ok(allOutput.includes("disabled"), allOutput);
+      assert.ok(allOutput.includes("(unbound)"), allOutput);
+      assert.ok(!allOutput.includes("undefined:undefined"), allOutput);
+    } finally {
+      console.log = origLog;
+    }
+  });
+
   it("handleMeshPair sanitizes the JSON fallback outcome (#1011)", async () => {
     const loggedLines: string[] = [];
     const origLog = console.log;

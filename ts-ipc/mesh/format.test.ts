@@ -235,6 +235,45 @@ describe("mesh/format", () => {
     );
   });
 
+  test("#1299: disabled scan/status render explicit disabled state, never an empty scan", () => {
+    const code = (s: string) => `\`${s}\``;
+    const scanMd = formatMeshScanMarkdown([], code, [], "disabled", false);
+    assert.match(scanMd, /Mesh is disabled/);
+    assert.match(scanMd, /mesh\.enabled=false/);
+    assert.doesNotMatch(scanMd, /No active peers discovered/);
+
+    const discOffMd = formatMeshScanMarkdown([], code, [], "disabled", true);
+    assert.match(discOffMd, /Mesh discovery is disabled/);
+    assert.match(discOffMd, /discovery_enabled=false/);
+    assert.doesNotMatch(discOffMd, /mesh\.enabled=false/);
+    assert.doesNotMatch(discOffMd, /No active peers discovered/);
+
+    const unavailMd = formatMeshScanMarkdown([], code, [], "unavailable");
+    assert.match(unavailMd, /discovery is unavailable/);
+    assert.doesNotMatch(unavailMd, /No active peers discovered/);
+
+    assert.match(formatMeshScanMarkdown([], code), /No active peers/);
+
+    const statusMd = formatMeshStatusMarkdown(
+      {
+        enabled: false,
+        node_id: "n0",
+        node_urn: "urn:kervan:node:0",
+        alias: "off-node",
+        active_peer_count: 0,
+        pending_consent_count: 0,
+        pinned_peer_count: 0,
+        server_running: false,
+        discovery_running: false,
+        discovery_enabled: false,
+      },
+      { bold: (t: string) => t, code },
+    );
+    assert.match(statusMd, /Mesh\*\*: disabled/);
+    assert.doesNotMatch(statusMd, /Listen Socket.*:\d+/);
+    assert.match(statusMd, /unbound/);
+  });
+
   test("matching stays raw: findDiscoveredPeer matches the unstripped alias (#1011)", () => {
     const evil = "bad\u202enode";
     const disc = {

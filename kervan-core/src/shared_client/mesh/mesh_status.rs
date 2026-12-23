@@ -44,16 +44,21 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0)
     };
 
+    // #1299: `discovery_enabled`/`discovery_running` reflect reality — a
+    // RUNNING discovery service, not handle presence. `MeshDiscoveryManager`
+    // ::start still constructs a stopped handle for `discovery_enabled=false`
+    // OR `discovery_mode="disabled"`, so gate on `is_running()` (M1 review).
     let (discovery_enabled, discovered_peer_count, beacon_rejections) =
         if let Some(disc) = shared.mesh_discovery() {
             (
-                cfg.discovery_enabled,
+                disc.is_running(),
                 disc.list_discovered().await.len(),
                 disc.list_rejections().await,
             )
         } else {
-            (cfg.discovery_enabled, 0, Vec::new())
+            (false, 0, Vec::new())
         };
+    let discovery_running = discovery_enabled;
 
     let (bridge_active, bridge_fwd, bridge_recv) = if let Some(bridge) = shared.mesh_bridge() {
         let (active, fwd, recv) = bridge.stats().await;
@@ -77,13 +82,31 @@ pub(crate) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         Vec::new()
     };
 
+    // #1299: `enabled` mirrors whether a transport server is actually
+    // running — not the `mesh.enabled` config flag, which only states
+    // intent (it stays false here only when the daemon was started with
+    // mesh off, which is exactly the reported case).
+    let server_running = shared.mesh_server().is_some();
+    let enabled = server_running;
+    // Never advertise an unbound socket as listening: without a live
+    // server the configured bind/port describe intent, not a socket.
+    let (bind_addr, listen_port) = match shared.mesh_server() {
+        Some(srv) => (
+            Some(srv.local_addr.ip().to_string()),
+            Some(srv.local_addr.port()),
+        ),
+        None => (None, None),
+    };
+
     let status = MeshStatus {
-        enabled: cfg.enabled,
+        enabled,
         node_id,
         node_urn,
         alias,
-        bind_addr: cfg.bind_addr,
-        listen_port: cfg.listen_port,
+        bind_addr,
+        listen_port,
+        server_running,
+        discovery_running,
         active_peer_count,
         pending_consent_count,
         pinned_peer_count,
@@ -164,21 +187,42 @@ pub(crate) async fn scm_mesh_scan(
     timeout_ms: Option<u64>,
 ) {
     let should_probe = probe.unwrap_or(true);
-    let (discovered, rejections) = if let Some(disc) = shared.mesh_discovery() {
-        (
-            disc.scan_with_probe(should_probe, timeout_ms).await,
-            disc.list_rejections().await,
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    // #1299: distinguish "discovery is not running" from "discovery ran
+    // and found nothing" — an empty scan must never again read as proof
+    // that the subnet was actually scanned.
+    let mesh_cfg = shared.config().mesh;
+    let (discovered, rejections, discovery_state) =
+        if let Some(disc) = shared.mesh_discovery().filter(|d| d.is_running()) {
+            (
+                disc.scan_with_probe(should_probe, timeout_ms).await,
+                disc.list_rejections().await,
+                "available",
+            )
+        } else if !mesh_cfg.enabled
+            || !mesh_cfg.discovery_enabled
+            || mesh_cfg.discovery_mode == "disabled"
+        {
+            // Discovery was never started (mesh off, flag off, or mode
+            // "disabled") — say so honestly instead of "ran, found
+            // nothing". A constructed-but-stopped discovery handle is
+            // filtered out by `is_running()` above (M1 review).
+            (Vec::new(), Vec::new(), "disabled")
+        } else {
+            (Vec::new(), Vec::new(), "unavailable")
+        };
 
+    let mesh_enabled = shared.mesh_server().is_some();
     let mut guard = writer.lock().await;
     super::log_send(
         guard
             .send_response(
                 id,
-                json!({ "discovered": discovered, "rejections": rejections }),
+                json!({
+                    "discovered": discovered,
+                    "rejections": rejections,
+                    "discovery_state": discovery_state,
+                    "mesh_enabled": mesh_enabled,
+                }),
             )
             .await,
     );
