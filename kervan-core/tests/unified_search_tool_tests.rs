@@ -496,3 +496,101 @@ async fn test_local_only_workspace_memory_excluded_from_cross_project_search() {
         "LocalOnly workspace memory must be excluded from cross-project search"
     );
 }
+
+/// Regression: cross-project deliverable search via the hybrid engine must
+/// exclude every hit from a LocalOnly workspace even when multiple hits share
+/// the same project slug, while keeping hits from visible workspaces.
+#[tokio::test]
+async fn test_cross_project_hybrid_search_caches_and_filters_local_only_deliverables() {
+    use kervan_core::config::CatalogSearchConfig;
+    use kervan_core::engine::catalog::search::CatalogSearchEngine;
+
+    let tmp = tempdir().unwrap();
+    let proj_a = tmp.path().join("project_a");
+    let proj_b = tmp.path().join("project_b");
+    let proj_c = tmp.path().join("project_c");
+    for dir in [&proj_a, &proj_b, &proj_c] {
+        tokio::fs::create_dir_all(dir.join(".kervan"))
+            .await
+            .unwrap();
+    }
+    std::fs::write(
+        proj_b.join(".kervan").join("config.json"),
+        json!({"catalog": {"fleet_visibility": "local-only"}}).to_string(),
+    )
+    .unwrap();
+
+    let cat_a = Arc::new(
+        CatalogStore::open(&proj_a.join(".kervan").join("catalog.jsonl"))
+            .await
+            .unwrap(),
+    );
+    let engine = Arc::new(CatalogSearchEngine::new(&CatalogSearchConfig {
+        enabled: true,
+        provider: None,
+        max_doc_bytes: 65_536,
+    }));
+
+    for i in 0..3 {
+        let entry = make_deliverable_entry(
+            &format!("urn:kervan:artifact:project_b:secret_{i}.rs"),
+            &format!("secret_{i}.rs"),
+            &format!("src/secret_{i}.rs"),
+            "cachedfiltertoken private deliverable",
+        );
+        engine.index_entry("project_b", &proj_b, &entry, true).await;
+    }
+    for i in 0..2 {
+        let entry = make_deliverable_entry(
+            &format!("urn:kervan:artifact:project_c:public_{i}.rs"),
+            &format!("public_{i}.rs"),
+            &format!("src/public_{i}.rs"),
+            "cachedfiltertoken public deliverable",
+        );
+        engine.index_entry("project_c", &proj_c, &entry, true).await;
+    }
+    cat_a.set_search_engine(engine).await;
+
+    let registry = Arc::new(ProjectRegistry::new_with_path(
+        tmp.path().join("projects.json"),
+    ));
+    for (dir, label) in [
+        (&proj_a, "Project A"),
+        (&proj_b, "Project B"),
+        (&proj_c, "Project C"),
+    ] {
+        registry
+            .register(dir.to_string_lossy().to_string(), label.into())
+            .await
+            .unwrap();
+    }
+
+    let mem_a = Arc::new(MemoryStore::load_with_path(
+        proj_a.join(".kervan").join("memory.jsonl"),
+    ));
+    let tool = UnifiedSearchTool::new(mem_a, Some(cat_a), Some(registry));
+    let ctx = make_test_context(proj_a);
+
+    let res = tool
+        .call(
+            json!({
+                "query": "cachedfiltertoken",
+                "scope": "deliverable",
+                "cross_project": true,
+                "limit": 10
+            }),
+            &ctx,
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error);
+    let results = res.data.get("results").unwrap().as_array().unwrap();
+    assert_eq!(
+        results.len(),
+        2,
+        "Only the two project_c hits should survive"
+    );
+    assert!(results.iter().all(|h| h["project"] == "project_c"));
+}

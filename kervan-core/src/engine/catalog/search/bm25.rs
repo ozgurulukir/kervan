@@ -3,7 +3,22 @@
 //! Provides identifier-aware tokenization (camelCase, snake_case, kebab-case)
 //! and Okapi BM25 ranking for exact term matching.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+fn push_unique_str(out: &mut Vec<String>, seen: &mut HashSet<String>, term: &str) {
+    if !term.is_empty() && !seen.contains(term) {
+        let owned = term.to_string();
+        seen.insert(owned.clone());
+        out.push(owned);
+    }
+}
+
+fn push_unique_owned(out: &mut Vec<String>, seen: &mut HashSet<String>, term: String) {
+    if !term.is_empty() && !seen.contains(&term) {
+        seen.insert(term.clone());
+        out.push(term);
+    }
+}
 
 /// Extract searchable tokens from code identifiers, URNs, and descriptions.
 ///
@@ -14,6 +29,7 @@ use std::collections::HashMap;
 /// - Punctuation, path separators, and whitespace
 pub fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
+    let mut seen = HashSet::new();
 
     // 1. Coarse split on whitespace and delimiter punctuation
     for raw_chunk in text.split(|c: char| {
@@ -55,28 +71,18 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
 
         // Keep coarse token in lowercase if not purely punctuation
-        let lower = chunk.to_ascii_lowercase();
-        if !tokens.contains(&lower) {
-            tokens.push(lower.clone());
-        }
+        push_unique_owned(&mut tokens, &mut seen, chunk.to_ascii_lowercase());
 
         // 2. Sub-split on snake_case, kebab-case, or dot
         if chunk.contains('_') || chunk.contains('-') || chunk.contains('.') {
             for sub in chunk.split(['_', '-', '.']) {
-                let sub_trimmed = sub.trim().to_ascii_lowercase();
-                if !sub_trimmed.is_empty() && !tokens.contains(&sub_trimmed) {
-                    tokens.push(sub_trimmed);
-                }
+                push_unique_owned(&mut tokens, &mut seen, sub.trim().to_ascii_lowercase());
             }
         }
 
         // 3. Sub-split on CamelCase transitions
-        let camel_parts = split_camel_case(chunk);
-        for part in camel_parts {
-            let part_lower = part.to_ascii_lowercase();
-            if !part_lower.is_empty() && !tokens.contains(&part_lower) {
-                tokens.push(part_lower);
-            }
+        for part in split_camel_case(chunk) {
+            push_unique_owned(&mut tokens, &mut seen, part.to_ascii_lowercase());
         }
     }
 
@@ -84,32 +90,18 @@ pub fn tokenize(text: &str) -> Vec<String> {
     let mut stems = Vec::new();
     for t in &tokens {
         if t.len() > 3 && t.ends_with('s') && !t.ends_with("ss") {
-            let s = &t[..t.len() - 1];
-            if !tokens.contains(&s.to_string()) && !stems.contains(&s.to_string()) {
-                stems.push(s.to_string());
-            }
+            push_unique_str(&mut stems, &mut seen, &t[..t.len() - 1]);
         }
         if t.len() > 5 && t.ends_with("tion") {
-            let root = format!("{}te", &t[..t.len() - 4]);
-            if !tokens.contains(&root) && !stems.contains(&root) {
-                stems.push(root);
-            }
-            let bare = t[..t.len() - 4].to_string();
-            if !tokens.contains(&bare) && !stems.contains(&bare) {
-                stems.push(bare);
-            }
+            let prefix = &t[..t.len() - 4];
+            push_unique_owned(&mut stems, &mut seen, format!("{prefix}te"));
+            push_unique_str(&mut stems, &mut seen, prefix);
         }
         if t.len() > 5 && t.ends_with("ing") {
-            let s = t[..t.len() - 3].to_string();
-            if !tokens.contains(&s) && !stems.contains(&s) {
-                stems.push(s);
-            }
+            push_unique_str(&mut stems, &mut seen, &t[..t.len() - 3]);
         }
         if t.len() > 4 && t.ends_with("ed") {
-            let s = t[..t.len() - 2].to_string();
-            if !tokens.contains(&s) && !stems.contains(&s) {
-                stems.push(s);
-            }
+            push_unique_str(&mut stems, &mut seen, &t[..t.len() - 2]);
         }
     }
     tokens.extend(stems);
@@ -334,3 +326,7 @@ mod tests {
         assert!(index.search("test", 10).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "bm25_tokenize_tests.rs"]
+mod tokenize_tests;
