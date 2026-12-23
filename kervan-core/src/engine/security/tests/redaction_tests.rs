@@ -330,3 +330,21 @@ fn redaction_large_keyword_prefix_input_completes_fast() {
         "200 KB keyword-prefix scan took {elapsed:?}"
     );
 }
+
+/// Regression guard for the residual O(n^2): in `"token=".repeat(..)` the
+/// first candidate's value run spans the whole input, so every later
+/// candidate is a subset of that span and must not rescan to EOF. The
+/// pre-fix scan took ~9 s in release; the subset skip makes it linear
+/// (ms-scale), so a generous 2 s bound cannot flake.
+#[test]
+fn redaction_repeated_token_assignment_completes_fast() {
+    let input = "token=".repeat(32_000); // 192 KB, one value run to EOF
+    let started = std::time::Instant::now();
+    let out = redact_secrets(&input);
+    let elapsed = started.elapsed();
+    assert_eq!(out, "[REDACTED]", "whole run must mask as one span");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "repeated token= scan took {elapsed:?}"
+    );
+}

@@ -1330,13 +1330,11 @@ const MAX_REDACTION_PASSES: usize = 8;
 /// JSON `"api_key": "…"`), and the value runs until whitespace or a quote so
 /// base64 blobs, URL credentials, and env assignments are masked intact.
 /// Over-redaction of a non-secret run is preferred over leaking the tail.
+/// Group 1 captures the value run so the candidate loop can tell whether a
+/// later candidate's match would be a subset of an already-matched span
+/// (same value terminator) instead of rescanning that run per candidate.
 const KEYWORD_PATTERN: &str =
-    r#"(?i)["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
-
-/// Anchored variant for overlapping candidate matching: `\A` with `&text[offset..]`
-/// fails immediately when `offset` is not a match instead of scanning to EOF.
-const KEYWORD_ANCHORED_PATTERN: &str =
-    r#"(?i)\A["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
+    r#"(?i)["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?([^\s'"]+)["']?"#;
 
 /// Every redaction rule. The keyword rule is span-extended separately (#384);
 /// the private-key / basic-auth rules cover credential shapes the keyword rule
@@ -1394,7 +1392,14 @@ impl RedactionRules {
         }
         let keyword =
             keyword.expect("the keyword rule is part of REDACTION_PATTERNS and must compile");
-        let keyword_anchored = regex::Regex::new(KEYWORD_ANCHORED_PATTERN)
+        // Anchored variant for overlapping candidate matching: `\A` with
+        // `&text[offset..]` fails immediately when `offset` is not a match
+        // instead of scanning to EOF. Derived from the single
+        // `KEYWORD_PATTERN` source so the two forms cannot drift apart.
+        let anchored_body = KEYWORD_PATTERN
+            .strip_prefix("(?i)")
+            .expect("KEYWORD_PATTERN must start with (?i) to derive its anchored form");
+        let keyword_anchored = regex::Regex::new(&format!("(?i)\\A{anchored_body}"))
             .expect("the anchored keyword rule must compile");
         RedactionRules {
             patterns,
@@ -1468,10 +1473,40 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
             // runtime. `keyword_candidate_offsets` only yields ASCII lead bytes, so
             // `offset` is always a valid UTF-8 boundary.
             let mut candidates = 0usize;
+            // Furthest keyword span pushed so far, plus its value-run bounds.
+            // A candidate strictly inside that span whose separator sits
+            // inside the same value run (with a value character after it)
+            // matches a suffix of the same run to the same terminator, so
+            // its span is a subset of the pushed span and rescanning the
+            // run would only repeat work — on `"token=".repeat(..)` that
+            // rescan is O(n^2). Candidates that could extend past the
+            // terminator (separator is the run's last character, so `\s*`
+            // can cross into a following value, as in nested
+            // `api_key: api_key: SECRET`) still get a full match below.
+            // Touching spans (`offset == covered_end`) are never skipped,
+            // so neighbouring secrets keep two markers.
+            let mut covered_end = 0usize;
+            let mut covered_value_start = 0usize;
+            let mut covered_value_end = 0usize;
             for offset in keyword_candidate_offsets(text) {
                 candidates += 1;
-                if let Some(found) = rules.keyword_anchored.find(&text[offset..]) {
-                    spans.push((offset, extend_keyword_span(text, offset + found.end())));
+                if offset < covered_end
+                    && offset >= covered_value_start
+                    && offset < covered_value_end
+                    && candidate_value_is_subset(text, offset, covered_value_end)
+                {
+                    continue;
+                }
+                if let Some(caps) = rules.keyword_anchored.captures(&text[offset..]) {
+                    if let (Some(found), Some(value)) = (caps.get(0), caps.get(1)) {
+                        let end = extend_keyword_span(text, offset + found.end());
+                        spans.push((offset, end));
+                        if end > covered_end {
+                            covered_end = end;
+                            covered_value_start = offset + value.start();
+                            covered_value_end = offset + value.end();
+                        }
+                    }
                 }
             }
             if text.len() >= 4096 {
@@ -1520,6 +1555,52 @@ fn keyword_candidate_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
             || (t.len() >= 6 && t[..6].eq_ignore_ascii_case(b"secret"))
             || (t.len() >= 8 && t[..8].eq_ignore_ascii_case(b"password"))
     })
+}
+
+/// End offset of the keyword alternative at `offset`, mirroring the
+/// `(?:api[_-]?key|token|secret|password)` alternation in [`KEYWORD_PATTERN`].
+/// `None` when no alternative matches there (the anchored regex then fails
+/// at the keyword itself, before any value scan).
+fn keyword_end_at(text: &str, offset: usize) -> Option<usize> {
+    let bytes = &text.as_bytes()[offset..];
+    let starts_with = |keyword: &[u8]| {
+        bytes.len() >= keyword.len() && bytes[..keyword.len()].eq_ignore_ascii_case(keyword)
+    };
+    if starts_with(b"api") {
+        let mut end = 3;
+        if end < bytes.len() && matches!(bytes[end], b'_' | b'-') {
+            end += 1;
+        }
+        if bytes.len() >= end + 3 && bytes[end..end + 3].eq_ignore_ascii_case(b"key") {
+            return Some(offset + end + 3);
+        }
+        return None;
+    }
+    for keyword in [
+        b"token".as_slice(),
+        b"secret".as_slice(),
+        b"password".as_slice(),
+    ] {
+        if starts_with(keyword) {
+            return Some(offset + keyword.len());
+        }
+    }
+    None
+}
+
+/// True when the keyword candidate at `offset` provably matches inside the
+/// value run ending at `value_end` and ends at that same terminator: its
+/// separator is inside the run with at least one value character after it.
+/// Inside a value run there is no whitespace or quote, so the candidate's
+/// `\s*["']?` gaps match empty and its value is the run's suffix. When the
+/// separator is the run's last character the candidate could instead cross
+/// the terminator (`api_key: api_key: SECRET`), so this returns `false`
+/// and the caller runs the full anchored match.
+fn candidate_value_is_subset(text: &str, offset: usize, value_end: usize) -> bool {
+    let Some(keyword_end) = keyword_end_at(text, offset) else {
+        return false;
+    };
+    keyword_end + 1 < value_end && matches!(text.as_bytes()[keyword_end], b':' | b'=')
 }
 
 /// Trim trailing sentence punctuation off a `key=value` match span.
