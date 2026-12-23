@@ -75,10 +75,21 @@ export const SURFACE_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(
   Object.keys(SURFACE_ONLY_COMMANDS),
 );
 
+/**
+ * Telegram group messages address commands as `/model@botname`. Strip the
+ * `@[A-Za-z0-9_]+` suffix from the command token before delegating to the
+ * shared parser; the shared parser strips it too (#1307 parity, pinned in
+ * `kervan-web/tests/command_parity.rs` and here), so this is belt-and-braces
+ * at the surface boundary.
+ */
+export function stripBotSuffix(text: string): string {
+  return text.replace(/^(\/\S+)@[A-Za-z0-9_]+/, "$1");
+}
+
 export function parseCommand(
   text: string,
 ): { command: string; args: string } | null {
-  return sharedParseCommand(text);
+  return sharedParseCommand(stripBotSuffix(text));
 }
 
 export function isRegisteredCommand(text: string): boolean {

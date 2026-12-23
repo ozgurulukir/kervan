@@ -80,6 +80,31 @@ fn parse_command_does_not_split_on_nel_u0085() {
 }
 
 #[test]
+fn parse_command_strips_botname_suffix() {
+    // #1307: Telegram group addressing `/model@kervan_bot` parses as `/model`,
+    // mirroring the TS `parseCommand` (`@[a-z0-9_]+$` after lowercasing).
+    for (input, command, args) in [
+        ("/model@kervan_bot gpt-oss", "/model", "gpt-oss"),
+        ("/model@kervan_bot", "/model", ""),
+        ("/MODEL@Kervan_Bot gpt-oss", "/model", "gpt-oss"),
+        // A bare trailing `@` has no suffix chars and is kept (TS parity).
+        ("/model@ gpt-oss", "/model@", "gpt-oss"),
+        // `@` mid-token with non-suffix chars after it is not stripped.
+        ("/model@bot-x gpt-oss", "/model@bot-x", "gpt-oss"),
+    ] {
+        assert_eq!(
+            parse_command(input),
+            Some(super::ParsedCommand {
+                command: command.to_owned(),
+                args: args.to_owned(),
+            }),
+            "input: {input:?}"
+        );
+    }
+    assert!(is_registered_command("/model@kervan_bot"));
+}
+
+#[test]
 fn is_registered_command_detects_known_commands_and_rejects_inherited_keys() {
     for command in [
         "/tools",

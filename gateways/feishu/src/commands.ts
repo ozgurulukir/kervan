@@ -11,6 +11,8 @@ import {
   markdownFormatter,
   parseCommand as sharedParseCommand,
   isRegisteredCommand as sharedIsRegisteredCommand,
+  renderHelp,
+  tokenizeArgs,
   type GatewaySessionState,
 } from "kervan-ipc/gateway";
 import { type IpcClient, type ControlChannel } from "kervan-ipc";
@@ -84,7 +86,7 @@ export function isRegisteredCommand(nameOrText: string): boolean {
 // ── Local Handlers (/gateway, /status, /abort, /start, /help) ──────────────
 
 async function handleGateway(ctx: CommandContext): Promise<string> {
-  const parts = ctx.args.trim().split(/\s+/);
+  const parts = tokenizeArgs(ctx.args.trim());
   const sub = parts[0] || "status";
 
   switch (sub) {
@@ -151,42 +153,10 @@ async function handleStatus(ctx: CommandContext): Promise<string> {
 }
 
 export function formatHelp(): string {
-  const groups: [string, string[]][] = [
-    [
-      "💬 Chat",
-      [
-        "/compact",
-        "/think",
-        "/model",
-        "/history",
-        "/search",
-        "/export",
-        "/abort",
-      ],
-    ],
-    ["📂 Projects & Git", ["/projects", "/git", "/diff", "/commit"]],
-    [
-      "🔧 Tools & Extensions",
-      ["/tools", "/health", "/mcp", "/skills", "/plugins"],
-    ],
-    ["⚙️ Automation", ["/team", "/task", "/tasks", "/task_stop", "/cron"]],
-    ["📋 Spec", ["/spec"]],
-    ["🚪 Gateway", ["/gateway"]],
-    ["🔌 Session", ["/help", "/status", "/start"]],
-  ];
-
-  let out = "📖 Kervan Commands\n\n";
-  for (const [group, cmds] of groups) {
-    out += `${group}\n`;
-    for (const c of cmds) {
-      const def = COMMAND_REGISTRY[c];
-      if (def)
-        out += `  ${c} — ${def.description}${def.usage ? ` ${def.usage}` : ""}\n`;
-    }
-    out += "\n";
-  }
-  out += "Send any non-command message to chat with the AI";
-  return out;
+  // Shared registry rendering (#1307): feishu's formatter and canonical
+  // registry (plus the surface-only /gateway entry) drive renderHelp; the
+  // local grouping lives in renderHelp itself now, so no local copy.
+  return renderHelp(COMMAND_REGISTRY, markdownFormatter);
 }
 
 // ── Command Registry ───────────────────────────────────────────────────────

@@ -11,6 +11,8 @@ import {
   whatsappFormatter,
   parseCommand as sharedParseCommand,
   isRegisteredCommand as sharedIsRegisteredCommand,
+  renderHelp,
+  tokenizeArgs,
   type GatewaySessionState,
 } from "kervan-ipc/gateway";
 import { type IpcClient, type ControlChannel } from "kervan-ipc";
@@ -85,8 +87,7 @@ export function isRegisteredCommand(name: string): boolean {
 // ── Local Handlers (/gateway, /status) ────────────────────────────────────
 
 async function handleGateway(ctx: CommandContext): Promise<string> {
-  const args = ctx.args.trim();
-  const parts = args.split(/\s+/);
+  const parts = tokenizeArgs(ctx.args.trim());
   const sub = parts[0] || "status";
 
   switch (sub) {
@@ -162,44 +163,9 @@ async function handleStatus(ctx: CommandContext): Promise<string> {
 }
 
 export function formatHelp(): string {
-  const groups: [string, string[]][] = [
-    [
-      "💬 *Conversation*",
-      [
-        "/compact",
-        "/think",
-        "/model",
-        "/history",
-        "/search",
-        "/export",
-        "/abort",
-      ],
-    ],
-    ["📂 *Project & Git*", ["/projects", "/git", "/diff", "/commit"]],
-    [
-      "🔧 *Tools & Extensions*",
-      ["/tools", "/health", "/mcp", "/skills", "/plugins"],
-    ],
-    ["⚙️ *Automation*", ["/team", "/task", "/tasks", "/task_stop", "/cron"]],
-    ["📋 *Spec*", ["/spec"]],
-    ["🚪 *Gateway*", ["/gateway"]],
-    ["🔌 *Session*", ["/help", "/status", "/start", "/clear"]],
-  ];
-
-  let out = "📖 *Kervan Commands*\n\n";
-  for (const [group, cmds] of groups) {
-    out += `${group}\n`;
-    for (const cmd of cmds) {
-      const def = COMMAND_REGISTRY[cmd];
-      if (def) {
-        const usage = def.usage ? ` \`${def.usage}\`` : "";
-        out += `  ${cmd} — ${def.description}${usage}\n`;
-      }
-    }
-    out += "\n";
-  }
-  out += "_Send any non-command message to chat with the AI_";
-  return out;
+  // Shared registry rendering (#1307): whatsapp's formatter and canonical
+  // registry (plus the surface-only /gateway entry) drive renderHelp.
+  return renderHelp(COMMAND_REGISTRY, whatsappFormatter);
 }
 
 // ── Command Registry ───────────────────────────────────────────────────────
