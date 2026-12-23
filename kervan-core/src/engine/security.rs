@@ -1325,18 +1325,18 @@ const REDACTION_MARKER: &str = "[REDACTED]";
 /// (see `redaction_terminates_on_adversarial_input`).
 const MAX_REDACTION_PASSES: usize = 8;
 
-/// The `key = value` rule, kept apart from the credential-shaped rules so a
-/// pass can span-extend exactly its matches (#384).
-///
-/// Quote-aware (#465): the key may be wrapped in quotes (the common JSON
-/// shape, `"api_key": "…"`), and the value is the rest of the non-whitespace
-/// run after the separator, terminating on a quote. The widened run class
-/// masks base64 blobs, URL-embedded credentials and env-style assignments
-/// (`TELEGRAM_BOT_TOKEN=…`) that the old `[A-Za-z0-9_.\-]` class truncated at
-/// the first `/` or `+`. Over-redaction of a non-secret run is acceptable and
-/// safer than leaking the tail.
+/// The `key = value` rule, kept apart from credential-shaped rules so a pass can
+/// span-extend its matches (#384). Quote-aware (#465): keys may be quoted (e.g.
+/// JSON `"api_key": "…"`), and the value runs until whitespace or a quote so
+/// base64 blobs, URL credentials, and env assignments are masked intact.
+/// Over-redaction of a non-secret run is preferred over leaking the tail.
 const KEYWORD_PATTERN: &str =
     r#"(?i)["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
+
+/// Anchored variant for overlapping candidate matching: `\A` with `&text[offset..]`
+/// fails immediately when `offset` is not a match instead of scanning to EOF.
+const KEYWORD_ANCHORED_PATTERN: &str =
+    r#"(?i)\A["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
 
 /// Every redaction rule. The keyword rule is span-extended separately (#384);
 /// the private-key / basic-auth rules cover credential shapes the keyword rule
@@ -1359,12 +1359,13 @@ const REDACTION_PATTERNS: [&str; 10] = [
     r"(?i)-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----(?:\s[A-Za-z0-9+/=]{16,})*",
 ];
 
-/// Compiled rules plus the index of [`KEYWORD_PATTERN`] inside them.
+/// Compiled rules plus the index of [`KEYWORD_PATTERN`] and its `\A`-anchored form.
 struct RedactionRules {
     patterns: Vec<regex::Regex>,
-    /// Index into `patterns` of the `key = value` rule; its matches are
-    /// span-extended (trailing prose punctuation trimmed).
+    /// Index into `patterns` of the `key = value` rule (span-extended per match).
     keyword: usize,
+    /// `\A`-anchored keyword regex used with `&text[offset..]` to prevent O(n^2) scans.
+    keyword_anchored: regex::Regex,
 }
 
 static REDACTION_RULES: OnceLock<RedactionRules> = OnceLock::new();
@@ -1393,31 +1394,28 @@ impl RedactionRules {
         }
         let keyword =
             keyword.expect("the keyword rule is part of REDACTION_PATTERNS and must compile");
-        RedactionRules { patterns, keyword }
+        let keyword_anchored = regex::Regex::new(KEYWORD_ANCHORED_PATTERN)
+            .expect("the anchored keyword rule must compile");
+        RedactionRules {
+            patterns,
+            keyword,
+            keyword_anchored,
+        }
     }
 }
 
 /// Redact sensitive API keys, tokens, credentials, and passwords from strings.
 ///
-/// **Span-aware (#384).** Every rule is matched against the *same* input and
-/// the union of their byte spans is masked, so one rule can no longer consume a
-/// prefix of a longer secret and hand the remainder back to the caller:
-/// `api_key: api_key=SECRET` used to mask the outer pair and leave `=SECRET` in
-/// the clear. The `key=value` rule's value is the whole non-whitespace run
-/// after the separator (#465), so a value that is itself a pair, a base64 blob
-/// with `=` padding, or a URL with embedded credentials is masked as a whole
-/// and the nesting depth does not cost extra passes.
+/// **Span-aware (#384, #465).** Every rule matches the same input and their
+/// span union is masked, so `api_key: api_key=SECRET` cannot leave `=SECRET`
+/// exposed. The `key=value` value runs across non-whitespace characters until
+/// a quote, masking nested pairs, base64 padding, and URL credentials whole.
 ///
-/// Candidate spans come from an **overlapping** scan (#388): `find_iter` is
-/// non-overlapping, so a pair nested inside another pair's value
-/// (`api_key: api_key: SECRET`) was never examined and its value survived. The
-/// keyword rule is matched at every plausible start offset, and the span union
-/// collapses the nesting.
-///
-/// The pass re-runs to a fixed point — normally stopping after the first pass
-/// because masking only ever removes matchable text. Nesting is resolved in a
-/// *single* pass (pinned by `redaction_resolves_nesting_in_a_single_pass`), so
-/// [`MAX_REDACTION_PASSES`] is a defensive bound, not the mechanism.
+/// **Overlapping scan (#388).** `find_iter` skips pairs nested inside another
+/// pair's value (`api_key: api_key: SECRET`). The keyword rule therefore checks
+/// every plausible start offset and collapses nested spans in one pass (pinned
+/// by `redaction_resolves_nesting_in_a_single_pass`), with [`MAX_REDACTION_PASSES`]
+/// only as a defensive bound.
 pub fn redact_secrets(input: &str) -> String {
     let (text, _passes, exhausted) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
     if exhausted {
@@ -1433,10 +1431,8 @@ pub fn redact_secrets(input: &str) -> String {
     text
 }
 
-/// The masking loop: returns the masked text, the passes consumed, and whether
-/// the cap was hit while the text was still changing (the escalation signal).
-/// Split out of [`redact_secrets`] so tests can assert the cap is respected
-/// rather than merely assumed.
+/// Masking loop returning `(masked, passes, exhausted)`. Split out of
+/// [`redact_secrets`] so tests can assert the pass cap directly.
 fn redact_with_pass_cap(input: &str, max_passes: usize) -> (String, usize, bool) {
     let rules = REDACTION_RULES.get_or_init(RedactionRules::build);
     let mut text = input.to_string();
@@ -1466,19 +1462,20 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (idx, re) in rules.patterns.iter().enumerate() {
         if idx == rules.keyword {
-            // Overlapping scan (#388). `find_iter` is non-overlapping, so a pair
-            // nested inside an earlier match's value — `api_key: api_key: SECRET`
-            // — is never a candidate and its value used to survive. Anchoring
-            // `find_at` at every plausible keyword start finds the inner pair
-            // too; the span union below then collapses the nesting into one
-            // marker. The pre-filter keeps the scan O(candidates) instead of
-            // O(n) regex attempts at every character boundary.
+            // Overlapping scan (#388). Slice `&text[offset..]` with `\A`-anchored
+            // regex instead of `re.find_at(text, offset)`: `find_at` is unanchored
+            // and scans to EOF on non-matches (e.g. repeated `"api "`), causing O(n^2)
+            // runtime. `keyword_candidate_offsets` only yields ASCII lead bytes, so
+            // `offset` is always a valid UTF-8 boundary.
+            let mut candidates = 0usize;
             for offset in keyword_candidate_offsets(text) {
-                if let Some(found) = re.find_at(text, offset) {
-                    if found.start() == offset {
-                        spans.push((offset, extend_keyword_span(text, found.end())));
-                    }
+                candidates += 1;
+                if let Some(found) = rules.keyword_anchored.find(&text[offset..]) {
+                    spans.push((offset, extend_keyword_span(text, offset + found.end())));
                 }
+            }
+            if text.len() >= 4096 {
+                tracing::debug!(input_len = text.len(), candidates, "redaction keyword scan");
             }
         } else {
             for m in re.find_iter(text) {

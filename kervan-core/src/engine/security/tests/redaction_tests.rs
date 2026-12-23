@@ -295,3 +295,38 @@ fn redaction_terminates_on_adversarial_input() {
     assert_eq!(clean, "[REDACTED]");
     assert!(!exhausted);
 }
+
+/// Anchored keyword matching preserves exact masking parity across nested,
+/// quoted, trailing-punctuation, and touching-span cases.
+#[test]
+fn redaction_anchored_keyword_preserves_exact_masking_parity() {
+    let cases = [
+        ("api_key: api_key: SECRET", "[REDACTED]"),
+        (r#"{"api_key": "secret123"}"#, r#"{"[REDACTED]}"#),
+        ("api_key=\"secret123\", done", "[REDACTED], done"),
+        ("api_key=\"aaa\"token=\"bbb\"", "[REDACTED][REDACTED]"),
+        ("api token secret password", "api token secret password"),
+        ("capital tokenized secretive", "capital tokenized secretive"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(redact_secrets(input), expected, "input: {input:?}");
+    }
+}
+
+/// A 200 KB input full of unseparated keyword prefixes stays linear instead of
+/// scanning to EOF per candidate (O(n^2) regression guard).
+#[test]
+fn redaction_large_keyword_prefix_input_completes_fast() {
+    let prefix = "api token secret password ".repeat(8_000); // ~208 KB
+    let input = format!("{prefix}api_key=finalSecret99");
+    let started = std::time::Instant::now();
+    let out = redact_secrets(&input);
+    let elapsed = started.elapsed();
+    assert!(!out.contains("finalSecret99"), "trailing secret leaked");
+    assert!(out.ends_with("[REDACTED]"));
+    assert!(out.starts_with("api token secret password "));
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "200 KB keyword-prefix scan took {elapsed:?}"
+    );
+}
