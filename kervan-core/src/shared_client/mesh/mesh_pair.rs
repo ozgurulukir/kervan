@@ -41,8 +41,7 @@ pub(crate) async fn scm_mesh_pair(
     .await
     {
         Ok((outcome, stream_opt)) => {
-            let mut guard = writer.lock().await;
-            match outcome {
+            let response = match outcome {
                 HandshakeOutcome::Established(session) => {
                     let peer_meta = session.remote_peer.clone();
                     let session_arc = Arc::new(session);
@@ -58,17 +57,10 @@ pub(crate) async fn scm_mesh_pair(
                                 .await;
                         }
                     }
-                    super::log_send(
-                        guard
-                            .send_response(
-                                id,
-                                json!({
-                                    "status": "established",
-                                    "peer": peer_meta,
-                                }),
-                            )
-                            .await,
-                    );
+                    json!({
+                        "status": "established",
+                        "peer": peer_meta,
+                    })
                 }
                 HandshakeOutcome::Quarantined {
                     candidate_peer,
@@ -91,20 +83,15 @@ pub(crate) async fn scm_mesh_pair(
                             created_at: kervan_core::utils::time::now_secs(),
                         })
                         .await;
-                    super::log_send(
-                        guard
-                            .send_response(
-                                id,
-                                json!({
-                                    "status": "pending_consent",
-                                    "candidate_peer": candidate_peer,
-                                    "sas_code": sas_code,
-                                }),
-                            )
-                            .await,
-                    );
+                    json!({
+                        "status": "pending_consent",
+                        "candidate_peer": candidate_peer,
+                        "sas_code": sas_code,
+                    })
                 }
-            }
+            };
+            let mut guard = writer.lock().await;
+            super::log_send(guard.send_response(id, response).await);
         }
         Err(e) => {
             let mut guard = writer.lock().await;

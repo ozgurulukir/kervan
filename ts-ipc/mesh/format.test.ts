@@ -237,10 +237,16 @@ describe("mesh/format", () => {
 
   test("#1299: disabled scan/status render explicit disabled state, never an empty scan", () => {
     const code = (s: string) => `\`${s}\``;
-    const scanMd = formatMeshScanMarkdown([], code, [], "disabled");
+    const scanMd = formatMeshScanMarkdown([], code, [], "disabled", false);
     assert.match(scanMd, /Mesh is disabled/);
     assert.match(scanMd, /mesh\.enabled=false/);
     assert.doesNotMatch(scanMd, /No active peers discovered/);
+
+    const discOffMd = formatMeshScanMarkdown([], code, [], "disabled", true);
+    assert.match(discOffMd, /Mesh discovery is disabled/);
+    assert.match(discOffMd, /discovery_enabled=false/);
+    assert.doesNotMatch(discOffMd, /mesh\.enabled=false/);
+    assert.doesNotMatch(discOffMd, /No active peers discovered/);
 
     const unavailMd = formatMeshScanMarkdown([], code, [], "unavailable");
     assert.match(unavailMd, /discovery is unavailable/);

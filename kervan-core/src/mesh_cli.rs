@@ -344,9 +344,17 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .get("discovery_state")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            let mesh_enabled = resp.get("mesh_enabled").and_then(|v| v.as_bool());
             if discovery_state == "disabled" {
-                println!("Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.");
-                println!("Set mesh.enabled=true and restart the daemon to scan the local subnet.");
+                if mesh_enabled == Some(false) {
+                    println!("Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.");
+                    println!(
+                        "Set mesh.enabled=true and restart the daemon to scan the local subnet."
+                    );
+                } else {
+                    println!("Mesh discovery is disabled (discovery_enabled=false or discovery_mode=\"disabled\").");
+                    println!("Enable discovery in ~/.kervan/config.json and restart the daemon to scan the local subnet.");
+                }
             } else if discovery_state == "unavailable" {
                 println!("Mesh discovery is unavailable in this daemon — the discovery service is not running.");
                 println!("Check mesh.discovery_enabled / mesh.discovery_mode in ~/.kervan/config.json and restart the daemon.");

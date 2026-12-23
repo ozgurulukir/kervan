@@ -106,12 +106,19 @@ export function formatMeshScanMarkdown(
   formatCode: (s: string) => string,
   rejections: BeaconRejectionSummary[] = [],
   discoveryState?: "available" | "disabled" | "unavailable",
+  meshEnabled?: boolean,
 ): string {
   const lines: string[] = [];
   if (discoveryState === "disabled") {
-    lines.push(
-      "Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.",
-    );
+    if (meshEnabled === false) {
+      lines.push(
+        "Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.",
+      );
+    } else {
+      lines.push(
+        'Mesh discovery is disabled (discovery_enabled=false or discovery_mode="disabled").',
+      );
+    }
   } else if (discoveryState === "unavailable") {
     lines.push(
       "Mesh discovery is unavailable in this daemon — the discovery service is not running.",

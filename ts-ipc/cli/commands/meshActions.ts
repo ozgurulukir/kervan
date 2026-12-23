@@ -191,13 +191,23 @@ export async function handleMeshScan(
   const rejections = normalizeMeshRejections(res);
   // #1299: "discovery not running" must never read as an empty scan.
   const discoveryState = Array.isArray(res) ? undefined : res?.discovery_state;
+  const meshEnabled = Array.isArray(res) ? undefined : res?.mesh_enabled;
   if (discoveryState === "disabled") {
-    console.log(
-      `\n${FG_YELLOW}Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.${RESET}`,
-    );
-    console.log(
-      `${DIM}Set mesh.enabled=true in ~/.kervan/config.json and restart the daemon, then scan again.${RESET}`,
-    );
+    if (meshEnabled === false) {
+      console.log(
+        `\n${FG_YELLOW}Mesh is disabled (mesh.enabled=false in ~/.kervan/config.json) — discovery is not running.${RESET}`,
+      );
+      console.log(
+        `${DIM}Set mesh.enabled=true in ~/.kervan/config.json and restart the daemon, then scan again.${RESET}`,
+      );
+    } else {
+      console.log(
+        `\n${FG_YELLOW}Mesh discovery is disabled (discovery_enabled=false or discovery_mode="disabled").${RESET}`,
+      );
+      console.log(
+        `${DIM}Enable discovery in ~/.kervan/config.json and restart the daemon, then scan again.${RESET}`,
+      );
+    }
     logBeaconRejections(rejections, "Rejected Discovery Beacons");
     console.log();
     return;

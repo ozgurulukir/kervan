@@ -211,6 +211,7 @@ pub(crate) async fn scm_mesh_scan(
             (Vec::new(), Vec::new(), "unavailable")
         };
 
+    let mesh_enabled = shared.mesh_server().is_some();
     let mut guard = writer.lock().await;
     super::log_send(
         guard
@@ -220,7 +221,7 @@ pub(crate) async fn scm_mesh_scan(
                     "discovered": discovered,
                     "rejections": rejections,
                     "discovery_state": discovery_state,
-                    "mesh_enabled": discovery_state != "disabled",
+                    "mesh_enabled": mesh_enabled,
                 }),
             )
             .await,

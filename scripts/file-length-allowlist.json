@@ -492,8 +492,8 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 1052,
-    "reason": "honest offline-decline wording, nothing recorded locally (#1300 review M2)"
+    "max": 1060,
+    "reason": "distinguish mesh.enabled=false from discovery-only disabled in mesh scan (#1299)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 555,
@@ -656,8 +656,8 @@
     "reason": "clamp oversize --limit, reject extra export destinations, accept inline flag-like values (#1296)"
   },
   "ts-ipc/cli/commands/meshActions.ts": {
-    "max": 324,
-    "reason": "explicit disabled-state rendering for mesh status/scan (#1299); bind_addr ?? '?' nit (#1300 review)"
+    "max": 334,
+    "reason": "distinguish mesh.enabled=false from discovery-only disabled in mesh scan (#1299)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 456,
