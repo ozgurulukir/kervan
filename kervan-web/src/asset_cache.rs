@@ -10,7 +10,7 @@ use bytes::Bytes;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,11 +33,14 @@ struct Entry {
     size: u64,
     asset: Arc<CachedAsset>,
     gzip: Arc<OnceCell<Bytes>>,
+    gzip_bytes: usize,
     inserted: u64,
 }
 
 struct State {
     entries: HashMap<PathBuf, Entry>,
+    order: VecDeque<(u64, PathBuf)>,
+    total_bytes: usize,
     next_insert: u64,
 }
 
@@ -51,6 +54,8 @@ impl Default for AssetCache {
         Self {
             state: Mutex::new(State {
                 entries: HashMap::new(),
+                order: VecDeque::new(),
+                total_bytes: 0,
                 next_insert: 0,
             }),
             max_bytes: CACHE_MAX_BYTES,
@@ -71,10 +76,7 @@ impl AssetCache {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .values()
-            .map(|entry| entry.asset.raw.len() + entry.gzip.get().map_or(0, Bytes::len))
-            .sum()
+            .total_bytes
     }
 
     /// Return the cached asset when the stat pair is unchanged; otherwise read
@@ -121,18 +123,26 @@ impl AssetCache {
             raw,
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let new_bytes = asset.raw.len();
+        let path_buf = path.to_path_buf();
         let inserted = state.next_insert;
         state.next_insert += 1;
-        state.entries.insert(
-            path.to_path_buf(),
+        if let Some(old) = state.entries.insert(
+            path_buf.clone(),
             Entry {
                 mtime_ms,
                 size,
                 asset: asset.clone(),
                 gzip: Arc::new(OnceCell::new()),
+                gzip_bytes: 0,
                 inserted,
             },
-        );
+        ) {
+            state.total_bytes = state.total_bytes.saturating_sub(entry_bytes(&old));
+            compact_order(&mut state);
+        }
+        state.total_bytes = state.total_bytes.saturating_add(new_bytes);
+        state.order.push_back((inserted, path_buf));
         self.trim(&mut state);
         Ok(Some(asset))
     }
@@ -140,11 +150,15 @@ impl AssetCache {
     /// Produce the gzip form once per file version. Concurrent callers share
     /// the same `OnceCell`, so a 3 MB bundle is deflated once, not per client.
     pub async fn compress(&self, path: &Path, asset: &Arc<CachedAsset>) -> io::Result<Bytes> {
-        let cell = {
+        let entry_ref = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.entries.get(path).map(|entry| entry.gzip.clone())
+            state
+                .entries
+                .get(path)
+                .filter(|entry| Arc::ptr_eq(&entry.asset, asset))
+                .map(|entry| (entry.gzip.clone(), entry.inserted))
         };
-        let Some(cell) = cell else {
+        let Some((cell, inserted)) = entry_ref else {
             return gzip_blocking(&asset.raw).await;
         };
         let raw = asset.raw.clone();
@@ -154,45 +168,71 @@ impl AssetCache {
                 result.unwrap_or_else(|error| Err(io::Error::other(error)))
             })
             .await?;
-        Ok(compressed.clone())
+        let out = compressed.clone();
+        self.record_gzip_bytes(path, inserted, out.len());
+        Ok(out)
+    }
+
+    fn record_gzip_bytes(&self, path: &Path, inserted: u64, gzip_bytes: usize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state.entries.get_mut(path) {
+            if entry.inserted == inserted && entry.gzip_bytes == 0 {
+                entry.gzip_bytes = gzip_bytes;
+                state.total_bytes = state.total_bytes.saturating_add(gzip_bytes);
+                self.trim(&mut state);
+            }
+        }
     }
 
     pub fn drop(&self, path: &Path) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.entries.remove(path);
+        if let Some(removed) = state.entries.remove(path) {
+            state.total_bytes = state.total_bytes.saturating_sub(entry_bytes(&removed));
+            compact_order(&mut state);
+        }
     }
 
     pub fn clear(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .clear();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.clear();
+        state.order.clear();
+        state.total_bytes = 0;
     }
 
     /// Insertion-ordered, byte-capped eviction. The newest entry is always
     /// kept so a single oversized asset remains servable.
     fn trim(&self, state: &mut State) {
-        while state.entries.values().map(entry_bytes).sum::<usize>() > self.max_bytes
-            && state.entries.len() > 1
-        {
-            let oldest = state
+        while state.total_bytes > self.max_bytes && state.entries.len() > 1 {
+            let Some((inserted, path)) = state.order.pop_front() else {
+                break;
+            };
+            let is_current = state
                 .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.inserted)
-                .map(|(path, _)| path.clone());
-            match oldest {
-                Some(path) => {
-                    state.entries.remove(&path);
+                .get(&path)
+                .is_some_and(|entry| entry.inserted == inserted);
+            if is_current {
+                if let Some(removed) = state.entries.remove(&path) {
+                    state.total_bytes = state.total_bytes.saturating_sub(entry_bytes(&removed));
                 }
-                None => break,
             }
         }
     }
 }
 
+fn compact_order(state: &mut State) {
+    let limit = state.entries.len().saturating_mul(2).max(64);
+    if state.order.len() > limit {
+        state.order.retain(|(seq, path)| {
+            state
+                .entries
+                .get(path)
+                .is_some_and(|entry| entry.inserted == *seq)
+        });
+    }
+}
+
 fn entry_bytes(entry: &Entry) -> usize {
-    entry.asset.raw.len() + entry.gzip.get().map_or(0, Bytes::len)
+    entry.asset.raw.len() + entry.gzip_bytes
 }
 
 async fn gzip_blocking(raw: &Bytes) -> io::Result<Bytes> {
