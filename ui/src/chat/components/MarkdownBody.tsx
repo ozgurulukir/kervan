@@ -47,6 +47,10 @@ function StreamingMarkdownBody(props: { text: string; class?: string }) {
           prev.settled.length,
           prev.settled.length + rel,
         );
+        // Settled chunks parse in isolation, so reference links and
+        // footnotes only resolve at finalize (the static full parse);
+        // intentional tradeoff — re-parsing settled prefixes would
+        // defeat the incremental settle.
         const nodes = htmlToNodes(renderMarkdown(delta, { plain: true }));
         const settled = prev.settled + delta;
         return nodes.length > 0

@@ -132,6 +132,59 @@ describe("MarkdownBody incremental streaming", () => {
     }
   });
 
+  it("settles CRLF text at blank-line boundaries and keeps the settled node mounted", () => {
+    const spy = vi.spyOn(markdown, "renderMarkdown");
+    const view = mountStreaming("First\r\n\r\nSecond");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      const firstPara = container?.querySelector("p");
+      expect(firstPara?.textContent).toBe("First");
+      expect(spy.mock.calls).toEqual([
+        ["First\r\n\r\n", { plain: true }],
+        ["Second", { plain: true }],
+      ]);
+
+      spy.mockClear();
+      view.setText("First\r\n\r\nSecond updated");
+      expect(spy.mock.calls).toEqual([["Second updated", { plain: true }]]);
+      expect(container?.querySelector("p")).toBe(firstPara);
+      expect(container?.querySelectorAll(":scope > p")[1]?.textContent).toBe(
+        "Second updated",
+      );
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps unclosed tilde fences with blank lines in the active tail", () => {
+    const spy = vi.spyOn(markdown, "renderMarkdown");
+    const view = mountStreaming("Intro\n\n~~~\nconst a = 1;\n\nconst b = 2;");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      const intro = container?.querySelector("p");
+      expect(intro?.textContent).toBe("Intro");
+      expect(spy.mock.calls).toEqual([
+        ["Intro\n\n", { plain: true }],
+        ["~~~\nconst a = 1;\n\nconst b = 2;", { plain: true }],
+      ]);
+
+      spy.mockClear();
+      const closed = "Intro\n\n~~~\nconst a = 1;\n\nconst b = 2;\n~~~\n\nAfter";
+      view.setText(closed);
+      expect(spy.mock.calls).toEqual([
+        ["~~~\nconst a = 1;\n\nconst b = 2;\n~~~\n\n", { plain: true }],
+        ["After", { plain: true }],
+      ]);
+      expect(container?.querySelector("p")).toBe(intro);
+      expect(container?.querySelector("pre code")?.textContent).toContain(
+        "const b = 2;",
+      );
+      expect(container?.querySelector(".hljs-keyword")).toBeNull();
+    } finally {
+      view.cleanup();
+    }
+  });
+
   it("resets cleanly without stale HTML when text shrinks or changes", () => {
     const view = mountStreaming("Alpha\n\nBeta\n\nGamma");
     try {
