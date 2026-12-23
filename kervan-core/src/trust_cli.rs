@@ -40,8 +40,8 @@ pub fn handle(args: &[String]) -> i32 {
             run_list(&config_path);
             0
         }
-        Some("revoke") => match run_revoke(&config_path, &args[1..]) {
-            Ok(Some(entry)) => {
+        Some("revoke") => match execute_revoke(&config_path, &args[1..]) {
+            Ok((_, Some(entry))) => {
                 let feed = kervan_core::mesh::events_feed::init_global_default();
                 trust::emit_to(Some(feed), trust::revoked_event(&entry));
                 println!(
@@ -51,11 +51,8 @@ pub fn handle(args: &[String]) -> i32 {
                 );
                 0
             }
-            Ok(None) => {
-                eprintln!(
-                    "trust revoke: no matching entry for '{}'",
-                    args[1..].join(" ")
-                );
+            Ok((target, None)) => {
+                eprintln!("{}", format_revoke_not_found(&target));
                 1
             }
             Err(message) => {
@@ -167,15 +164,44 @@ pub fn run_list(config_path: &Path) {
     println!("{}", format_list_output(config_path));
 }
 
-/// Revoke by path or digest; `Ok(None)` = no matching entry.
-pub fn run_revoke(
+/// Parse the revoke target: exactly one positional (path or sha256),
+/// mirroring `parse_add_args` -- a leading `--` ends flag parsing so a
+/// flag-looking path can be named, and any other flag-like token is
+/// rejected instead of being silently treated as the target (#1308).
+fn parse_revoke_args(args: &[String]) -> Result<String, String> {
+    let mut target: Option<String> = None;
+    let mut end_of_flags = false;
+    for arg in args {
+        if !end_of_flags {
+            if arg == "--" {
+                end_of_flags = true;
+                continue;
+            }
+            if is_flag_like(arg) {
+                return Err(format!("trust revoke: unrecognized flag '{arg}'"));
+            }
+        }
+        if target.is_none() {
+            target = Some(arg.clone());
+        } else {
+            return Err("trust revoke: exactly one path or sha256 expected".to_string());
+        }
+    }
+    target.ok_or_else(|| "trust revoke: a path or sha256 digest is required".to_string())
+}
+
+fn format_revoke_not_found(target: &str) -> String {
+    format!("trust revoke: no matching entry for '{target}'")
+}
+
+fn execute_revoke(
     config_path: &Path,
     args: &[String],
-) -> Result<Option<trust::TrustedWorkspace>, String> {
-    let target = args
-        .first()
-        .ok_or("trust revoke: a path or sha256 digest is required")?;
-    trust::revoke_from(config_path, target).map_err(|e| format!("trust revoke: {e}"))
+) -> Result<(String, Option<trust::TrustedWorkspace>), String> {
+    let target = parse_revoke_args(args)?;
+    let removed =
+        trust::revoke_from(config_path, &target).map_err(|e| format!("trust revoke: {e}"))?;
+    Ok((target, removed))
 }
 
 #[cfg(test)]
@@ -218,17 +244,19 @@ mod tests {
         assert_eq!(cfg.trust_gate.trusted_workspaces[0].scope, TrustScope::Full);
 
         // Revoke by path.
-        let removed = run_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
-            .unwrap()
-            .expect("entry removed");
+        let (_, removed) = execute_revoke(&cfg_path, &[ws.to_string_lossy().to_string()]).unwrap();
+        let removed = removed.expect("entry removed");
         assert_eq!(removed.path_sha256, entry.path_sha256);
         let cfg = config::load_config_from(&cfg_path);
         assert!(cfg.trust_gate.trusted_workspaces.is_empty());
 
         // Revoke again → None.
-        assert!(run_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
-            .unwrap()
-            .is_none());
+        assert!(
+            execute_revoke(&cfg_path, &[ws.to_string_lossy().to_string()])
+                .unwrap()
+                .1
+                .is_none()
+        );
     }
 
     #[test]
@@ -240,9 +268,8 @@ mod tests {
         run_add(&cfg_path, &[ws.to_string_lossy().to_string()]).unwrap();
         let cfg = config::load_config_from(&cfg_path);
         let sha = cfg.trust_gate.trusted_workspaces[0].path_sha256.clone();
-        let removed = run_revoke(&cfg_path, &[sha])
-            .unwrap()
-            .expect("digest match removes");
+        let (_, removed) = execute_revoke(&cfg_path, &[sha]).unwrap();
+        let removed = removed.expect("digest match removes");
         assert_eq!(
             removed.canonical_path,
             trust::canonicalize(&ws).to_string_lossy()
@@ -293,5 +320,52 @@ mod tests {
             let err = parse_add_args(&bad).unwrap_err();
             assert!(err.contains("--scope requires a value"), "{err}");
         }
+    }
+
+    #[test]
+    fn revoke_accepts_plain_path_and_digest() {
+        assert_eq!(
+            parse_revoke_args(&["/some/ws".to_string()]).unwrap(),
+            "/some/ws"
+        );
+        let sha = "a".repeat(64);
+        assert_eq!(parse_revoke_args(std::slice::from_ref(&sha)).unwrap(), sha);
+        // Bare `-` is a positional, not a flag (is_flag_like excludes it).
+        assert_eq!(parse_revoke_args(&["-".to_string()]).unwrap(), "-");
+    }
+
+    #[test]
+    fn revoke_end_of_flags_allows_flag_named_target() {
+        // #1308: `--` ends flag parsing (parity with `trust add`).
+        assert_eq!(
+            parse_revoke_args(&["--".to_string(), "--weird-workspace".to_string()]).unwrap(),
+            "--weird-workspace"
+        );
+    }
+
+    #[test]
+    fn revoke_rejects_flag_like_extra_and_missing_targets() {
+        let err = parse_revoke_args(&["--json".to_string()]).unwrap_err();
+        assert!(err.contains("unrecognized flag '--json'"), "{err}");
+        let err = parse_revoke_args(&["/ws".to_string(), "extra".to_string()]).unwrap_err();
+        assert!(err.contains("exactly one"), "{err}");
+        let err = parse_revoke_args(&[]).unwrap_err();
+        assert!(err.contains("required"), "{err}");
+        let err = parse_revoke_args(&["--".to_string()]).unwrap_err();
+        assert!(err.contains("required"), "{err}");
+    }
+
+    #[test]
+    fn revoke_not_found_formats_parsed_target_without_separator() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        let (target, removed) =
+            execute_revoke(&cfg_path, &["--".to_string(), "--missing".to_string()]).unwrap();
+        assert!(removed.is_none());
+        assert_eq!(target, "--missing");
+        assert_eq!(
+            format_revoke_not_found(&target),
+            "trust revoke: no matching entry for '--missing'"
+        );
     }
 }

@@ -70,7 +70,8 @@ fn is_command_whitespace(c: char) -> bool {
 /// Parse a message that starts with `/` into a lowercased command and trimmed
 /// arguments, or `None` when the text is not a slash command. Leading
 /// whitespace disqualifies it, as does a lone `/` with no command name.
-/// Mirrors the SDK's `parseCommand`.
+/// A trailing `@botname` suffix (Telegram group addressing,
+/// `/model@kervan_bot`) is stripped. Mirrors the SDK's `parseCommand`.
 pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     if !text.starts_with('/') {
         return None;
@@ -86,8 +87,26 @@ pub fn parse_command(text: &str) -> Option<ParsedCommand> {
     if name.is_empty() {
         return None;
     }
+    // Strip a trailing `@[A-Za-z0-9_]+` bot suffix (#1307), mirroring the TS
+    // lowercase-then-strip order: `name` is lowercased below, and the suffix
+    // scan accepts ASCII alphanumerics/underscore either way. A bare
+    // trailing `@` (no suffix chars) is kept, matching TS.
+    let stripped = match name.rfind('@') {
+        Some(at)
+            if at + 1 < name.len()
+                && name[at + 1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            &name[..at]
+        }
+        _ => name,
+    };
+    if stripped.is_empty() {
+        return None;
+    }
     Some(ParsedCommand {
-        command: format!("/{}", name.to_lowercase()),
+        command: format!("/{}", stripped.to_lowercase()),
         args: args.to_owned(),
     })
 }

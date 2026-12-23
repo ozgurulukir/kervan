@@ -18,7 +18,7 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
-import { isFlagLike, splitFlagEq } from "./cli/flagParser.js";
+import { isFlagLike, parsePositiveInt, splitFlagEq } from "./cli/flagParser.js";
 import { ensureWebToken } from "./webToken.js";
 import { maskSecret } from "./mask.js";
 import {
@@ -263,8 +263,8 @@ export function parseOnboardArgs(args: string[]): {
         options.apiKey = value;
         break;
       case "--context-window": {
-        const n = Number(value);
-        if (!Number.isSafeInteger(n) || n <= 0) {
+        const n = parsePositiveInt(value ?? "");
+        if (n === null) {
           return {
             options,
             error: `--context-window must be a positive integer (got: ${value})`,
@@ -413,13 +413,69 @@ export function question(
 ): Promise<string> {
   const rl = readline.createInterface({ input: io.input, output: io.output });
   const suffix = fallback !== "" ? ` ${DIM}[${fallback}]${RESET}` : "";
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    // EOF before an answer: the readline question callback never fires, so
+    // reject on stream end instead — a re-prompt loop over dead stdin would
+    // otherwise hang forever rather than fail loudly (#1311 review N2). An
+    // already-ended stream never re-emits `end`/`close` to a fresh
+    // interface, so check synchronously first. The `settled` flag keeps the
+    // normal close-after-answer from rejecting.
+    const input = io.input as NodeJS.ReadableStream & {
+      readableEnded?: boolean;
+      destroyed?: boolean;
+    };
+    if (input.readableEnded || input.destroyed) {
+      rl.close();
+      reject(new Error("Input closed (EOF) while waiting for an answer"));
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      io.input.removeListener("end", onEof);
+      rl.removeListener("close", onEof);
+    };
+    const onEof = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        rl.close();
+        reject(new Error("Input closed (EOF) while waiting for an answer"));
+      }
+    };
+    io.input.once("end", onEof);
+    rl.once("close", onEof);
     rl.question(`${prompt}${suffix}: `, (answer) => {
+      settled = true;
+      cleanup();
       rl.close();
       const trimmed = answer.trim();
       resolve(trimmed === "" ? fallback : trimmed);
     });
   });
+}
+
+/**
+ * Ask for a strictly positive context window (#1308), re-prompting until the
+ * answer parses via the shared `parsePositiveInt` (digits only \u2014 no `1e6`,
+ * `100.0`, or `+5`). An empty Enter accepts the bracketed default, which
+ * `question` returns in place of the typed answer.
+ */
+export async function promptContextWindow(
+  fallback: number,
+  io?: PromptIo,
+): Promise<number> {
+  for (;;) {
+    const answer = await question(
+      `Context window (tokens)`,
+      String(fallback),
+      io,
+    );
+    const n = parsePositiveInt(answer);
+    if (n !== null) return n;
+    console.log(
+      `  ${FG_YELLOW}Context window must be a positive integer (got: ${answer}).${RESET}`,
+    );
+  }
 }
 
 /** Prompt for a secret with echo disabled (raw-mode keypress capture). */
@@ -693,11 +749,7 @@ export async function runOnboard(args: string[]): Promise<number> {
     model = await question(`Model`, preset.defaultModel);
   }
 
-  const contextAnswer = await question(
-    `Context window (tokens)`,
-    String(preset.contextWindow),
-  );
-  const contextWindow = Number(contextAnswer) || preset.contextWindow;
+  const contextWindow = await promptContextWindow(preset.contextWindow);
 
   let apiKey = "";
   if (preset.keyRequired) {

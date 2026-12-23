@@ -29,6 +29,7 @@ import {
   handleGatewayBack,
   handleGatewayHome,
   handleGatewayProjects,
+  tokenizeArgs,
 } from "./commands/projects.js";
 import {
   formatTasksMarkdown,
@@ -107,7 +108,12 @@ import {
   type IpcMethodName,
 } from "../index.js";
 
-export { CANONICAL_COMMAND_REGISTRY, isPrivilegedCommand };
+export {
+  CANONICAL_COMMAND_REGISTRY,
+  isPrivilegedCommand,
+  renderHelp,
+  tokenizeArgs,
+};
 
 export interface IpcTarget {
   connected?: boolean;
@@ -128,7 +134,8 @@ export interface IpcTarget {
 /**
  * Parse a message text into command name and arguments.
  * Returns null if the text is not a slash command (leading whitespace or a
- * lone `/` with no command name disqualifies it).
+ * lone `/` with no command name disqualifies it). A trailing `@botname`
+ * suffix (Telegram group addressing, `/model@kervan_bot`) is stripped.
  */
 export function parseCommand(
   text: string,
@@ -136,7 +143,10 @@ export function parseCommand(
   if (!text || !text.startsWith("/")) return null;
   const trimmed = text.trim();
   const wsIdx = trimmed.search(/\s/);
-  const name = (wsIdx === -1 ? trimmed : trimmed.slice(0, wsIdx)).toLowerCase();
+  const rawName = (
+    wsIdx === -1 ? trimmed : trimmed.slice(0, wsIdx)
+  ).toLowerCase();
+  const name = rawName.replace(/@[a-z0-9_]+$/, "");
   if (name === "/") return null;
   return {
     command: name,

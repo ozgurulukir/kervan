@@ -75,6 +75,13 @@ export const SURFACE_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(
   Object.keys(SURFACE_ONLY_COMMANDS),
 );
 
+/**
+ * Telegram group messages address commands as `/model@botname`. The shared
+ * parser strips a trailing `@[a-z0-9_]+` suffix anchored at the end of the
+ * command token (#1307 parity with Rust `parse_command`, pinned in
+ * `kervan-web/tests/command_parity.rs`); telegram delegates plainly — a
+ * local pre-strip with weaker anchoring would diverge from that parity.
+ */
 export function parseCommand(
   text: string,
 ): { command: string; args: string } | null {

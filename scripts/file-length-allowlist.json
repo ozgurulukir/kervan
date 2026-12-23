@@ -631,6 +631,10 @@
     "max": 344,
     "reason": "write-boundary remedy names the default temp scratch boundary (#1082)"
   },
+  "kervan-core/src/trust_cli.rs": {
+    "max": 378,
+    "reason": "print parsed target on revoke not-found with regression test (#1308)"
+  },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,
     "reason": "shared check_client_workspace for gate-first project creation (#867)"
@@ -688,8 +692,8 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 842,
-    "reason": "/evolution dispatch and handler (#1053)"
+    "max": 852,
+    "reason": "shared tokenizer help text and strict flag parsing wiring (#1307, #1308)"
   },
   "ts-ipc/gateway/turnRunner.ts": {
     "max": 311,
@@ -700,8 +704,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 793,
-    "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
+    "max": 845,
+    "reason": "remove both EOF listeners on question() settlement (#1311)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 398,

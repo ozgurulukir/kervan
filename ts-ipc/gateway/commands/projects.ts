@@ -15,8 +15,8 @@ export {
   formatProjectsMarkdown,
 } from "./projectsFormat.js";
 
-/** Split a slash-command argument string, honoring quotes and `\"` escapes. */
-function tokenizeArgs(input: string): string[] {
+/** Split a slash-command argument string, honoring quotes, `\"` escapes, and `\ ` (escaped space outside quotes). */
+export function tokenizeArgs(input: string): string[] {
   const out: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
@@ -28,7 +28,8 @@ function tokenizeArgs(input: string): string[] {
       i + 1 < input.length &&
       ((quote !== "'" && input[i + 1] === '"') ||
         (quote === "'" && input[i + 1] === "'") ||
-        (quote === '"' && input[i + 1] === "\\"))
+        (quote === '"' && input[i + 1] === "\\") ||
+        (quote === null && /\s/.test(input[i + 1])))
     ) {
       current += input[++i];
       inToken = true;
