@@ -1552,6 +1552,114 @@ async fn stalled_consumer_abort_during_blocked_chunk_send_returns_aborted() {
     );
 }
 
+/// (#1314) OpenAI framed block mixing valid deltas and an invalid JSON line
+/// logs-and-continues instead of failing the turn.
+#[tokio::test]
+async fn openai_framed_mixed_valid_and_invalid_lines_continues_turn() {
+    let mixed = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"first\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}\n",
+        "data: {not valid json}\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" second\"},\"finish_reason\":null,\"index\":0}],\"id\":\"m\",\"model\":\"m\",\"object\":\"chat.completion.chunk\"}"
+    );
+    let stream = openai_stream(&[mixed, "data: [DONE]"]);
+    let (tx, mut rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(stream, &config, &tx).await;
+    assert!(
+        matches!(result, StreamIngest::Continue(_)),
+        "expected Continue, got {}",
+        fmt_ingest(&result)
+    );
+    let mut text = String::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::AssistantChunk { content, .. } = ev {
+            text.push_str(&content);
+        }
+    }
+    assert_eq!(text, "first second");
+}
+
+/// (#1314) Anthropic framed block mixing valid deltas and an invalid JSON line
+/// logs-and-continues instead of failing the turn.
+#[tokio::test]
+async fn anthropic_framed_mixed_valid_and_invalid_lines_continues_turn() {
+    let mixed = concat!(
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"alpha\"}}\n",
+        "data: {not valid json}\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" beta\"}}\n\n"
+    );
+    let frames = [
+        sse(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+        ),
+        sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+        mixed.to_string(),
+        sse(r#"{"type":"content_block_stop","index":0}"#),
+        sse(r#"{"type":"message_stop"}"#),
+    ];
+    let (tx, mut rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    assert!(
+        matches!(result, StreamIngest::Continue(_)),
+        "expected Continue, got {}",
+        fmt_ingest(&result)
+    );
+    let mut text = String::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::AssistantChunk { content, .. } = ev {
+            text.push_str(&content);
+        }
+    }
+    assert_eq!(text, "alpha beta");
+}
+
+/// (#1314) Oversized OpenAI SSE frame buffer stays fatal.
+#[tokio::test]
+async fn openai_sse_frame_overflow_is_fatal() {
+    let huge = vec![b'x'; crate::api::sse_framing::MAX_SSE_FRAME_BYTES + 1];
+    let stream = UnifiedStream::OpenAi(OpenAiSseStream::new(futures::stream::iter(vec![Ok(
+        Bytes::from(huge),
+    )])));
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(stream, &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => {
+            assert_eq!(err.code, "stream_error");
+            assert!(
+                err.message.contains("SSE frame overflow"),
+                "unexpected message: {}",
+                err.message
+            );
+        }
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1314) Oversized Anthropic SSE frame buffer stays fatal.
+#[tokio::test]
+async fn anthropic_sse_frame_overflow_is_fatal() {
+    let huge = vec![b'x'; crate::api::sse_framing::MAX_SSE_FRAME_BYTES + 1];
+    let stream = UnifiedStream::Anthropic(crate::api::anthropic_client::SseStream::new(
+        futures::stream::iter(vec![Ok(Bytes::from(huge))]),
+    ));
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(stream, &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => {
+            assert_eq!(err.code, "stream_error");
+            assert!(
+                err.message.contains("SSE frame overflow"),
+                "unexpected message: {}",
+                err.message
+            );
+        }
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
 fn fmt_ingest(result: &StreamIngest) -> String {
     match result {
         StreamIngest::Continue(_) => "Continue".to_string(),

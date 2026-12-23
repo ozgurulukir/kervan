@@ -78,7 +78,8 @@ fn abort_stream_ingest(messages: &mut Vec<Message>) -> StreamIngest {
 /// True for provider-declared transient stream errors: rate limiting and
 /// server-side failures, whether carried as the dedicated variants or as
 /// a 5xx `HttpError` (the shape mid-stream provider errors arrive in).
-/// Auth, bad-request, parse and network errors stay fatal.
+/// Auth, bad-request, SSE frame overflow and network errors stay fatal
+/// (per-line `ParseError` is logged and skipped in `ingest_stream_events`).
 fn is_retryable_stream_error(error: &ApiError) -> bool {
     matches!(
         error,
@@ -807,6 +808,10 @@ pub async fn ingest_stream_events(
                 if total_bytes > MAX_TOTAL_STREAM_BYTES || open_blocks.len() > MAX_OPEN_BLOCKS {
                     return overflow_fatal(tx, "stream");
                 }
+            }
+            Err(ApiError::ParseError(ref msg)) => {
+                crate::log_lifecycle!(warn, "[WARN] Skipping unparseable SSE event line: {}", msg);
+                continue;
             }
             Err(e) => {
                 return handle_stream_error(

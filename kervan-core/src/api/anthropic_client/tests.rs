@@ -84,6 +84,11 @@ fn test_parse_sse_event_invalid_json() {
     assert!(result.is_some());
     let err = result.unwrap().unwrap_err();
     assert!(matches!(err, ApiError::ParseError(_)));
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("not valid json") && !msg.contains("(data:"),
+        "parse error must stay payload-free: {msg}"
+    );
 }
 
 #[test]
