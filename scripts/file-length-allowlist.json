@@ -192,24 +192,24 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/archive.rs": {
-    "max": 539,
-    "reason": "two-file memory journal with crash-safe archive recovery (#1245)"
+    "max": 544,
+    "reason": "on-load topic derivation alongside preserved validity fields (#1361)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 419,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
+    "max": 420,
+    "reason": "exhaustive DecayConfig fixture gains temporal_enabled field (#1361)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 743,
-    "reason": "fractional decay with idempotent recency anchor advancement (#1246)"
+    "max": 766,
+    "reason": "temporal_enabled gate and temporal fixture updates for bi-temporal filtering (#1361)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 782,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1902,
-    "reason": "two-file memory journal with atomic incident/archive writes and recovery (#1245)"
+    "max": 1910,
+    "reason": "bi-temporal validity fields and active-version filtering on read paths (#1361)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
     "max": 567,
@@ -520,8 +520,8 @@
     "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/memory.rs": {
-    "max": 333,
-    "reason": "surface archive write errors through IPC replies (#1189)"
+    "max": 386,
+    "reason": "memory listing temporal filtering and its hermetic tests (#1361)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 347,
