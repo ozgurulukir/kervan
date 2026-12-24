@@ -86,6 +86,16 @@ impl ToolRegistry {
             .insert(server.to_string(), tools);
     }
 
+    /// Withdraw one server's whole bucket (#1333): a config reload removed,
+    /// disabled or restarted the server, so its tools must leave the live
+    /// catalog — and not linger as an empty bucket key.
+    pub fn remove_server_tools(&self, server: &str) {
+        self.buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(server);
+    }
+
     /// Full catalog: head + buckets + tail.
     pub fn snapshot(&self) -> Vec<Arc<dyn Tool>> {
         let mut out = self.head.clone();

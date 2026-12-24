@@ -10,7 +10,9 @@
 /** Live connection state from the daemon's connection manager. */
 export interface McpServerRuntime {
   /** ready | connecting | disconnected | failed | skipped, plus the
-   *  synthesized requires_restart | disabled_by_config (no live slot). */
+   *  synthesized requires_restart | disabled_by_config (no live slot). Since
+   *  #1333 a `config reload` reconciles the MCP server set live, so
+   *  requires_restart's `reason` names `kervan config reload` as the remedy. */
   state: string;
   tool_count?: number;
   restarts?: number;

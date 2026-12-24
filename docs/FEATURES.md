@@ -104,7 +104,7 @@ A closed learning loop:
 
 ### 🔌 Extensible
 
-- **MCP client (stdio / HTTP / SSE)** — the daemon connects configured MCP servers at boot (stdio processes and Streamable HTTP / legacy SSE endpoints) and registers their tools as first-class tools named `mcp__<server>__<tool>`; calls execute against the server with auto-reconnect and live catalog refresh (`/mcp refresh`); tools register as deferred stubs (`mcp_deferred_tools`) that expand to full schemas on first use; `/mcp` shows live per-server state in the CLI and every chat gateway (`/mcp refresh [server]` in the CLI and Telegram), plus an MCP panel in the web UI
+- **MCP client (stdio / HTTP / SSE)** — the daemon connects configured MCP servers at boot (stdio processes and Streamable HTTP / legacy SSE endpoints) and registers their tools as first-class tools named `mcp__<server>__<tool>`; calls execute against the server with auto-reconnect and live catalog refresh (`/mcp refresh`); `kervan config reload` reconciles the server set itself — added servers start, edited ones rebuild, removed/disabled ones stop and their tools disappear, and an `mcp_enabled` flip applies — without a daemon restart (#1333); tools register as deferred stubs (`mcp_deferred_tools`) that expand to full schemas on first use; `/mcp` shows live per-server state in the CLI and every chat gateway (`/mcp refresh [server]` in the CLI and Telegram), plus an MCP panel in the web UI
 - **Skills** — markdown-based skill files loaded into system prompt (personal + project scope)
 - **Plugins** — directory-based plugin system with tools, skills, and MCP configs
 - **Many LLM models** — Anthropic native + compatible OpenAI-style APIs (OpenRouter, Ollama, vLLM, etc.)

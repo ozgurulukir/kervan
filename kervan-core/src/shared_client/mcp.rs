@@ -6,6 +6,23 @@ use kervan_core::ipc::protocol::RequestId;
 use super::WriterRef;
 use crate::SharedState;
 
+/// Synthesized `runtime` for a discovered server that has no live slot
+/// (`listMcpServers`, #1333): either MCP is switched off, or the spec was
+/// discovered since the last reconcile. The `state` string stays
+/// `requires_restart` / `disabled_by_config` (wire compatibility with the
+/// existing CLI/UI), and `reason` names the live remedy (`kervan config
+/// reload`, #1333).
+pub(super) fn unconnected_runtime(mcp_enabled: bool) -> serde_json::Value {
+    serde_json::json!({
+        "state": if mcp_enabled { "requires_restart" } else { "disabled_by_config" },
+        "reason": if mcp_enabled {
+            "not connected yet — run `kervan config reload` to apply (or restart the daemon)"
+        } else {
+            "mcp_enabled is false — set it to true and reload to connect"
+        }
+    })
+}
+
 pub(super) async fn scm_list_mcp_servers(
     shared: &SharedState,
     work_cwd: &PathBuf,
@@ -22,9 +39,18 @@ pub(super) async fn scm_list_mcp_servers(
             let mut v = serde_json::to_value(info).unwrap_or(serde_json::Value::Null);
             let runtime = match statuses.get(&info.name) {
                 Some(st) => serde_json::to_value(st).unwrap_or(serde_json::Value::Null),
-                None => serde_json::json!({
-                    "state": if shared.kervan_config.read().unwrap_or_else(|e| e.into_inner()).mcp_enabled { "requires_restart" } else { "disabled_by_config" }
-                }),
+                // No live slot: either MCP is switched off, or this spec was
+                // discovered since the last reconcile. The state string stays
+                // `requires_restart` (wire compat with existing clients), and
+                // `reason` names the live remedy (#1333).
+                None => {
+                    let enabled = shared
+                        .kervan_config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mcp_enabled;
+                    unconnected_runtime(enabled)
+                }
             };
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("runtime".to_string(), runtime);
@@ -62,3 +88,81 @@ pub(super) async fn scm_mcp_refresh(
             .await,
     );
 }
+
+/// Reconcile the live MCP runtime with the freshly discovered server set on
+/// `config.reload` (#1333): start new servers, rebuild changed ones, stop
+/// removed/disabled ones (withdrawing their tool buckets), and apply an
+/// `mcp_enabled` flip. Returns the reconcile report so the caller can surface
+/// specs that cannot be applied live in `non_reloadable_ignored`.
+pub(super) async fn reconcile_mcp_runtime(
+    shared: &SharedState,
+    cfg: &kervan_core::config::KervanConfig,
+    servers: Vec<kervan_core::discovery::mcp_config::McpServerInfo>,
+) -> kervan_core::mcp::ReconcileReport {
+    let report = shared
+        .mcp_manager
+        .reconcile(servers, kervan_core::mcp::McpLaunchConfig::from(cfg))
+        .await;
+    if !(report.started.is_empty()
+        && report.restarted.is_empty()
+        && report.stopped.is_empty()
+        && report.skipped.is_empty())
+    {
+        kervan_core::log_lifecycle!(
+            info,
+            "[mcp] config reload reconciled: started={:?} restarted={:?} stopped={:?} skipped={:?} unchanged={}",
+            report.started,
+            report.restarted,
+            report.stopped,
+            report.skipped,
+            report.unchanged.len()
+        );
+    }
+    report
+}
+
+/// Discover + reconcile + fold in one call for `config.reload` (#1333): runs
+/// the boot discovery scope filter, reconciles the live manager, and returns
+/// the reload's `non_reloadable_ignored` list (config-level entries first).
+pub(super) async fn reload_mcp_reconcile(
+    shared: &SharedState,
+    cfg: &kervan_core::config::KervanConfig,
+    config_ignored: Vec<String>,
+) -> Vec<String> {
+    let servers =
+        kervan_core::mcp::discover_scoped_servers(std::path::Path::new(&shared.workspace_cwd), cfg)
+            .await;
+    let report = reconcile_mcp_runtime(shared, cfg, servers).await;
+    merge_non_reloadable(config_ignored, &report)
+}
+
+/// Fold the MCP reconcile's non-reloadable entries into the reload's
+/// `non_reloadable_ignored` list (#1333), keeping config-level entries first.
+pub(super) fn merge_non_reloadable(
+    mut config_ignored: Vec<String>,
+    report: &kervan_core::mcp::ReconcileReport,
+) -> Vec<String> {
+    config_ignored.extend(report.non_reloadable_ignored.iter().cloned());
+    config_ignored
+}
+
+/// Build the `config.reload` response body (`config` masked) carrying the
+/// merged `non_reloadable_ignored` list when non-empty (#1333).
+pub(super) fn reload_response(
+    cfg: &kervan_core::config::KervanConfig,
+    non_reloadable_ignored: Vec<String>,
+) -> serde_json::Value {
+    let mut config_json = serde_json::to_value(cfg).unwrap_or(serde_json::json!({}));
+    super::system::mask_secret_values(&mut config_json);
+    let mut resp = serde_json::json!({
+        "success": true,
+        "config": config_json,
+    });
+    if !non_reloadable_ignored.is_empty() {
+        resp["non_reloadable_ignored"] = serde_json::to_value(&non_reloadable_ignored).unwrap();
+    }
+    resp
+}
+
+#[cfg(test)]
+mod mcp_reload_tests;
