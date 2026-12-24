@@ -45,9 +45,13 @@ if [ "${SKIP_HOOKS:-0}" = "1" ]; then
   exit 0
 fi
 
-# Every file the `scripts/*.test.mjs` suites read. A change to one of them has to
-# run those suites, exactly as the old unconditional run did.
-TOOLING_PATTERN='^(scripts/|\.husky/|\.github/|deploy/)|(^|/)(package\.json|package-lock\.json|Makefile|rust-toolchain\.toml|\.nvmrc|lint-staged\.config\.js|install\.(sh|ps1)|start\.sh)$'
+# Every file the `scripts/*.test.mjs` suites assert on. A change to one of them has
+# to run those suites, exactly as the old unconditional run did. Four of them are
+# whole-tree scanners, which is why the pattern reaches beyond the named roots:
+# check-shell.mjs lints every tracked `*.sh`, check-lock-poisoning.mjs scans
+# `kervan-core/src/**/*.rs`, ui-case-collision.test.mjs walks `ui/src/**`, and
+# ci-gates.test.mjs reads the WhatsApp crypto patch helper (#1356 review).
+TOOLING_PATTERN='^(scripts/|\.husky/|\.github/|deploy/|ui/src/|gateways/whatsapp/scripts/)|\.(rs|sh|ps1)$|(^|/)(package\.json|package-lock\.json|Makefile|rust-toolchain\.toml|\.nvmrc|lint-staged\.config\.js)$'
 
 # One scratch dir for the whole run. The changed-path list is read back
 # NUL-delimited (`git diff -z`) and only then split into lines, so a path with
@@ -101,13 +105,11 @@ else
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE '\.(ts|tsx|js|mjs)$'; then ts_changed=1; fi
   # The tooling guards its own surface, and that surface is every file the
-  # `scripts/*.test.mjs` suites read. `.husky/` matters most: a change to this
-  # file has to run the guard that reads the hook itself
-  # (scripts/cargo-locked.test.mjs). `scripts/` alone would be a coverage
-  # regression against the old unconditional run — ci-gates.test.mjs reads
-  # rust-toolchain.toml, install-launchers.test.mjs reads install.sh,
-  # node-pin.test.mjs reads .nvmrc, and lint-staged.config.js is read by a suite
-  # of its own (#1356 review).
+  # `scripts/*.test.mjs` suites assert on — including the whole-tree scanners,
+  # which is why a Rust, `*.sh` or `ui/src` change runs them too. `.husky/`
+  # matters most: a change to this file has to run the guard that reads the hook
+  # itself (scripts/cargo-locked.test.mjs). A `scripts/`-only pattern would be a
+  # coverage regression against the old unconditional run (#1356 review).
   if printf '%s\n' "$files" | grep -qE "$TOOLING_PATTERN"; then
     scripts_changed=1
   fi

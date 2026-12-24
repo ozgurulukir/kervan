@@ -61,6 +61,64 @@ function git(cwd, args, env) {
   return result.stdout.trim();
 }
 
+/** The real path of `name` on the host PATH, or null. */
+function onHostPath(name) {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      // Not this directory; keep looking.
+    }
+  }
+  return null;
+}
+
+/** POSIX single-quoting for a path that ends up in a generated wrapper script. */
+function quote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Tools the hook — and git itself — need inside the fixture's own bin. */
+const NEEDED_TOOLS = [
+  "sh",
+  "bash",
+  "git",
+  "mktemp",
+  "tr",
+  "grep",
+  "rm",
+  "cat",
+  "dirname",
+  "basename",
+  "env",
+  "sed",
+  "awk",
+];
+
+/**
+ * The parent environment with every `GIT_*` variable removed.
+ *
+ * Those variables describe the repository being pushed: `GIT_DIR` and
+ * `GIT_COMMON_DIR` in a linked worktree, `GIT_INDEX_FILE`, and the
+ * `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*` env config. A hook inherits them, so a
+ * fixture that does the same commits into the operator's repository: the round-one
+ * review reproduced a real push that added the fixture's files to the branch and
+ * left the shared config `bare`. Every git call here goes through this, including
+ * the ones a test makes to set itself up (#1356 review).
+ */
+function sanitizedEnv(extra = {}) {
+  const built = { ...process.env, ...extra };
+  for (const name of Object.keys(built)) {
+    if (name.startsWith("GIT_")) delete built[name];
+  }
+  return built;
+}
+
 /**
  * A throwaway repo plus the shims that stand in for the real gates.
  *
@@ -68,6 +126,15 @@ function git(cwd, args, env) {
  * probes: `"path"` (on PATH, the ordinary install), `"home"` (only in
  * `$HOME/.cargo/bin`, the fallback that has to extend PATH so cargo can find the
  * subcommand) and `"absent"` (not installed).
+ *
+ * The hook runs with `PATH` set to the fixture's own bin directory and nothing
+ * else, so no host directory is searched at all: a `cargo-nextest` installed
+ * anywhere on the operator's PATH cannot flip this fixture into the nextest
+ * branch. The tools the hook needs are linked into that directory by real path.
+ * Filtering the host PATH instead — dropping each directory that holds a
+ * `cargo-nextest` — both missed nextest where several tools share a directory and
+ * could drop the directory holding `git`/`sh`, which broke the fixture with
+ * ENOENT (#1356 review).
  */
 function fixture({ nextest = "absent", fail = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-hook-"));
@@ -109,30 +176,30 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
     shim(path.join(where, "cargo-nextest"), "cargo-nextest");
   }
 
-  const env = () => {
-    // A PATH of our own: the shims first, then the host's entries *minus* any
-    // directory that exposes a real `cargo-nextest`. The hook probes PATH, so a
-    // developer who followed CONTRIBUTING's install advice would otherwise flip
-    // this fixture into the nextest branch and turn the suite red (#1356 review).
-    const hostPath = (process.env.PATH ?? "")
-      .split(path.delimiter)
-      .filter(
-        (entry) => entry && !fs.existsSync(path.join(entry, "cargo-nextest")),
-      );
-    const built = { ...process.env, HOME: home };
-    // Every GIT_* variable describes the repo being pushed — GIT_DIR and
-    // GIT_COMMON_DIR in a linked worktree, GIT_INDEX_FILE, the GIT_CONFIG_KEY_*
-    // env config. The fixture must inherit none of them, or its own commits land
-    // in the operator's repository (#1356 review), and it pins its own git
-    // config so no host `core.hooksPath` can run a hook inside them.
-    for (const name of Object.keys(built)) {
-      if (name.startsWith("GIT_")) delete built[name];
+  // The hook's whole world: its own bin directory, holding the argv-logging
+  // shims for node/npm/cargo plus a real-path link to every tool the hook and
+  // git need (see NEEDED_TOOLS). `git` is a wrapper rather than a symlink,
+  // because git derives its exec-path from its own binary.
+  for (const tool of NEEDED_TOOLS) {
+    const real = onHostPath(tool);
+    if (!real) continue;
+    const target = path.join(bin, tool);
+    if (tool === "git") {
+      fs.writeFileSync(target, `#!/bin/sh\nexec ${quote(real)} "$@"\n`, {
+        mode: 0o755,
+      });
+    } else {
+      fs.symlinkSync(real, target);
     }
-    built.PATH = [bin, ...hostPath].join(path.delimiter);
-    built.GIT_CONFIG_GLOBAL = gitconfig;
-    built.GIT_CONFIG_NOSYSTEM = "1";
-    return built;
-  };
+  }
+
+  const env = () =>
+    sanitizedEnv({
+      HOME: home,
+      PATH: bin,
+      GIT_CONFIG_GLOBAL: gitconfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
 
   const lines = () => {
     if (!fs.existsSync(log)) return [];
@@ -143,6 +210,8 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
 
   const repo = {
     dir,
+    /** Runs git in the fixture's sanitized environment. */
+    git: (args, cwd = dir) => git(cwd, args, env()),
     /** Commits `files` (path -> contents) and returns the new HEAD sha. */
     commit(message, files) {
       for (const [file, contents] of Object.entries(files)) {
@@ -317,23 +386,50 @@ hookTest(
   },
 );
 
+hookTest("the whole-tree scanner suites' inputs are covered", () => {
+  // Four suites assert on inputs outside the named roots: check-shell.mjs lints
+  // every tracked `*.sh`, check-lock-poisoning.mjs scans `kervan-core/src/**/*.rs`,
+  // ui-case-collision.test.mjs walks `ui/src/**`, and ci-gates.test.mjs reads the
+  // WhatsApp crypto patch helper. A `scripts/`-only pattern skipped all of them
+  // (#1356 review).
+  for (const file of [
+    "ui/src/component.tsx",
+    "kervan-core/src/thing.rs",
+    "tools/extra.sh",
+    "gateways/whatsapp/scripts/apply-crypto-patch.cjs",
+    "deploy/windows/install.ps1",
+  ]) {
+    const { repo, base } = repoWithBase();
+    const tip = repo.commit("source", { [file]: "x\n" });
+    const { status, stdout, invocations } = repo.push(tip, base);
+    assert.equal(status, 0, `${file}: ${stdout}`);
+    assert.match(stdout, /scripts=1/, file);
+    assert.ok(
+      invocations.includes(SELF_TESTS),
+      `${file} must run the tooling self-tests, got ${JSON.stringify(invocations)}`,
+    );
+  }
+});
+
 hookTest(
   "a push that changes neither the tooling nor Rust skips the self-tests",
   () => {
-    for (const file of ["docs/guide.md", "ui/src/app.tsx"]) {
-      const { repo, base } = repoWithBase();
-      const tip = repo.commit("front-end", { [file]: "x\n" });
-      const { status, stdout, invocations } = repo.push(tip, base);
-      assert.equal(status, 0, `${file}: ${stdout}`);
-      assert.deepEqual(invocations.includes(SELF_TESTS), false, file);
-      assert.match(stdout, /scripts=0/, file);
-    }
-    // …while a TS/JS change does pull in the shared IPC suite (pre-existing
-    // behaviour: the ts pattern covers .mjs too), and only a tooling change pulls
-    // in the self-tests.
     const { repo, base } = repoWithBase();
-    const tip = repo.commit("ui", { "ui/src/app.tsx": "x\n" });
-    assert.deepEqual(repo.push(tip, base).invocations, [RATCHET, IPC]);
+    const tip = repo.commit("docs", { "docs/guide.md": "docs\n" });
+    const { status, stdout, invocations } = repo.push(tip, base);
+    assert.equal(status, 0, stdout);
+    assert.deepEqual(invocations, [RATCHET]);
+    assert.match(stdout, /scripts=0/);
+    // …while a `ui/src` change does pull both in: the case-collision suite walks
+    // that tree, and `.tsx` is TS/JS for the shared IPC suite. Only a docs-shaped
+    // push is free.
+    const ui = repoWithBase();
+    const uiTip = ui.repo.commit("ui", { "ui/src/app.tsx": "x\n" });
+    assert.deepEqual(ui.repo.push(uiTip, ui.base).invocations, [
+      RATCHET,
+      SELF_TESTS,
+      IPC,
+    ]);
   },
 );
 
@@ -341,9 +437,9 @@ hookTest(
   "cargo-nextest is used from PATH, from $HOME/.cargo/bin, or not at all",
   () => {
     for (const [mode, expected] of [
-      ["path", [RATCHET, NEXTEST, CARGO_DOC]],
-      ["home", [RATCHET, NEXTEST, CARGO_DOC]],
-      ["absent", [RATCHET, CARGO_TEST]],
+      ["path", [RATCHET, SELF_TESTS, NEXTEST, CARGO_DOC]],
+      ["home", [RATCHET, SELF_TESTS, NEXTEST, CARGO_DOC]],
+      ["absent", [RATCHET, SELF_TESTS, CARGO_TEST]],
     ]) {
       const { repo, base } = repoWithBase({ nextest: mode });
       const tip = repo.commit("rust", {
@@ -419,7 +515,7 @@ hookTest("a pushed path with shell metacharacters stays data (#473)", () => {
   );
   assert.equal(fs.existsSync(path.join(repo.dir, "PWNED")), false);
   // The space in the name survived the NUL/lines round-trip as one path.
-  assert.deepEqual(invocations, [RATCHET, CARGO_TEST]);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
 });
 
 hookTest("the fixture ignores the host's HOME and git config", () => {
@@ -464,7 +560,7 @@ hookTest("the fixture ignores the host's HOME and git config", () => {
       });
       const { status, stdout, invocations } = repo.push(tip, base);
       assert.equal(status, 0, stdout);
-      assert.deepEqual(invocations, [RATCHET, CARGO_TEST]);
+      assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
       assert.equal(repo.nextestReachable(), false);
       assert.equal(
         fs.existsSync(marker),
@@ -497,25 +593,37 @@ hookTest("a failing gate fails the push", () => {
     return repo.push(tip, base);
   })();
   assert.notEqual(rust.status, 0, "a failed Rust suite must fail the push");
-  assert.deepEqual(rust.invocations, [RATCHET, CARGO_TEST]);
+  assert.deepEqual(rust.invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+
+  // The shared IPC suite is the third gate with a `|| exit 1` of its own.
+  const ipc = (() => {
+    const { repo, base } = repoWithBase({ fail: ["npm"] });
+    const tip = repo.commit("ui", { "ui/src/app.tsx": "x\n" });
+    return repo.push(tip, base);
+  })();
+  assert.notEqual(ipc.status, 0, "a failed IPC suite must fail the push");
+  assert.deepEqual(ipc.invocations, [RATCHET, SELF_TESTS, IPC]);
 });
 
 hookTest("an inherited GIT_DIR cannot commit into another repository", () => {
   // git exports GIT_DIR to a hook when the push comes from a linked worktree. The
   // fixture's own `git init/add/commit` used to inherit it, so a real push could
   // commit the fixture's files into the operator's branch and leave the shared
-  // config `bare` (#1356 review).
+  // config `bare` (#1356 review). The decoy is set up through the same sanitized
+  // environment as everything else — a raw `git` call in the test would leak the
+  // ambient GIT_DIR back in, which is how this case could pass while writing
+  // outside the fixture.
+  const { repo, base } = repoWithBase();
+  // Outside the fixture's work tree: a nested repository would make the fixture's
+  // own `git add -A` fail on the gitlink.
   const decoy = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-decoy-"));
   fixtures.push(decoy);
-  assert.equal(spawnSync("git", ["init", "--quiet", decoy]).status, 0);
+  repo.git(["init", "--quiet"], decoy);
   const decoyCommits = () =>
-    spawnSync("git", ["-C", decoy, "rev-list", "--all", "--count"], {
-      encoding: "utf8",
-    }).stdout.trim();
+    repo.git(["-C", decoy, "rev-list", "--all", "--count"]);
 
   assert.equal(decoyCommits(), "0");
   withEnv({ GIT_DIR: path.join(decoy, ".git") }, () => {
-    const { repo, base } = repoWithBase();
     const tip = repo.commit("docs", { "docs/guide.md": "docs\n" });
     const { status, invocations } = repo.push(tip, base);
     assert.equal(status, 0);
