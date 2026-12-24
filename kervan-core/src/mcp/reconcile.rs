@@ -117,29 +117,28 @@ impl ConnectionManager {
         self.slots.write().await.insert(name.to_string(), slot);
     }
 
-    /// Tear one slot down: abort its supervisor FIRST (so it cannot observe
-    /// the child exit and reconnect), close the child, withdraw its tool
-    /// bucket from the live registry, and release its name claims (#1333).
+    /// Tear one slot down: tell its supervisor to stop (it closes its client
+    /// and exits rather than reconnecting), close the child, withdraw the tool
+    /// bucket from the live registry, and release the name claims (#1333).
+    /// The supervisor is never aborted mid-connect — a dropped half-built
+    /// client would leak its child process.
     async fn stop_slot(&self, slot: &Arc<ServerSlot>) {
         // Under the slot lock: flip `stopped` (so `republish_server`, which
         // holds the same lock across its check + registry write, cannot land
-        // after the withdrawal below) and leave `Ready` as the client is
-        // detached — a Ready slot with `client == None` would panic in
-        // `call_tool_cancellable`.
+        // after the withdrawal below), wake the supervisor, and leave `Ready`
+        // as the client is detached — a Ready slot with `client == None` would
+        // panic in `call_tool_cancellable`.
         let client = {
             let mut g = slot.lock_inner();
             slot.stopped
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            slot.stop_tx.send_replace(true);
             if g.state == ServerRuntimeState::Ready {
                 g.state = ServerRuntimeState::Disconnected;
                 g.reason = Some("stopped by config reload".to_string());
             }
             g.client.take()
         };
-        let handle = slot.task.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            handle.abort();
-        }
         if let Some(client) = client {
             client.shutdown().await;
         }

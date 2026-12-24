@@ -54,13 +54,14 @@ pub(super) fn spawn_slot(
 ) -> Arc<ServerSlot> {
     let reason = skip_reason(&spec);
     let (boot_tx, boot_rx) = watch::channel(false);
+    let (stop_tx, stop_rx) = watch::channel(false);
     let (refresh_kick_tx, refresh_kick_rx) = watch::channel(0u64);
     let (reconnect_kick_tx, reconnect_kick_rx) = watch::channel(0u64);
     let slot = Arc::new(ServerSlot {
         spec,
         cfg: cfg.clone(),
-        task: std::sync::Mutex::new(None),
         stopped: std::sync::atomic::AtomicBool::new(false),
+        stop_tx,
         inner: std::sync::Mutex::new(SlotInner {
             state: match reason {
                 Some(_) => ServerRuntimeState::Skipped,
@@ -78,13 +79,13 @@ pub(super) fn spawn_slot(
         reconnect_kick_rx,
     });
     if slot.lock_inner().state == ServerRuntimeState::Connecting {
-        let handle = tokio::spawn(supervise(
+        tokio::spawn(supervise(
             Arc::clone(manager),
             Arc::clone(&slot),
+            stop_rx,
             boot_tx,
             manager.tool_health.clone(),
         ));
-        *slot.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     } else {
         let _ = boot_tx.send(true);
     }

@@ -2,12 +2,11 @@
 //!
 //! Lifecycle contract: the tool catalog is LIVE. Connect attempts count
 //! toward `max_restarts`; the budget exhausted, a slot parks as Failed (no
-//! automatic retries) but a manual `/mcp refresh` revives it immediately
-//! with a fresh budget. Every Ready transition — and every
-//! `notifications/tools/list_changed` — re-fetches the catalog and
-//! republishes the slot's bridge bucket into the engine ToolRegistry, so
-//! engines observe changes at their next snapshot. While disconnected, a
-//! slot's registered tools return error results instead of disappearing.
+//! automatic retries) but a manual `/mcp refresh` revives it immediately with
+//! a fresh budget. Every Ready transition — and every
+//! `notifications/tools/list_changed` — re-fetches the catalog and republishes
+//! the slot's bridge bucket into the engine ToolRegistry. While disconnected,
+//! a slot's registered tools return error results instead of disappearing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -101,14 +100,12 @@ pub(super) struct SlotInner {
 pub(super) struct ServerSlot {
     pub(super) spec: McpServerInfo,
     pub(super) cfg: McpLaunchConfig,
-    /// Supervisor task handle, kept so `reconcile` can abort it before the
-    /// child is closed (closing first would let the supervisor observe the
-    /// exit and reconnect, #1333).
-    pub(super) task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Set by `reconcile` when the slot is torn down (#1333). A supervisor
-    /// already mid-flight on another worker must not publish its catalog into
-    /// the registry after the teardown withdrew the bucket.
+    /// Set by `reconcile` on teardown (#1333): a mid-flight supervisor must
+    /// not publish its catalog after the bucket was withdrawn.
     pub(super) stopped: std::sync::atomic::AtomicBool,
+    /// Teardown signal (#1333): the supervisor closes its client and exits on
+    /// its next await — never aborted mid-connect (that would leak the child).
+    pub(super) stop_tx: watch::Sender<bool>,
     /// std Mutex: tiny critical sections, never held across an await.
     pub(super) inner: std::sync::Mutex<SlotInner>,
     /// Set once the FIRST connection attempt settles (Ready or Failed);
@@ -128,8 +125,7 @@ impl ServerSlot {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// True once `reconcile` tore this slot down (#1333). Always read while
-    /// holding `lock_inner`, so a republish cannot race the teardown.
+    /// True once `reconcile` tore this slot down (#1333); read under `lock_inner`.
     pub(super) fn is_stopped(&self) -> bool {
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -310,8 +306,8 @@ impl ConnectionManager {
         let registry = self.lock_registry().clone();
         let Some(registry) = registry else { return };
         // #1333: the slot lock spans the stopped check AND the registry write,
-        // and `stop_slot` takes the same lock to flip `stopped` and (later) to
-        // withdraw the bucket — so no republish can land after the teardown.
+        // and `stop_slot` takes it to flip `stopped` and to withdraw the
+        // bucket — so no republish can land after the teardown.
         let g = slot.lock_inner();
         if slot.is_stopped() {
             return;
@@ -470,6 +466,7 @@ impl ConnectionManager {
 pub(super) async fn supervise(
     manager: Arc<ConnectionManager>,
     slot: Arc<ServerSlot>,
+    mut stop_rx: watch::Receiver<bool>,
     boot_tx: watch::Sender<bool>,
     tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
 ) {
@@ -483,15 +480,18 @@ pub(super) async fn supervise(
     let mut manual_reconnect = false;
 
     loop {
+        if slot.is_stopped() {
+            return;
+        } // torn down by reconcile (#1333)
         match McpClient::connect(&slot.spec, cfg.startup_timeout).await {
             Ok((client, tool_defs)) => {
                 let client = Arc::new(client);
                 {
                     let mut g = slot.lock_inner();
                     if slot.is_stopped() {
-                        // `reconcile` tore this slot down while we connected:
-                        // drop the fresh client (kill_on_drop) and never
-                        // publish (#1333).
+                        // Torn down while connecting: close the child, publish nothing.
+                        drop(g);
+                        client.shutdown().await;
                         return;
                     }
                     g.state = ServerRuntimeState::Ready;
@@ -512,10 +512,17 @@ pub(super) async fn supervise(
                 let mut list_rx = client.list_changed();
                 loop {
                     tokio::select! {
+                        _ = stop_rx.changed() => {
+                            client.shutdown().await;
+                            return;
+                        }
                         _ = client.wait_closed() => {
                             let mut g = slot.lock_inner();
                             g.client = None;
-                            if !manual_reconnect {
+                            // Never leave `Ready` with the client gone (#1333).
+                            if manual_reconnect {
+                                g.state = ServerRuntimeState::Connecting;
+                            } else {
                                 g.restarts += 1;
                                 g.reason = Some("server process exited".to_string());
                                 g.state = ServerRuntimeState::Disconnected;
@@ -569,7 +576,10 @@ pub(super) async fn supervise(
                 };
                 let _ = boot_tx.send(true);
                 if park {
-                    let _ = reconnect_rx.wait_for(|v| *v != last_reconnect_kick).await;
+                    tokio::select! {
+                        _ = reconnect_rx.wait_for(|v| *v != last_reconnect_kick) => {}
+                        _ = stop_rx.changed() => return,
+                    }
                     last_reconnect_kick = *reconnect_rx.borrow();
                     {
                         let mut g = slot.lock_inner();
@@ -584,6 +594,7 @@ pub(super) async fn supervise(
         }
 
         tokio::select! {
+            _ = stop_rx.changed() => return,
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(backoff_max);
             }

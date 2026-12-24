@@ -406,3 +406,65 @@ async fn stopped_slot_never_republishes_into_the_registry() {
     );
     manager.shutdown_all().await;
 }
+
+/// A stdio server that never answers: records its pid in `$1` and just sleeps.
+fn write_hung_server(dir: &Path, file: &str) -> (PathBuf, PathBuf) {
+    let pidfile = dir.join(format!("{file}.pid"));
+    let body = format!("#!/bin/sh\necho $$ > '{}'\nsleep 5\n", pidfile.display());
+    let path = dir.join(file);
+    std::fs::write(&path, body).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (path, pidfile)
+}
+
+/// #1333: stopping a slot that is still handshaking must reap the spawned
+/// child. Aborting the supervisor there would drop a half-built client
+/// without closing its transport, leaving an orphaned process behind.
+#[tokio::test]
+async fn stopping_a_connecting_slot_reaps_its_child() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (cmd, pidfile) = write_hung_server(dir.path(), "hang.sh");
+    let cfg = McpLaunchConfig {
+        startup_timeout: Duration::from_millis(300),
+        call_timeout: Duration::from_millis(300),
+        ..McpLaunchConfig::default()
+    };
+    let manager = ConnectionManager::start_all(vec![], cfg.clone(), None).await;
+    let report = manager
+        .reconcile(vec![server_entry("hang", &cmd)], cfg.clone())
+        .await;
+    assert_eq!(report.started, vec!["hang".to_string()]);
+
+    // Wait for the child to spawn and publish its pid.
+    let mut pid = None;
+    for _ in 0..300 {
+        if let Ok(text) = std::fs::read_to_string(&pidfile) {
+            if let Ok(p) = text.trim().parse::<u32>() {
+                pid = Some(p);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pid = pid.expect("the hung server must have spawned");
+    assert!(
+        Path::new(&format!("/proc/{pid}")).exists(),
+        "child {pid} should be alive before the teardown"
+    );
+
+    // Tear the slot down while it is still Connecting.
+    let report = manager.reconcile(vec![], cfg).await;
+    assert_eq!(report.stopped, vec!["hang".to_string()]);
+
+    let mut reaped = false;
+    for _ in 0..400 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            reaped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(reaped, "child {pid} outlived the slot teardown (orphaned)");
+    manager.shutdown_all().await;
+}
