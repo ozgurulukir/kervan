@@ -157,8 +157,9 @@ The frictionless path for first-run provider setup. The wizard writes the same
   aborts without saving anything.
 - **Atomic secret handling**: config writes are atomic with `0600`
   permissions; the key never appears in shell echo, logs, or the probe URL.
-- **Closed stdin fails loudly**: EOF while a prompt is waiting (piped stdin,
-  closed terminal, or Ctrl-D at the hidden raw-mode prompt) rejects with
+- **Closed stdin fails loudly**: EOF while a prompt is waiting (piped stdin
+  for the exported prompt helpers, a closed terminal, or Ctrl-D at the hidden
+  raw-mode prompt) rejects with
   `OnboardEofError` instead of re-prompting forever — the hidden prompt
   restores raw mode before rejecting — and the wizard prints `Input closed —
   re-run kervan init in a terminal.` and returns `1` (#1318, #1330).

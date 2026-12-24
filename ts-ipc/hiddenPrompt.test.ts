@@ -91,6 +91,8 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
       () => pending,
       (err: unknown) => err instanceof OnboardEofError,
     );
+    assert.equal(input.listenerCount("end"), 0);
+    assert.equal(input.listenerCount("close"), 0);
   });
 
   it("rejects an already-ended stream without attaching any listener", async () => {
@@ -114,6 +116,8 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     const pending = hiddenQuestion("API key", { input, output: sink() });
     input.write("  sk-test-123  \n");
     assert.equal(await pending, "sk-test-123");
+    assert.equal(input.listenerCount("end"), 0);
+    assert.equal(input.listenerCount("close"), 0);
   });
 
   it("restores raw mode and rejects with OnboardEofError on TTY end", async () => {
@@ -172,6 +176,7 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     assert.deepEqual(stdin.rawCalls, [true, false]);
     assert.ok(stdin.paused >= 1);
     assert.equal(stdin.keypressListeners(), 0);
+    assert.equal(stdin.listenerCount("end"), 0);
     assert.equal(stdin.listenerCount("close"), 0);
   });
 });

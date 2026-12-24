@@ -81,7 +81,11 @@ export function hiddenQuestion(
     let input = "";
     let settled = false;
     function cleanup(): void {
-      stdin.setRawMode?.(wasRaw ?? false);
+      try {
+        stdin.setRawMode?.(wasRaw ?? false);
+      } catch {
+        // A destroyed TTY handle throws from setRawMode; nothing to restore.
+      }
       stdin.pause();
       stdin.removeListener("keypress", onKeypress);
       stdin.removeListener("end", onEof);
@@ -102,6 +106,7 @@ export function hiddenQuestion(
         // Ctrl-D is the interactive EOF in raw mode: a terminal never sends
         // end/close for it, only this keypress (#1330 review F1).
         cleanup();
+        io.output.write("\n");
         reject(new OnboardEofError());
       } else if (key?.name === "return" || key?.name === "enter") {
         settled = true;

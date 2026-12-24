@@ -37,7 +37,7 @@ import {
   FG_YELLOW,
   RESET,
 } from "./colors.js";
-export { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
+export { hiddenQuestion, OnboardEofError };
 /** One-line warning emitted whenever the credential is taken from argv (#466). */
 export const API_KEY_FLAG_WARNING =
   "Warning: --api-key exposes your key in the process list (world-readable on Linux) and shell history. Prefer an environment variable or stdin.";
