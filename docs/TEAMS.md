@@ -575,10 +575,26 @@ It is read at daemon startup — changing it requires a restart.
 {
   "teams": {
     "enabled": true,
-    "tool_permissions": "inherit"
+    "tool_permissions": "inherit",
+    "auto_grant_worktree_root": true
   }
 }
 ```
+
+**Worktree scope (`teams.auto_grant_worktree_root`, default `false`, #1332):**
+opt-in runtime grant of each sub-agent's own worktree root. Effective only
+when `tool_permissions` is `inherit` or `bypass` and the agent's cwd is a
+declared worktree (isolated worktree, or a cwd that differs from the team's
+launch cwd). The agent's headless permission bridge is then derived per
+agent with the canonical worktree root appended to fresh read/write grant
+cells, so `FileRead`/`FileWrite`/`FileEdit`/`Glob`/`Grep`/`NotebookEditTool`
+work inside that worktree with no prompt and no shell fallback. The grant is
+per-agent and runtime-only (the daemon-wide lists and `config.json` are
+untouched; the interactive session and sibling agents inherit nothing), and
+`path_deny`, state-root protection, deny rules and explicit `always_ask_rules`
+stay authoritative; paths outside the worktree and non-path mutating tools
+(e.g. `Shell`) keep failing closed. `read_only` never creates a scoped
+bridge. Requires a daemon restart to take effect.
 
 With `inherit`, the user's existing allow rules (for example
 `Shell → *`, `FileWrite`, `FileEdit`, `TodoWriteTool`) apply to team workers

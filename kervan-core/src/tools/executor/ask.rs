@@ -42,11 +42,20 @@ pub(super) async fn prompt_and_resolve_ask(
         } else {
             "Cover it with an allow rule (permissions.always_allow_rules)"
         };
+        // #1332: name the agent's actual scope so a model knows where it may
+        // write without asking — the canonical worktree root, when scoped.
+        let scope_note = match permission.bridge.worktree_root.as_deref() {
+            Some(root) => format!(
+                " This sub-agent is worktree-scoped to '{}': paths inside that root are granted, paths outside it are denied.",
+                root.display()
+            ),
+            None => String::new(),
+        };
         return tool_error_result(
             tool_use_id,
             tool_name.clone(),
             format!(
-                "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). {remedy}, or raise teams.tool_permissions to 'inherit' or 'bypass'",
+                "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). {remedy}, or raise teams.tool_permissions to 'inherit' or 'bypass'.{scope_note}",
                 tool_name
             ),
         );

@@ -120,6 +120,7 @@ descriptors! {
     // privileged exact keys
     "bash_env_allowlist", Privileged, 9, Opaque;
     "teams.tool_permissions", Privileged, 9, Opaque;
+    "teams.auto_grant_worktree_root", Privileged, 9, Bool;
     "wake.webhook_bind", Privileged, 9, String;
     "permissions", Privileged, 9, Opaque;
     "web.allowed_roots", Privileged, 9, Opaque;

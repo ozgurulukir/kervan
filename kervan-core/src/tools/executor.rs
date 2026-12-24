@@ -572,6 +572,8 @@ mod tests {
             // `allowance_off_keeps_the_read_only_denial`).
             allow_skill_scripts: false,
             skill_script_dirs: None,
+            auto_grant_worktree_root: false,
+            worktree_root: None,
         };
         (PermissionChannels::new(bridge, event_tx), event_rx)
     }

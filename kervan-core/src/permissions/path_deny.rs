@@ -53,6 +53,17 @@ fn target_field(tool_name: &str) -> Option<&'static str> {
         .map(|(_, field)| *field)
 }
 
+/// Whether `tool_name` is one of the built-in path-taking WRITE tools
+/// (`FileWrite`, `FileEdit`, `NotebookEditTool`, aliases included).
+///
+/// Used by the executor's worktree-scope check (#1332): a worktree-scoped
+/// headless bridge auto-proceeds a fall-through Ask only for these tools,
+/// whose own validators confine every write to the boundary roots — never
+/// for shell tools (`Bash`) whose targets are not a declared path argument.
+pub(crate) fn is_write_path_tool(tool_name: &str) -> bool {
+    target_field(tool_name).is_some()
+}
+
 /// Lexical path components with `.` dropped and `..` applied. Both `/` and `\`
 /// separate, so a Windows-style path cannot smuggle a component past the
 /// check.

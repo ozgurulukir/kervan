@@ -178,6 +178,8 @@ fn test_bridge(interactive: bool) -> PermissionBridge {
             trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             allow_skill_scripts: false,
             skill_script_dirs: None,
+            auto_grant_worktree_root: false,
+            worktree_root: None,
         }
     } else {
         PermissionBridge::headless(
