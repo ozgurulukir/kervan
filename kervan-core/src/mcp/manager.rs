@@ -517,16 +517,15 @@ pub(super) async fn supervise(
                             return;
                         }
                         _ = client.wait_closed() => {
+                            // A reconnect kick leaves this loop through its own
+                            // arm below, so reaching here always means the
+                            // process died: never leave `Ready` without a
+                            // client (#1333).
                             let mut g = slot.lock_inner();
                             g.client = None;
-                            // Never leave `Ready` with the client gone (#1333).
-                            if manual_reconnect {
-                                g.state = ServerRuntimeState::Connecting;
-                            } else {
-                                g.restarts += 1;
-                                g.reason = Some("server process exited".to_string());
-                                g.state = ServerRuntimeState::Disconnected;
-                            }
+                            g.restarts += 1;
+                            g.reason = Some("server process exited".to_string());
+                            g.state = ServerRuntimeState::Disconnected;
                             break;
                         }
                         _ = list_rx.changed() => {

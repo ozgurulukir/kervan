@@ -408,6 +408,8 @@ async fn stopped_slot_never_republishes_into_the_registry() {
 }
 
 /// A stdio server that never answers: records its pid and sleeps for good.
+/// Linux-only fixture: the test probes `/proc/<pid>`.
+#[cfg(target_os = "linux")]
 /// `exec` keeps the pid and leaves no grandchild behind, so the only way the
 /// pid disappears is a real kill (or stdin never being read at all).
 fn write_hung_server(dir: &Path, file: &str) -> (PathBuf, PathBuf) {
@@ -426,6 +428,7 @@ fn write_hung_server(dir: &Path, file: &str) -> (PathBuf, PathBuf) {
 /// #1333: stopping a slot that is still handshaking must reap the spawned
 /// child. Aborting the supervisor there would drop a half-built client
 /// without closing its transport, leaving an orphaned process behind.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stopping_a_connecting_slot_reaps_its_child() {
     let dir = tempfile::TempDir::new().unwrap();
