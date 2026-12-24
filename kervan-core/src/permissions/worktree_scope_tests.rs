@@ -544,8 +544,8 @@ fn worktree_scope_root_only_when_agent_cwd_differs_from_launch_cwd() {
     std::fs::create_dir_all(&wt).unwrap();
     assert_eq!(
         worktree_scope_root(&launch, &wt),
-        Some(wt.to_path_buf()),
-        "an agent in its own worktree gets a scope root"
+        Some(std::fs::canonicalize(&wt).unwrap()),
+        "an agent in its own worktree gets the canonical scope root"
     );
     // Shared checkout — including a remote isolated agent, whose worktree is
     // created on the peer host and whose cwd stays the launch cwd: nothing

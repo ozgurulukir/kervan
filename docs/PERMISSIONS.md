@@ -737,9 +737,9 @@ interactive-only: a headless bridge resolves tool rules but never consumes
 the user's pending review.
 
 **Worktree-scoped runtime grants (`teams.auto_grant_worktree_root`, #1332):**
-a sub-agent whose cwd is its own worktree (an isolated team worktree, or any
-cwd that differs from the team's launch cwd) can be given that worktree as
-its permission scope. Off by default; when `true` AND `tool_permissions` is
+a sub-agent whose cwd is its own worktree — in team dispatch that is an
+isolated local worktree, i.e. an agent cwd that differs canonically from
+the team's launch cwd — can be given that worktree as its permission scope. Off by default; when `true` AND `tool_permissions` is
 `inherit` or `bypass`, the agent's headless bridge is derived per agent
 (`PermissionBridge::for_worktree_root`) with **fresh** grant cells holding a
 copy of the inherited lists plus the canonical worktree root in both the

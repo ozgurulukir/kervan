@@ -198,19 +198,19 @@ impl PermissionBridge {
 /// #1332: the worktree root a team sub-agent's cwd should be scoped to, or
 /// `None` when the agent does not run in its own worktree.
 ///
-/// `Some(agent_cwd)` only when the agent's cwd differs from the team's launch
-/// cwd (both canonicalized): an isolated team's per-agent worktree, or an
-/// explicit worktree/branch cwd. The shared-checkout case — `agent_cwd` equal
-/// to `launch_cwd`, which includes a remote isolated agent (its worktree is
-/// created on the peer host, not here) — returns `None`: nothing is granted,
-/// so those agents keep the unscoped headless semantics.
+/// Returns the CANONICAL `agent_cwd` as the root, and only when it differs
+/// from the canonical launch cwd. In team dispatch that is exactly an
+/// isolated local worktree (the one dispatch creates per agent); a remote
+/// isolated agent keeps `agent_cwd == launch_cwd` because its worktree is
+/// created on the peer host, so it returns `None` — nothing is granted and
+/// those agents keep the unscoped headless semantics.
 pub fn worktree_scope_root(
     launch_cwd: &std::path::Path,
     agent_cwd: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     let launch = crate::mesh::extraction::canonicalize_existing_prefix(launch_cwd);
     let agent = crate::mesh::extraction::canonicalize_existing_prefix(agent_cwd);
-    (agent != launch).then(|| agent_cwd.to_path_buf())
+    (agent != launch).then_some(agent)
 }
 
 /// #1332: derive the agent's worktree-scoped bridge in place, returning the

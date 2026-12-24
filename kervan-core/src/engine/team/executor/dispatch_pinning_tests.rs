@@ -1374,7 +1374,10 @@ async fn shared_state_keys_diverge_per_mode() {
 
 /// A headless kit carrying a headless bridge whose startup-stamped knob is
 /// `auto_grant`. Mirrors `build_team_permission_bridge` at startup.
-fn kit_with_auto_grant_knob(auto_grant: bool) -> crate::engine::kit::HeadlessEngineKit {
+fn kit_with_auto_grant_knob(
+    auto_grant: bool,
+    sessions_root: &Path,
+) -> crate::engine::kit::HeadlessEngineKit {
     use crate::permissions::manager::{PermissionManager, ToolPermissionContext};
     let mut bridge = crate::permissions::PermissionBridge::headless(
         Arc::new(tokio::sync::RwLock::new(PermissionManager::new(
@@ -1385,6 +1388,9 @@ fn kit_with_auto_grant_knob(auto_grant: bool) -> crate::engine::kit::HeadlessEng
     );
     bridge.auto_grant_worktree_root = auto_grant;
     let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    // Hermetic like the older tests in this file: never fall back to the
+    // real state root if dispatch ever persists a session.
+    kit.sessions_dir = Some(sessions_root.join("sessions"));
     kit.permission = Some(bridge);
     kit
 }
@@ -1438,7 +1444,7 @@ async fn dispatch_scopes_worktree_agent_kit_to_its_own_worktree() {
         vec![],
         repo.clone(),
         "test-model".to_string(),
-        kit_with_auto_grant_knob(true),
+        kit_with_auto_grant_knob(true, &repo),
     )
     .with_node_capability_pool(vec![]);
     let pre = scope_preamble(repo.clone(), true);
@@ -1504,7 +1510,7 @@ async fn dispatch_leaves_non_worktree_and_knob_off_agents_unscoped() {
         vec![],
         repo.clone(),
         "test-model".to_string(),
-        kit_with_auto_grant_knob(true),
+        kit_with_auto_grant_knob(true, &repo),
     )
     .with_node_capability_pool(vec![]);
     let pre = scope_preamble(repo.clone(), false);
@@ -1542,7 +1548,7 @@ async fn dispatch_leaves_non_worktree_and_knob_off_agents_unscoped() {
         vec![],
         repo.clone(),
         "test-model".to_string(),
-        kit_with_auto_grant_knob(false),
+        kit_with_auto_grant_knob(false, &repo),
     )
     .with_node_capability_pool(vec![]);
     let pre = scope_preamble(repo.clone(), true);
