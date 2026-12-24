@@ -407,10 +407,15 @@ async fn stopped_slot_never_republishes_into_the_registry() {
     manager.shutdown_all().await;
 }
 
-/// A stdio server that never answers: records its pid in `$1` and just sleeps.
+/// A stdio server that never answers: records its pid and sleeps for good.
+/// `exec` keeps the pid and leaves no grandchild behind, so the only way the
+/// pid disappears is a real kill (or stdin never being read at all).
 fn write_hung_server(dir: &Path, file: &str) -> (PathBuf, PathBuf) {
     let pidfile = dir.join(format!("{file}.pid"));
-    let body = format!("#!/bin/sh\necho $$ > '{}'\nsleep 5\n", pidfile.display());
+    let body = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec sleep 120\n",
+        pidfile.display()
+    );
     let path = dir.join(file);
     std::fs::write(&path, body).unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -457,8 +462,11 @@ async fn stopping_a_connecting_slot_reaps_its_child() {
     let report = manager.reconcile(vec![], cfg).await;
     assert_eq!(report.stopped, vec!["hang".to_string()]);
 
+    // The teardown must kill the child (graceful close waits up to 2 s, then
+    // force-kills); the fixture itself sleeps for 120 s, so it cannot exit on
+    // its own inside this window.
     let mut reaped = false;
-    for _ in 0..400 {
+    for _ in 0..240 {
         if !Path::new(&format!("/proc/{pid}")).exists() {
             reaped = true;
             break;
