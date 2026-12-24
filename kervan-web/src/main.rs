@@ -6,6 +6,8 @@ use kervan_web::{
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -59,7 +61,15 @@ async fn main() -> ExitCode {
     if let Some(warning) = watch.check() {
         tracing::warn!("{warning}");
     }
-    tokio::spawn(watch_forever(watch));
+    // #1329: the watch loop runs on a dedicated detached OS thread (not the
+    // Tokio blocking pool) so a walk stuck on an unresponsive mount can never
+    // stall runtime drop past the drain cap. The signal task below sets the
+    // stop flag, which the bounded walks poll cooperatively.
+    let watch_stop = Arc::new(AtomicBool::new(false));
+    if let Err(error) = kervan_web::staleness_loop::spawn_staleness_watch(watch, watch_stop.clone())
+    {
+        tracing::warn!("[web] could not start staleness watch: {error}");
+    }
 
     let signal_listener = match shutdown::SignalListener::new() {
         Ok(listener) => listener,
@@ -70,6 +80,12 @@ async fn main() -> ExitCode {
     };
     let (guard, sender) = shutdown::channel();
     tokio::spawn(signal_listener.listen(sender));
+    let mut watch_stop_guard = guard.clone();
+    let watch_stop_flag = watch_stop.clone();
+    tokio::spawn(async move {
+        let _ = watch_stop_guard.wait().await;
+        watch_stop_flag.store(true, Ordering::Relaxed);
+    });
 
     let listener = match tokio::net::TcpListener::bind((options.host.as_str(), options.port)).await
     {
@@ -137,30 +153,6 @@ async fn main() -> ExitCode {
         Err(error) => {
             tracing::error!("[web] server stopped: {error}");
             ExitCode::FAILURE
-        }
-    }
-}
-
-async fn watch_forever(mut watch: identity::StalenessWatch) {
-    let mut ticker = tokio::time::interval(identity::STALENESS_INTERVAL);
-    ticker.tick().await;
-    loop {
-        ticker.tick().await;
-        let (returned, warning) = match tokio::task::spawn_blocking(move || {
-            let warning = watch.check();
-            (watch, warning)
-        })
-        .await
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                tracing::warn!("[web] staleness watch task failed: {error}");
-                break;
-            }
-        };
-        watch = returned;
-        if let Some(warning) = warning {
-            tracing::warn!("{warning}");
         }
     }
 }
