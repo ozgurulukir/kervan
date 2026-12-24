@@ -30,6 +30,10 @@ const ENTRY_POINTS = [
 // form too, or the pre-push suite can heal Cargo.lock unnoticed (#1225 review).
 const CARGO_SUBCOMMAND =
   /\b(?:cargo|\$CARGO|\$\{CARGO\})\s+(build|check|clippy|test|fetch|run|metadata)\b/g;
+// JS gate tables spell the same invocation as an argv array; stripping quotes
+// as prose would hide the POSIX path of `scripts/verify-all.mjs` (#1359 review).
+const CARGO_ARGV =
+  /\[\s*["'](?:cargo|\$\{?CARGO\}?)["']\s*,\s*["'](?:build|check|clippy|test|fetch|run|metadata|nextest)["'][^\]]*\]/g;
 
 /** Joins backslash continuations and drops comment lines before scanning. */
 export function logicalLines(text) {
@@ -57,9 +61,11 @@ export function unlocked(text) {
     // Error messages quote the command they ran; those are not invocations.
     const executable = line.replace(/"[^"]*"|'[^']*'/g, "");
     CARGO_SUBCOMMAND.lastIndex = 0;
-    return (
-      CARGO_SUBCOMMAND.test(executable) && !executable.includes("--locked")
-    );
+    if (CARGO_SUBCOMMAND.test(executable)) {
+      return !executable.includes("--locked");
+    }
+    CARGO_ARGV.lastIndex = 0;
+    return CARGO_ARGV.test(line) && !line.includes("--locked");
   });
 }
 
@@ -79,6 +85,13 @@ describe("cargo entry points refuse lockfile drift", () => {
       [],
     );
     assert.deepEqual(unlocked('Fail "cargo build failed"'), []);
+    assert.deepEqual(
+      unlocked('argv: ["cargo", "test", "--workspace", "--locked"]'),
+      [],
+    );
+    assert.deepEqual(unlocked('argv: ["cargo", "test", "--workspace"]'), [
+      'argv: ["cargo", "test", "--workspace"]',
+    ]);
     assert.deepEqual(unlocked("cargo test -- --test-threads=2"), [
       "cargo test -- --test-threads=2",
     ]);

@@ -7,11 +7,13 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import {
   STATIC_GATES,
   TEST_GATES,
+  defaultSpawnGate,
   expandArgv,
   gateInvocation,
   plan,
@@ -55,9 +57,10 @@ describe("gate composition and wave plan", () => {
       STATIC_GATES.map((gate) => gate.name),
       STATIC_NAMES,
     );
-    for (const gate of STATIC_GATES) {
+    for (const gate of [...STATIC_GATES, ...TEST_GATES]) {
       assert.ok(Array.isArray(gate.argv) && gate.argv.length > 0, gate.name);
-      assert.equal(typeof gate.command, "string", gate.name);
+      // One source of truth per gate: the win32 literal is the argv joined.
+      assert.equal(gate.command, gate.argv.join(" "), gate.name);
     }
   });
 
@@ -156,6 +159,43 @@ describe("execution", () => {
     assert.deepEqual(fake.calls.slice(-2), ["npm test", "cargo test"]);
   });
 
+  test("a signal-killed gate reports a signal-style exit status", async () => {
+    const fake = fakeSpawn({ prettier: { code: null, signal: "SIGKILL" } });
+    const lines = [];
+    const code = await runAll({
+      platform: "linux",
+      spawnGate: fake.spawnGate,
+      report: (line) => lines.push(line),
+    });
+    assert.equal(code, 128 + os.constants.signals.SIGKILL);
+    assert.ok(
+      lines.some((line) => line.includes("FAILED prettier")),
+      lines,
+    );
+    assert.ok(!fake.calls.includes("npm test"));
+  });
+
+  test("the real spawner propagates a child's non-zero exit code", async () => {
+    const gate = {
+      name: "failing probe",
+      argv: [process.execPath, "-e", "process.exit(7)"],
+      command: `${process.execPath} -e process.exit(7)`,
+    };
+    const result = await defaultSpawnGate(gate, "linux");
+    assert.equal(result.code, 7);
+  });
+
+  test("the real spawner reports a signal-killed child as 128+signal", async () => {
+    const gate = {
+      name: "killed probe",
+      argv: [process.execPath, "-e", "process.kill(process.pid, 'SIGKILL')"],
+      command: "",
+    };
+    const result = await defaultSpawnGate(gate, "linux");
+    assert.equal(result.signal, "SIGKILL");
+    assert.equal(result.code, 128 + os.constants.signals.SIGKILL);
+  });
+
   test("win32 runs sequentially with no two gates in flight", async () => {
     let active = 0;
     let maxActive = 0;
@@ -197,6 +237,20 @@ describe("execution", () => {
     assert.deepEqual(calls.slice(-2), ["npm test", "cargo test"]);
   });
 
+  test("POSIX spawns argv directly, without a shell", () => {
+    const gate = STATIC_GATES.find((item) => item.name === "self-tests");
+    assert.deepEqual(gateInvocation(gate, "linux"), {
+      file: "node",
+      args: ["--test", ...testFiles()],
+      shell: false,
+    });
+    assert.equal(
+      gateInvocation(STATIC_GATES[0], "darwin").shell,
+      false,
+      "npx resolves as a binary on POSIX",
+    );
+  });
+
   test("win32 uses shell: true only for fixed npm/npx literals", () => {
     const prettier = gateInvocation(STATIC_GATES[0], "win32");
     assert.deepEqual(prettier, {
@@ -204,6 +258,17 @@ describe("execution", () => {
       args: [],
       shell: true,
     });
+    const npmGates = [...STATIC_GATES, ...TEST_GATES].filter((gate) =>
+      ["npm", "npx"].includes(gate.argv[0]),
+    );
+    assert.equal(npmGates.length, 6, "all npm/npx gates must be covered");
+    for (const gate of npmGates) {
+      assert.deepEqual(
+        gateInvocation(gate, "win32"),
+        { file: gate.command, args: [], shell: true },
+        `${gate.name} needs cmd.exe for its .cmd shim`,
+      );
+    }
     const cargo = gateInvocation(TEST_GATES[1], "win32");
     assert.deepEqual(cargo, {
       file: "cargo",
@@ -219,11 +284,13 @@ describe("execution", () => {
     assert.equal(selftests.shell, false);
     assert.deepEqual(selftests.args, ["--test", ...testFiles()]);
     // Every shell command in the plan is a fixed literal from the gate table.
+    const runner = fs.readFileSync(
+      path.join(ROOT, "scripts/verify-all.mjs"),
+      "utf8",
+    );
     for (const gate of [...STATIC_GATES, ...TEST_GATES]) {
       assert.ok(
-        fs
-          .readFileSync(path.join(ROOT, "scripts/verify-all.mjs"), "utf8")
-          .includes(`\`${gate.command}\``),
+        runner.includes(`\`${gate.command}\``),
         `the win32 command for ${gate.name} must be a fixed literal`,
       );
     }

@@ -428,6 +428,11 @@ describe("verify-all covers the gates that can run offline", () => {
       );
     }
     assert.match(runner, /\bspawn\(/);
+    assert.match(
+      runner,
+      /spawnGate:\s*\(gate, platform\)\s*=>\s*defaultSpawnGate/,
+      "the entry point must run real gates, not a stub",
+    );
   });
 
   test("no npm script invokes a shell directly", () => {

@@ -20,6 +20,7 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -117,7 +118,7 @@ export const TEST_GATES = [
 export function testFiles() {
   return fs
     .readdirSync(path.join(ROOT, "scripts"))
-    .filter((name) => name.endsWith(".test.mjs"))
+    .filter((name) => name.endsWith(".test.mjs") && !name.startsWith("."))
     .sort()
     .map((name) => `scripts/${name}`);
 }
@@ -144,15 +145,20 @@ export function plan(platform) {
 }
 
 /** How one gate is spawned: cmd.exe only for npm/npx on win32, argv elsewhere. */
-export function gateInvocation(gate, platform = process.platform) {
-  if (platform === "win32" && /^npx?$/.test(gate.argv[0])) {
+export function gateInvocation(gate, platform) {
+  if (platform === "win32" && ["npm", "npx"].includes(gate.argv[0])) {
     return { file: gate.command, args: [], shell: true };
   }
   const [file, ...args] = expandArgv(gate);
   return { file, args, shell: false };
 }
 
-function defaultSpawnGate(gate, platform) {
+/** Shell-style status for a signal-killed child (as run-sh.mjs reports it). */
+function exitStatus(code, signal) {
+  return code ?? (signal ? 128 + (os.constants.signals[signal] ?? 15) : 1);
+}
+
+export function defaultSpawnGate(gate, platform, children = null) {
   const { file, args, shell } = gateInvocation(gate, platform);
   return new Promise((resolve) => {
     const child = spawn(file, args, {
@@ -160,12 +166,29 @@ function defaultSpawnGate(gate, platform) {
       stdio: "inherit",
       ...(shell ? { shell: true } : {}),
     });
+    children?.add(child);
+    const settle = (result) => {
+      children?.delete(child);
+      resolve(result);
+    };
     child.on("error", (error) => {
       console.error(`verify-all: cannot run ${gate.name}: ${error.message}`);
-      resolve({ code: 1 });
+      settle({ code: 1 });
     });
-    child.on("close", (code, signal) => resolve({ code: code ?? 1, signal }));
+    child.on("close", (code, signal) =>
+      settle({ code: exitStatus(code, signal), signal }),
+    );
   });
+}
+
+/** Forward SIGINT/SIGTERM to live children so a killed runner leaves no orphans. */
+export function installSignalForwarding(children) {
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => {
+      for (const child of children) child.kill(signal);
+      process.exit(128 + (os.constants.signals[signal] ?? 15));
+    });
+  }
 }
 
 /** Runs a wave sequentially or with bounded concurrency; returns the first failure. */
@@ -212,7 +235,9 @@ export async function runAll({
         ? `signal ${failure.result.signal}`
         : `exit ${failure.result.code}`;
       report(`verify-all: FAILED ${failure.gate.name} (${status})`);
-      return failure.result.code || 1;
+      return failure.result.signal
+        ? 128 + (os.constants.signals[failure.result.signal] ?? 15)
+        : failure.result.code || 1;
     }
   }
   return 0;
@@ -222,5 +247,9 @@ const invoked =
   process.argv[1] &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invoked) {
-  runAll().then((code) => process.exit(code));
+  const children = new Set();
+  installSignalForwarding(children);
+  runAll({
+    spawnGate: (gate, platform) => defaultSpawnGate(gate, platform, children),
+  }).then((code) => process.exit(code));
 }
