@@ -11,7 +11,6 @@ import * as fs from "node:fs";
 import * as readline from "node:readline";
 import { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
 
-export { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
 import {
   configPath,
   createDefaultConfig,
@@ -38,6 +37,7 @@ import {
   FG_YELLOW,
   RESET,
 } from "./colors.js";
+export { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
 /** One-line warning emitted whenever the credential is taken from argv (#466). */
 export const API_KEY_FLAG_WARNING =
   "Warning: --api-key exposes your key in the process list (world-readable on Linux) and shell history. Prefer an environment variable or stdin.";

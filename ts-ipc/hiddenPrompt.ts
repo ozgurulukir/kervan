@@ -22,8 +22,6 @@ type HiddenStdin = NodeJS.ReadableStream & {
   isTTY?: boolean;
   isRaw?: boolean;
   setRawMode?: (mode: boolean) => void;
-  pause: () => unknown;
-  resume: () => unknown;
   readableEnded?: boolean;
   destroyed?: boolean;
 };
@@ -55,19 +53,24 @@ export function hiddenQuestion(
       return;
     }
     if (!stdin.isTTY || typeof stdin.setRawMode !== "function") {
-      // Non-TTY fallback: read one line with echo (cannot be avoided).
+      // Non-TTY fallback: read one line (no raw mode to mask input with).
       const rl = readline.createInterface({ input: stdin });
       let settled = false;
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
         stdin.removeListener("end", onEof);
+        stdin.removeListener("close", onEof);
         rl.removeListener("close", onEof);
         rl.close();
         fn();
       };
       const onEof = () => finish(() => reject(new OnboardEofError()));
       stdin.once("end", onEof);
+      // A destroyed pipe (SIGPIPE / process.stdin.destroy()) emits close
+      // without end; readline does not always close on its own then (#1330
+      // review F2).
+      stdin.once("close", onEof);
       rl.once("close", onEof);
       rl.once("line", (line: string) => finish(() => resolve(line.trim())));
       return;
@@ -95,6 +98,11 @@ export function hiddenQuestion(
         cleanup();
         io.output.write("\n");
         process.exit(130);
+      } else if (key?.ctrl && key.name === "d") {
+        // Ctrl-D is the interactive EOF in raw mode: a terminal never sends
+        // end/close for it, only this keypress (#1330 review F1).
+        cleanup();
+        reject(new OnboardEofError());
       } else if (key?.name === "return" || key?.name === "enter") {
         settled = true;
         cleanup();

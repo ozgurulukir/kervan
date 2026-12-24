@@ -709,7 +709,7 @@
   },
   "ts-ipc/onboard.ts": {
     "max": 814,
-    "reason": "strict positive-int provider menu (#1315) and OnboardEofError handling in runOnboard (#1318)"
+    "reason": "strict positive-int provider menu (#1315), OnboardEofError in runOnboard (#1318); hiddenQuestion/OnboardEofError split to hiddenPrompt.ts (#1330)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 398,
