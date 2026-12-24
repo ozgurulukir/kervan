@@ -93,7 +93,7 @@ impl std::fmt::Display for MemoryCategory {
 }
 
 /// Default importance for new memories
-const DEFAULT_IMPORTANCE: f64 = 0.5;
+pub(crate) const DEFAULT_IMPORTANCE: f64 = 0.5;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryEntry {
@@ -119,6 +119,19 @@ pub struct MemoryEntry {
     /// Archived memories are moved to a separate storage file.
     #[serde(default)]
     pub archived: bool,
+    /// Bi-temporal validity (#1361): superseded versions are closed and
+    /// linked instead of overwritten. Orthogonal to `archived`; empty
+    /// `valid_from` means `created_at`. Helpers live in `temporal.rs`.
+    #[serde(default)]
+    pub topic_key: Option<String>,
+    #[serde(default)]
+    pub valid_from: String,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
 }
 
 fn default_importance() -> f64 {
@@ -578,7 +591,13 @@ impl MemoryStore {
                 continue;
             }
             match serde_json::from_str::<MemoryEntry>(line) {
-                Ok(e) => {
+                Ok(mut e) => {
+                    // Derive the topic on load only (#1361): old rows gain
+                    // their structured-source topic in memory, never a
+                    // file rewrite.
+                    if e.topic_key.is_none() {
+                        e.topic_key = super::temporal::derive_topic_key(&e.source);
+                    }
                     // Order-preserving dedup: an exact-content duplicate (e.g.
                     // from the pre-store MemoryTool that appended blindly)
                     // renders twice in every prompt; keep the first occurrence.
@@ -728,17 +747,7 @@ impl MemoryStore {
     ) -> Result<AddOutcome, MemoryError> {
         validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            content,
-            category,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source,
-            importance: importance.clamp(0.0, 1.0),
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+        let entry = super::temporal::new_entry(content, category, source, importance);
 
         // Lock order: persist → entries (same as every whole-file rewrite).
         let _persist = self.persist.lock().await;
@@ -871,17 +880,12 @@ impl MemoryStore {
             });
         }
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+        let entry = super::temporal::new_entry(
             content,
-            category: MemoryCategory::Decision,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source: source.to_string(),
-            importance: importance.clamp(0.0, 1.0),
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+            MemoryCategory::Decision,
+            source.to_string(),
+            importance,
+        );
 
         let serialized_line = serde_json::to_string(&entry)?;
         entries.push(entry.clone());
@@ -988,17 +992,7 @@ impl MemoryStore {
             });
         }
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            content,
-            category: MemoryCategory::Fact,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source,
-            importance: 0.85,
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+        let entry = super::temporal::new_entry(content, MemoryCategory::Fact, source, 0.85);
 
         let serialized_line = serde_json::to_string(&entry)?;
         entries.push(entry.clone());
@@ -1055,7 +1049,15 @@ impl MemoryStore {
         limit: usize,
     ) -> Vec<(f64, MemoryEntry)> {
         let entries = self.list().await;
-        super::search::score_entries(&entries, query, category, incident_only, limit)
+        let temporal_enabled = self.decay_config().temporal_enabled;
+        super::search::score_entries(
+            &entries,
+            query,
+            category,
+            incident_only,
+            temporal_enabled,
+            limit,
+        )
     }
 
     /// Delete a memory by ID prefix.
@@ -1144,9 +1146,11 @@ impl MemoryStore {
     /// Config-injectable variant of [`build_prompt_fragment`] (test seam).
     pub async fn build_prompt_fragment_with(&self, config: &DecayConfig) -> Option<String> {
         let entries = self.entries.lock().await;
+        let now_iso = super::temporal::now_iso();
         let candidates: Vec<&MemoryEntry> = entries
             .iter()
             .filter(|e| !e.archived && !e.content.trim().is_empty())
+            .filter(|e| !config.temporal_enabled || super::temporal::is_active(e, &now_iso))
             .collect();
         if candidates.is_empty() {
             return None;
@@ -1900,3 +1904,7 @@ mod degraded_rewrite_tests;
 #[cfg(test)]
 #[path = "store_atomicity_tests.rs"]
 mod atomicity_tests;
+
+#[cfg(test)]
+#[path = "store_temporal_tests.rs"]
+mod temporal_tests;

@@ -95,6 +95,14 @@ pub struct DecayConfig {
     /// Default: enabled, decisions persisted with importance 0.85.
     #[serde(default)]
     pub decision_extraction: DecisionExtractionConfig,
+
+    /// Enforce bi-temporal validity on memory read paths (#1361): when
+    /// true, entries closed by a successor (`valid_until` in the past) are
+    /// hidden from the prompt fragment, search, and listing. Default
+    /// false = today's behavior exactly (validity fields are persisted
+    /// but not enforced).
+    #[serde(default)]
+    pub temporal_enabled: bool,
 }
 
 fn default_decay_rate() -> f64 {
@@ -133,6 +141,7 @@ impl Default for DecayConfig {
             cleanup_interval_hours: DEFAULT_CLEANUP_INTERVAL_HOURS,
             prompt_char_budget: DEFAULT_PROMPT_CHAR_BUDGET,
             decision_extraction: DecisionExtractionConfig::default(),
+            temporal_enabled: false,
         }
     }
 }
@@ -381,6 +390,7 @@ mod tests {
             recall_count: 0,
             last_recalled_at: None,
             archived: false,
+            ..MemoryEntry::default()
         }
     }
 
@@ -394,6 +404,7 @@ mod tests {
         assert!((config.archive_threshold - 0.1).abs() < f64::EPSILON);
         assert_eq!(config.max_entries, 1000);
         assert_eq!(config.cleanup_interval_hours, 24);
+        assert!(!config.temporal_enabled, "temporal filtering defaults off");
     }
 
     #[test]
@@ -517,6 +528,7 @@ mod tests {
             recall_count: 0,
             last_recalled_at: None,
             archived: false,
+            ..MemoryEntry::default()
         }];
         let config = DecayConfig::default();
         let to_archive = apply_decay(&mut memories, &config);
@@ -538,6 +550,7 @@ mod tests {
             recall_count: 0,
             last_recalled_at: None,
             archived: true, // Already archived
+            ..MemoryEntry::default()
         }];
         let config = DecayConfig::default();
         let to_archive = apply_decay(&mut memories, &config);
@@ -561,6 +574,7 @@ mod tests {
                 enabled: false,
                 min_importance: 0.6,
             },
+            temporal_enabled: true,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();
@@ -595,6 +609,15 @@ mod tests {
             serde_json::from_str(r#"{"decision_extraction": {"enabled": false}}"#).unwrap();
         assert!(!config.decision_extraction.enabled);
         assert!((config.decision_extraction.min_importance - 0.85).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_temporal_enabled_defaults_off_and_parses() {
+        // #1361: absent = false (today's behavior exactly); explicit true parses.
+        let config: DecayConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.temporal_enabled);
+        let config: DecayConfig = serde_json::from_str(r#"{"temporal_enabled": true}"#).unwrap();
+        assert!(config.temporal_enabled);
     }
 
     #[test]

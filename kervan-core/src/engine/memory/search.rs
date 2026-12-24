@@ -3,6 +3,7 @@
 //! Provides query term extraction, importance-weighted scoring,
 //! and category/incident filtering.
 
+use super::temporal::is_active;
 use super::{MemoryCategory, MemoryEntry};
 
 /// Weight of entry importance relative to the query-match ratio when scoring.
@@ -42,21 +43,28 @@ pub fn entry_score(content_lower: &str, terms: &[String], importance: f64) -> Op
 }
 
 /// Score and rank memory entries matching query and optional category filter.
+///
+/// When `temporal_enabled` is true, entries closed by a successor
+/// (`valid_until` in the past, #1361) are excluded alongside archived ones;
+/// when false the output is exactly the pre-temporal ranking.
 pub fn score_entries(
     entries: &[MemoryEntry],
     query: &str,
     category: Option<MemoryCategory>,
     incident_only: bool,
+    temporal_enabled: bool,
     limit: usize,
 ) -> Vec<(f64, MemoryEntry)> {
     let terms = query_terms(query);
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
+    let now_iso = temporal_enabled.then(super::temporal::now_iso);
 
     let mut scored: Vec<(f64, MemoryEntry)> = entries
         .iter()
         .filter(|e| !e.archived)
+        .filter(|e| now_iso.as_deref().is_none_or(|now| is_active(e, now)))
         .filter(|e| {
             if incident_only {
                 e.source.starts_with("incident:")

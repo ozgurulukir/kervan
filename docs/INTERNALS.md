@@ -101,6 +101,28 @@ rendered within a character budget (`memory.prompt_char_budget`, default
 and when entries don't fit, a trailing note points the model at the
 `MemorySearch` tool. Exact-content duplicates are dropped at load time.
 
+**Bi-temporal validity (#1361):** each `MemoryEntry` also carries
+`topic_key`, `valid_from` (empty = `created_at`), `valid_until` (`None` =
+active), and a `supersedes` / `superseded_by` chain, all
+`#[serde(default)]` so pre-existing `memory.jsonl` rows load unchanged. On
+load, `topic_key` is derived in memory (never a file rewrite) from
+structured sources: `deliverable:<urn>` (with the extractor's `:#<n>`
+decision sub-index stripped, so decisions from one deliverable share a
+topic) and `incident:<key>`; `auto`/`user` sources stay `None`. Validity is
+orthogonal to `archived` — an entry can be superseded, archived, both, or
+neither — and archive/restore never clear or set validity fields, so
+restoring a superseded entry does not resurrect it. The pure helpers
+(`derive_topic_key`, `is_active`, `supersede`/`close_and_link`,
+`new_entry`) live in `engine/memory/temporal.rs`; a persisting writer must
+call them under the store's persist lock, refuse on a degraded store, and
+rewrite via the snapshot + rollback pattern. Enforcement is gated by
+`memory.temporal_enabled` (default `false`): off, the fields are persisted
+but every read path behaves exactly as before; on, a closed entry
+(`valid_until` in the past) is hidden from the prompt fragment, scored
+search, and the memory listing IPC, leaving only the active successor.
+Write-path supersede/dedup decisions that close entries are a companion
+issue — this layer ships schema, helpers, and read filtering only.
+
 **Degraded loads refuse to rewrite:** a non-`NotFound` read error
 (`EACCES`, `EISDIR`, a corrupt mount) does not yield a silently-empty store. The
 store comes back _degraded_ — `degraded_reason()` names the failure — and every

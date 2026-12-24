@@ -3,7 +3,7 @@ use std::path::Path;
 
 use kervan_core::engine;
 use kervan_core::engine::memory::store::MemoryError;
-use kervan_core::engine::memory::MemoryEntry;
+use kervan_core::engine::memory::{temporal, MemoryEntry};
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -15,7 +15,10 @@ pub(super) async fn scm_memory_list(
     writer: WriterRef<'_>,
     id: RequestId,
 ) {
-    let entries = shared.memory_stores.store_for(cwd).list().await;
+    let store = shared.memory_stores.store_for(cwd);
+    let temporal_enabled = store.decay_config().temporal_enabled;
+    let entries = store.list().await;
+    let entries = visible_memories(entries, temporal_enabled, &temporal::now_iso());
     let mut conn_guard = writer.lock().await;
     super::log_send(
         conn_guard
@@ -142,6 +145,24 @@ pub(super) async fn scm_memory_stats(
     let stats = shared.memory_stores.store_for(cwd).stats().await;
     let mut conn_guard = writer.lock().await;
     super::log_send(conn_guard.send_response(id, serde_json::json!(stats)).await);
+}
+
+/// Entries the listing IPC may show (#1361): with temporal filtering
+/// enabled, versions closed by a successor (`valid_until` in the past) are
+/// hidden and only the active successor shows; disabled, the list is
+/// byte-identical to the unfiltered store listing.
+fn visible_memories(
+    entries: Vec<MemoryEntry>,
+    temporal_enabled: bool,
+    now_iso: &str,
+) -> Vec<MemoryEntry> {
+    if !temporal_enabled {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .filter(|e| temporal::is_active(e, now_iso))
+        .collect()
 }
 
 /// JSON-RPC verdict for a `memoryArchive` attempt: the response payload, or the
@@ -300,7 +321,39 @@ mod tests {
             recall_count: 0,
             last_recalled_at: None,
             archived: true,
+            ..MemoryEntry::default()
         }
+    }
+
+    #[test]
+    fn visible_memories_gates_closed_entries_on_temporal_enabled() {
+        let now = "2026-06-01T12:00:00Z";
+        let mut closed = entry();
+        closed.id = "closed01".to_string();
+        closed.archived = false;
+        closed.content = "old cluster fact".to_string();
+        closed.valid_until = Some("2020-01-01T00:00:00Z".to_string());
+        let mut successor = entry();
+        successor.id = "success1".to_string();
+        successor.archived = false;
+        successor.content = "new cluster fact".to_string();
+        successor.supersedes = Some("closed01".to_string());
+        let all = vec![closed, successor];
+
+        // Disabled: byte-identical to the unfiltered listing.
+        let unfiltered: Vec<String> = visible_memories(all.clone(), false, now)
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap())
+            .collect();
+        let expected: Vec<String> = all
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap())
+            .collect();
+        assert_eq!(unfiltered, expected);
+        // Enabled: only the active successor shows.
+        let visible = visible_memories(all, true, now);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "success1");
     }
 
     #[test]

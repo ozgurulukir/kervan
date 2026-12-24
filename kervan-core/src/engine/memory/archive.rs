@@ -215,7 +215,7 @@ impl MemoryArchive {
             if line.trim().is_empty() {
                 continue;
             }
-            let entry: MemoryEntry = serde_json::from_str(line).map_err(|e| {
+            let mut entry: MemoryEntry = serde_json::from_str(line).map_err(|e| {
                 IoError::new(
                     ErrorKind::InvalidData,
                     format!(
@@ -225,6 +225,11 @@ impl MemoryArchive {
                     ),
                 )
             })?;
+            // Same on-load topic derivation as the active store (#1361);
+            // validity fields themselves are preserved verbatim.
+            if entry.topic_key.is_none() {
+                entry.topic_key = crate::engine::memory::temporal::derive_topic_key(&entry.source);
+            }
             entries.push(entry);
         }
         Ok(entries)

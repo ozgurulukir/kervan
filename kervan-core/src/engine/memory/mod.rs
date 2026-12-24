@@ -19,6 +19,7 @@ pub(crate) mod journal;
 pub mod registry;
 pub mod search;
 pub mod store;
+pub mod temporal;
 
 // Re-export commonly used types for convenience
 pub use archive::MemoryArchive;
@@ -33,3 +34,4 @@ pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, Inci
 pub use registry::MemoryStoreRegistry;
 pub use search::{entry_score, query_terms, score_entries};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};
+pub use temporal::{derive_topic_key, is_active};

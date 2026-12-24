@@ -16,6 +16,7 @@ fn create_test_memory(id: &str, importance: f64) -> MemoryEntry {
         recall_count: 0,
         last_recalled_at: None,
         archived: false,
+        ..MemoryEntry::default()
     }
 }
 
