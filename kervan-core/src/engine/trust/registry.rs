@@ -9,6 +9,9 @@
 use super::{
     TrustDecision, TrustGrantVia, TrustScope, TrustedWorkspace, UntrustReason, TRUST_MODEL_VERSION,
 };
+use crate::platform::canonical::canonicalize as fs_canonicalize;
+#[cfg(all(test, windows))]
+use crate::platform::canonical::simplify_verbatim_prefix;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -26,53 +29,6 @@ pub fn canonicalize(path: &Path) -> PathBuf {
     };
     let resolved = resolve_existing_ancestors(&abs);
     git_toplevel(&resolved, canonical_home().as_deref()).unwrap_or(resolved)
-}
-
-/// [`std::fs::canonicalize`] normalized to operator spelling: on Windows the
-/// std call returns verbatim `\\?\`-prefixed paths, which would otherwise
-/// leak into registry entries, audit records, the trust card, and
-/// remediation text. Stripping is safe here because canonicalize output is
-/// already normalized (no `.`/`..`, no forward slashes), so Win32
-/// re-normalization of the plain spelling is a no-op; device paths other
-/// than drive/UNC (`\\.\`, `\\?\Volume{…}`) keep their spelling. All trust
-/// paths must resolve through this wrapper (never bare `std::fs::canonicalize`)
-/// so grant-time and lookup-time digests stay comparable.
-fn fs_canonicalize(path: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(path).map(simplify_verbatim_prefix)
-}
-
-#[cfg(windows)]
-fn simplify_verbatim_prefix(path: PathBuf) -> PathBuf {
-    const VERBATIM: &str = r"\\?\";
-    const VERBATIM_UNC: &str = r"\\?\UNC\";
-    let raw = path.as_os_str().to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(VERBATIM_UNC) {
-        // `\\?\UNC\server\share\rest` spells `\\server\share\rest`.
-        let mut plain = String::with_capacity(rest.len() + 2);
-        plain.push_str(r"\\");
-        plain.push_str(rest);
-        PathBuf::from(plain)
-    } else if let Some(rest) = raw.strip_prefix(VERBATIM) {
-        // Shape guard: only a `X:\...` drive path is verbatim-safe to strip;
-        // any other verbatim form (`\\?\Volume{…}`) keeps its spelling.
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-        {
-            PathBuf::from(rest)
-        } else {
-            path
-        }
-    } else {
-        path
-    }
-}
-
-#[cfg(not(windows))]
-fn simplify_verbatim_prefix(path: PathBuf) -> PathBuf {
-    path
 }
 
 /// Resolve symlinks for the deepest existing ancestor and re-append the

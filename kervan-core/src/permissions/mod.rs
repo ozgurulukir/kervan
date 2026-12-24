@@ -157,7 +157,10 @@ impl PermissionBridge {
         if root.as_os_str().is_empty() {
             return Err("worktree root is empty".to_string());
         }
-        let canonical = crate::mesh::extraction::canonicalize_existing_prefix(root);
+        // One canonical spelling for the scope root, both grant lists, and
+        // the denial note: the platform helper strips Windows verbatim
+        // prefixes at the source so grants and messages match (#1354).
+        let canonical = crate::platform::canonical::canonicalize_existing_prefix(root);
         let meta = std::fs::metadata(&canonical).map_err(|e| {
             format!(
                 "worktree root '{}' cannot be resolved: {}",
@@ -208,8 +211,10 @@ pub fn worktree_scope_root(
     launch_cwd: &std::path::Path,
     agent_cwd: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let launch = crate::mesh::extraction::canonicalize_existing_prefix(launch_cwd);
-    let agent = crate::mesh::extraction::canonicalize_existing_prefix(agent_cwd);
+    // Same canonical spelling as `for_worktree_root`'s grants and the denial
+    // note — verbatim prefixes stripped by one helper (#1354).
+    let launch = crate::platform::canonical::canonicalize_existing_prefix(launch_cwd);
+    let agent = crate::platform::canonical::canonicalize_existing_prefix(agent_cwd);
     (agent != launch).then_some(agent)
 }
 

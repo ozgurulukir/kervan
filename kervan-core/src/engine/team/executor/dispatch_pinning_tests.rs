@@ -1465,10 +1465,10 @@ async fn dispatch_scopes_worktree_agent_kit_to_its_own_worktree() {
         .await;
     let spawn = expect_dispatched(spawn);
 
-    let root = std::fs::canonicalize(&spawn.cwd).expect("worktree cwd exists");
+    let root = crate::platform::canonical::canonicalize(&spawn.cwd).expect("worktree cwd exists");
     assert_ne!(
         root,
-        std::fs::canonicalize(&repo).unwrap(),
+        crate::platform::canonical::canonicalize(&repo).unwrap(),
         "isolated dispatch must create the agent's own worktree"
     );
     let bridge = spawn

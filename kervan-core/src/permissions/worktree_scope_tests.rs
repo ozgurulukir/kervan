@@ -165,7 +165,7 @@ fn for_worktree_root_appends_canonical_root_to_fresh_cells() {
     base.auto_grant_worktree_root = true;
 
     let scoped = base.for_worktree_root(&wt).unwrap();
-    let canonical = std::fs::canonicalize(&wt).unwrap();
+    let canonical = crate::platform::canonical::canonicalize(&wt).unwrap();
 
     // Fresh cells: never the daemon-wide Arcs, and the base lists are untouched.
     assert!(!Arc::ptr_eq(&base.granted_dirs, &scoped.granted_dirs));
@@ -209,9 +209,9 @@ fn for_worktree_root_is_per_agent_and_does_not_leak_to_siblings() {
     // Sibling A does not see B's root, and neither leaks into the base.
     let a_write = scoped_a.granted_write_dirs.read().unwrap().clone();
     let b_write = scoped_b.granted_write_dirs.read().unwrap().clone();
-    assert!(a_write.contains(&std::fs::canonicalize(&wt_a).unwrap()));
-    assert!(!a_write.contains(&std::fs::canonicalize(&wt_b).unwrap()));
-    assert!(b_write.contains(&std::fs::canonicalize(&wt_b).unwrap()));
+    assert!(a_write.contains(&crate::platform::canonical::canonicalize(&wt_a).unwrap()));
+    assert!(!a_write.contains(&crate::platform::canonical::canonicalize(&wt_b).unwrap()));
+    assert!(b_write.contains(&crate::platform::canonical::canonicalize(&wt_b).unwrap()));
     assert!(base.granted_write_dirs.read().unwrap().is_empty());
 }
 
@@ -241,7 +241,7 @@ fn for_worktree_root_resolves_a_symlinked_root_to_its_canonical_path() {
 
     let base = headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]);
     let scoped = base.for_worktree_root(&link).unwrap();
-    let canonical = std::fs::canonicalize(&real).unwrap();
+    let canonical = crate::platform::canonical::canonicalize(&real).unwrap();
 
     assert_eq!(scoped.worktree_root.as_deref(), Some(canonical.as_path()));
     assert_eq!(
@@ -348,7 +348,7 @@ async fn write_outside_the_worktree_stays_denied_and_names_the_scope() {
     assert!(!outside.exists(), "the outside file must not be created");
     let msg = result.output.as_str().unwrap_or_default();
     assert!(msg.contains("non-interactive"), "message: {msg}");
-    let canonical = std::fs::canonicalize(&wt).unwrap();
+    let canonical = crate::platform::canonical::canonicalize(&wt).unwrap();
     assert!(
         msg.contains(&canonical.display().to_string()),
         "the denial must name the worktree root: {msg}"
@@ -537,6 +537,49 @@ async fn write_tool_lookalike_without_the_builtin_marker_stays_closed() {
 // ── pure helpers + config knob ───────────────────────────────────────────
 
 #[test]
+fn verbatim_prefixed_input_normalizes_to_operator_spelling() {
+    // Windows `std::fs::canonicalize` yields `\\?\C:\...` while grants,
+    // scope roots and denial notes use the plain operator spelling (#1354).
+    // Pure-form assertion runs on every OS.
+    assert_eq!(
+        crate::platform::canonical::simplify_verbatim_prefix(PathBuf::from(
+            r"\\?\C:\ws\team-agent"
+        )),
+        PathBuf::from(r"C:\ws\team-agent")
+    );
+    assert_eq!(
+        crate::platform::canonical::simplify_verbatim_prefix(PathBuf::from(
+            r"\\?\UNC\server\share\team-agent"
+        )),
+        PathBuf::from(r"\\server\share\team-agent")
+    );
+
+    #[cfg(windows)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("worktree");
+        std::fs::create_dir_all(&wt).unwrap();
+        let raw = std::fs::canonicalize(&wt).unwrap();
+        assert!(
+            raw.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+            "Windows canonicalize must produce a verbatim path for this test"
+        );
+        let expected = crate::platform::canonical::canonicalize(&wt).unwrap();
+        let base = headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]);
+        let scoped = base.for_worktree_root(&raw).unwrap();
+        assert_eq!(scoped.worktree_root.as_deref(), Some(expected.as_path()));
+        assert!(scoped
+            .granted_write_dirs
+            .read()
+            .unwrap()
+            .contains(&expected));
+        // A verbatim spelling of the launch cwd is the same directory, not a
+        // new worktree.
+        assert_eq!(worktree_scope_root(&wt, &raw), None);
+    }
+}
+
+#[test]
 fn worktree_scope_root_only_when_agent_cwd_differs_from_launch_cwd() {
     let tmp = tempfile::tempdir().unwrap();
     let launch = tmp.path().join("repo");
@@ -544,7 +587,7 @@ fn worktree_scope_root_only_when_agent_cwd_differs_from_launch_cwd() {
     std::fs::create_dir_all(&wt).unwrap();
     assert_eq!(
         worktree_scope_root(&launch, &wt),
-        Some(std::fs::canonicalize(&wt).unwrap()),
+        Some(crate::platform::canonical::canonicalize(&wt).unwrap()),
         "an agent in its own worktree gets the canonical scope root"
     );
     // Shared checkout — including a remote isolated agent, whose worktree is
@@ -583,7 +626,7 @@ fn scope_bridge_to_worktree_reports_the_canonical_root() {
     std::fs::create_dir_all(&wt).unwrap();
     let mut permission = Some(headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]));
     let root = scope_bridge_to_worktree(&mut permission, &wt).unwrap();
-    let canonical = std::fs::canonicalize(&wt).unwrap();
+    let canonical = crate::platform::canonical::canonicalize(&wt).unwrap();
     assert_eq!(root.as_deref(), Some(canonical.as_path()));
     assert_eq!(
         permission.unwrap().worktree_root.as_deref(),
