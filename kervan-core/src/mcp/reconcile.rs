@@ -21,7 +21,7 @@ use std::sync::Arc;
 use crate::discovery::mcp_config::McpServerInfo;
 
 use super::launch::{skip_reason, spawn_slot};
-use super::manager::{ConnectionManager, McpLaunchConfig, ServerSlot};
+use super::manager::{ConnectionManager, McpLaunchConfig, ServerRuntimeState, ServerSlot};
 
 /// What one [`ConnectionManager::reconcile`] call did (#1333). Names only —
 /// never `env`/`headers` values, which are secrets.
@@ -121,17 +121,29 @@ impl ConnectionManager {
     /// the child exit and reconnect), close the child, withdraw its tool
     /// bucket from the live registry, and release its name claims (#1333).
     async fn stop_slot(&self, slot: &Arc<ServerSlot>) {
-        // Flip `stopped` first: a supervisor already mid-flight on another
-        // worker then skips its republish instead of resurrecting the bucket.
-        slot.stopped
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Under the slot lock: flip `stopped` (so `republish_server`, which
+        // holds the same lock across its check + registry write, cannot land
+        // after the withdrawal below) and leave `Ready` as the client is
+        // detached — a Ready slot with `client == None` would panic in
+        // `call_tool_cancellable`.
+        let client = {
+            let mut g = slot.lock_inner();
+            slot.stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if g.state == ServerRuntimeState::Ready {
+                g.state = ServerRuntimeState::Disconnected;
+                g.reason = Some("stopped by config reload".to_string());
+            }
+            g.client.take()
+        };
         let handle = slot.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             handle.abort();
         }
-        if let Some(client) = slot.take_client() {
+        if let Some(client) = client {
             client.shutdown().await;
         }
+        let _g = slot.lock_inner();
         let registry = self.lock_registry().clone();
         if let Some(registry) = registry {
             registry.remove_server_tools(&slot.spec.name);

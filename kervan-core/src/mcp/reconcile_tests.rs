@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::mcp::launch::skip_reason;
 use crate::mcp::manager::{ConnectionManager, ServerRuntimeState, ServerStatus};
 use crate::tools::registry::ToolRegistry;
 
@@ -274,6 +275,134 @@ async fn reconcile_reports_specs_that_cannot_be_applied_live() {
     assert_eq!(
         settle(&manager, "live").await.state,
         ServerRuntimeState::Ready
+    );
+    manager.shutdown_all().await;
+}
+
+/// #1333: every `skip_reason` branch (shared by boot `start_all` and
+/// `reconcile`) — a spec that cannot spawn always says why.
+#[test]
+fn skip_reason_covers_every_unusable_spec() {
+    let base = server_entry("s", Path::new("/bin/true"));
+    assert_eq!(skip_reason(&base), None);
+
+    let mut disabled = base.clone();
+    disabled.disabled = true;
+    assert_eq!(skip_reason(&disabled).as_deref(), Some("disabled"));
+
+    for command in [None, Some(String::new())] {
+        let mut no_cmd = base.clone();
+        no_cmd.command = command;
+        assert_eq!(
+            skip_reason(&no_cmd).as_deref(),
+            Some("stdio server missing command")
+        );
+    }
+
+    let mut http = base.clone();
+    http.server_type = "http".to_string();
+    http.command = None;
+    assert_eq!(
+        skip_reason(&http).as_deref(),
+        Some("http server missing http(s) url")
+    );
+    http.url = Some("ftp:/not-http".to_string());
+    assert_eq!(
+        skip_reason(&http).as_deref(),
+        Some("http server missing http(s) url")
+    );
+    http.url = Some("https://example.invalid/mcp".to_string());
+    assert_eq!(skip_reason(&http), None);
+
+    let mut unsupported = base;
+    unsupported.server_type = "websocket".to_string();
+    assert_eq!(
+        skip_reason(&unsupported).as_deref(),
+        Some("transport 'websocket' not supported")
+    );
+}
+
+/// #1333: stopping a server releases its registry-name claims, so a later
+/// server whose sanitized name collides can claim the same tool name (#459).
+/// Without `release_claims` the new server's tool is refused and never lands.
+#[tokio::test]
+async fn stop_releases_name_claims_for_a_colliding_server() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let cmd = write_fake_server(dir.path(), "c.sh", &["only"]);
+    let cfg = test_cfg();
+    let manager =
+        ConnectionManager::start_all(vec![server_entry("a_b", &cmd)], cfg.clone(), None).await;
+    let registry = ToolRegistry::new(vec![]);
+    manager.attach_registry(registry.clone());
+    assert_eq!(manager.boot_and_register().await, 1);
+    wait_for_tools(&registry, &["mcp__a_b__only"], &[]).await;
+
+    // `a b` sanitizes to the same `a_b` segment, so the two servers collide on
+    // the registry name `mcp__a_b__only`. Swap them in one reconcile.
+    let report = manager
+        .reconcile(vec![server_entry("a b", &cmd)], cfg)
+        .await;
+    assert_eq!(report.stopped, vec!["a_b".to_string()]);
+    assert_eq!(report.started, vec!["a b".to_string()]);
+    assert!(
+        !tool_names(&registry).contains(&"mcp__a_b__only".to_string()),
+        "the stopped server's bucket must be withdrawn: {:?}",
+        tool_names(&registry)
+    );
+    assert_eq!(
+        settle(&manager, "a b").await.state,
+        ServerRuntimeState::Ready
+    );
+    wait_for_tools(&registry, &["mcp__a_b__only"], &[]).await;
+    manager.shutdown_all().await;
+}
+
+/// #1333: a slot torn down by `reconcile` never republishes its catalog —
+/// the `stopped` guard in `republish_server` refuses it even when called
+/// directly after the teardown withdrew the bucket.
+#[tokio::test]
+async fn stopped_slot_never_republishes_into_the_registry() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let cmd = write_fake_server(dir.path(), "r.sh", &["t1"]);
+    let cfg = test_cfg();
+    let manager =
+        ConnectionManager::start_all(vec![server_entry("r", &cmd)], cfg.clone(), None).await;
+    let registry = ToolRegistry::new(vec![]);
+    manager.attach_registry(registry.clone());
+    assert_eq!(manager.boot_and_register().await, 1);
+    wait_for_tools(&registry, &["mcp__r__t1"], &[]).await;
+
+    let slot: Arc<ServerSlot> = manager
+        .slots
+        .read()
+        .await
+        .get("r")
+        .cloned()
+        .expect("slot exists");
+    let report = manager.reconcile(vec![], cfg).await;
+    assert_eq!(report.stopped, vec!["r".to_string()]);
+    assert!(slot.is_stopped(), "teardown must flip the stopped flag");
+    {
+        // A torn-down slot must not be left `Ready` with its client detached —
+        // `call_tool_cancellable` would panic on `expect("Ready slot ...")`.
+        let g = slot.lock_inner();
+        assert_eq!(
+            g.state,
+            ServerRuntimeState::Disconnected,
+            "teardown must leave Ready before dropping the client"
+        );
+        assert!(g.client.is_none(), "the live client must be detached");
+    }
+    wait_for_tools(&registry, &[], &["mcp__r__t1"]).await;
+
+    // The dead slot still holds its catalog in `tool_defs`, so a republish
+    // without the guard would resurrect the bucket.
+    manager.republish_server(&slot);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        tool_names(&registry).is_empty(),
+        "a stopped slot republished into the live registry: {:?}",
+        tool_names(&registry)
     );
     manager.shutdown_all().await;
 }

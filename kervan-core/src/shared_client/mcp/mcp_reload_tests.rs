@@ -1,13 +1,17 @@
 //! Bin-crate tests for #1333: `config.reload` reconciles the live MCP runtime
 //! and surfaces non-reloadable MCP specs in the reload response.
 //!
-//! Hermetic: the reload-path test pins `mcp_enabled = false` in the temp
+//! Hermetic: the reload-path tests pin `mcp_enabled = false` in the temp
 //! config so discovery yields an empty set without reading the developer's
-//! `~/.kervan/mcp.json`; the reconcile-path tests pass their specs explicitly.
+//! `~/.kervan/mcp.json`; the reconcile-path tests pass their specs explicitly
+//! (`reconcile_for_reload`), which is the seam that folds MCP entries into the
+//! reload body.
 
 use super::*;
-use crate::shared_client::mcp::{merge_non_reloadable, reload_response};
+use crate::shared_client::mcp::{merge_non_reloadable, reconcile_for_reload, reload_response};
+use kervan_core::config::KervanConfig;
 use kervan_core::discovery::mcp_config::McpServerInfo;
+use kervan_core::mcp::ServerRuntimeState;
 use std::collections::HashMap;
 
 fn unsupported_spec(name: &str) -> McpServerInfo {
@@ -49,9 +53,9 @@ fn disabled_spec(name: &str) -> McpServerInfo {
 #[tokio::test]
 async fn reload_config_applies_mcp_reconcile_to_the_live_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = kervan_core::config::KervanConfig {
+    let cfg = KervanConfig {
         mcp_enabled: false,
-        ..kervan_core::config::KervanConfig::default()
+        ..KervanConfig::default()
     };
     cfg.save_to(&dir.path().join("config.json")).unwrap();
     let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
@@ -82,38 +86,92 @@ async fn reload_config_applies_mcp_reconcile_to_the_live_manager() {
     );
 }
 
-/// #1333: invalid specs reach `non_reloadable_ignored` and stay visible as
-/// `Skipped` slots.
+/// #1333: a config-level non-reloadable entry still reaches the reload
+/// response through the MCP reconcile step (cutting the `config_ignored`
+/// plumbing — passing `vec![]` — makes this test fail).
 #[tokio::test]
-async fn reconcile_reports_invalid_specs_for_the_reload_response() {
+async fn reload_config_keeps_config_level_non_reloadable_entries() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = kervan_core::config::KervanConfig::default();
+    let cfg = KervanConfig {
+        mcp_enabled: false,
+        ..KervanConfig::default()
+    };
+    cfg.save_to(&dir.path().join("config.json")).unwrap();
     let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
 
-    let report = reconcile_mcp_runtime(&shared, &cfg, vec![unsupported_spec("ws")]).await;
-    assert_eq!(
-        report.non_reloadable_ignored,
-        vec!["mcp server 'ws' (transport 'websocket' not supported)".to_string()]
-    );
-    let statuses = shared.mcp_manager.status_map().await;
-    assert_eq!(
-        serde_json::to_value(&statuses["ws"]).unwrap()["state"],
-        serde_json::json!("skipped"),
-        "an unsupported spec still shows up in listMcpServers as skipped"
+    // A field the reload applies only on restart: `openai_base_url`.
+    let mut edited = cfg.clone();
+    edited.openai_base_url = Some("https://example.invalid/v1".to_string());
+    edited.save_to(&dir.path().join("config.json")).unwrap();
+
+    let resp = crate::shared_client::system::reload_config(&shared)
+        .await
+        .expect("reload succeeds");
+    let entries = resp["non_reloadable_ignored"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected non_reloadable_ignored in {resp}"));
+    assert!(
+        entries.iter().any(|e| e
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("openai_base_url")),
+        "config-level entry lost across the MCP reconcile step: {resp}"
     );
 }
 
-/// #1333: a discovered server with no live slot names the live remedy in
-/// `reason` while keeping the wire state string unchanged.
+/// #1333: invalid specs reach the reload body via `reconcile_for_reload`, and
+/// they stay visible as `Skipped` slots (a disabled spec is silent). Cutting
+/// the merge inside `reconcile_for_reload` leaves `non_reloadable_ignored`
+/// empty and fails this test.
+#[tokio::test]
+async fn reconcile_for_reload_surfaces_invalid_specs_in_the_reload_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = KervanConfig::default();
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
+
+    let merged = reconcile_for_reload(
+        &shared,
+        &cfg,
+        vec![unsupported_spec("ws"), disabled_spec("off")],
+        vec!["openai_base_url (already built API client requires daemon restart)".to_string()],
+    )
+    .await;
+    let body = reload_response(&cfg, merged);
+    assert_eq!(
+        body["non_reloadable_ignored"],
+        serde_json::json!([
+            "openai_base_url (already built API client requires daemon restart)",
+            "mcp server 'ws' (transport 'websocket' not supported)",
+        ]),
+        "config-level entry first, then the invalid MCP spec; a disabled spec stays silent"
+    );
+    let statuses = shared.mcp_manager.status_map().await;
+    assert_eq!(statuses["ws"].state, ServerRuntimeState::Skipped);
+    assert_eq!(statuses["off"].state, ServerRuntimeState::Skipped);
+}
+
+/// #1333: `listMcpServers` runtime block — the live slot's status when one
+/// exists, otherwise the synthesized state whose `reason` names the live
+/// remedy (wire state strings unchanged).
 #[test]
-fn unconnected_runtime_names_the_reload_remedy() {
-    let enabled = unconnected_runtime(true);
+fn server_runtime_prefers_the_live_slot_and_names_the_reload_remedy() {
+    let live = kervan_core::mcp::ServerStatus {
+        state: ServerRuntimeState::Ready,
+        tool_count: 2,
+        restarts: 0,
+        reason: None,
+    };
+    let from_slot = server_runtime(Some(&live), true);
+    assert_eq!(from_slot["state"], serde_json::json!("ready"));
+    assert_eq!(from_slot["tool_count"], serde_json::json!(2));
+
+    let enabled = server_runtime(None, true);
     assert_eq!(enabled["state"], serde_json::json!("requires_restart"));
     assert!(enabled["reason"]
         .as_str()
         .unwrap_or_default()
         .contains("kervan config reload"));
-    let disabled = unconnected_runtime(false);
+    let disabled = server_runtime(None, false);
     assert_eq!(disabled["state"], serde_json::json!("disabled_by_config"));
     assert!(disabled["reason"]
         .as_str()
@@ -144,7 +202,7 @@ fn reload_response_carries_mcp_non_reloadable_entries() {
         "config-level entries keep their order, MCP entries follow"
     );
 
-    let cfg = kervan_core::config::KervanConfig::default();
+    let cfg = KervanConfig::default();
     let resp = reload_response(&cfg, merged);
     assert_eq!(
         resp["non_reloadable_ignored"],

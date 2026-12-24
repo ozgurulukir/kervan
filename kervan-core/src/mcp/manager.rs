@@ -128,9 +128,10 @@ impl ServerSlot {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Detach the live client for teardown (`reconcile`, #1333).
-    pub(super) fn take_client(&self) -> Option<Arc<McpClient>> {
-        self.lock_inner().client.take()
+    /// True once `reconcile` tore this slot down (#1333). Always read while
+    /// holding `lock_inner`, so a republish cannot race the teardown.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -273,6 +274,9 @@ impl ConnectionManager {
         let mut seen = std::collections::HashSet::new();
         for slot in &slots {
             let g = slot.lock_inner();
+            if slot.is_stopped() {
+                continue; // torn down by a reload before boot registration (#1333)
+            }
             if g.state != ServerRuntimeState::Ready && g.tool_defs.is_empty() {
                 continue;
             }
@@ -302,15 +306,16 @@ impl ConnectionManager {
 
     /// Republish one server's current catalog as bridges into the registry.
     /// Called on Ready transitions and `tools/list_changed` refreshes.
-    fn republish_server(self: &Arc<Self>, slot: &ServerSlot) {
-        // #1333: a slot torn down by `reconcile` must never republish into the
-        // registry after the teardown withdrew its bucket.
-        if slot.stopped.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
+    pub(super) fn republish_server(self: &Arc<Self>, slot: &ServerSlot) {
         let registry = self.lock_registry().clone();
         let Some(registry) = registry else { return };
+        // #1333: the slot lock spans the stopped check AND the registry write,
+        // and `stop_slot` takes the same lock to flip `stopped` and (later) to
+        // withdraw the bucket — so no republish can land after the teardown.
         let g = slot.lock_inner();
+        if slot.is_stopped() {
+            return;
+        }
         let mut bridges: Vec<Arc<dyn Tool>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for def in &g.tool_defs {
@@ -483,19 +488,24 @@ pub(super) async fn supervise(
                 let client = Arc::new(client);
                 {
                     let mut g = slot.lock_inner();
+                    if slot.is_stopped() {
+                        // `reconcile` tore this slot down while we connected:
+                        // drop the fresh client (kill_on_drop) and never
+                        // publish (#1333).
+                        return;
+                    }
                     g.state = ServerRuntimeState::Ready;
                     g.reason = None;
                     g.restarts = 0;
                     g.tool_defs = tool_defs;
                     g.client = Some(Arc::clone(&client));
-                }
-                backoff = cfg.backoff_initial;
-                if let Some(th) = &tool_health {
-                    let g = slot.lock_inner();
-                    for def in &g.tool_defs {
-                        th.reset_tool(&composite_tool_name(&slot.spec.name, &def.name));
+                    if let Some(th) = &tool_health {
+                        for def in &g.tool_defs {
+                            th.reset_tool(&composite_tool_name(&slot.spec.name, &def.name));
+                        }
                     }
                 }
+                backoff = cfg.backoff_initial;
                 manager.republish_server(&slot);
                 let _ = boot_tx.send(true);
 
@@ -619,8 +629,8 @@ async fn refresh_catalog(
     };
     {
         let mut g = slot.lock_inner();
-        if g.tool_defs == defs {
-            return; // no-op refresh: nothing to publish
+        if slot.is_stopped() || g.tool_defs == defs {
+            return; // torn down (#1333), or a no-op refresh: nothing to publish
         }
         g.tool_defs = defs;
         if let Some(th) = tool_health {
