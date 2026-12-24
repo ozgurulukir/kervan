@@ -57,16 +57,24 @@ export function logicalLines(text) {
 
 /** Lines that invoke a lock-resolving cargo subcommand without `--locked`. */
 export function unlocked(text) {
-  return logicalLines(text).filter((line) => {
+  const prose = logicalLines(text).filter((line) => {
     // Error messages quote the command they ran; those are not invocations.
     const executable = line.replace(/"[^"]*"|'[^']*'/g, "");
     CARGO_SUBCOMMAND.lastIndex = 0;
-    if (CARGO_SUBCOMMAND.test(executable)) {
-      return !executable.includes("--locked");
-    }
-    CARGO_ARGV.lastIndex = 0;
-    return CARGO_ARGV.test(line) && !line.includes("--locked");
+    return (
+      CARGO_SUBCOMMAND.test(executable) && !executable.includes("--locked")
+    );
   });
+  // JS argv arrays may be wrapped across lines by Prettier; collapse each
+  // bracketed literal to one line before applying the array-form scan.
+  const arrays = text
+    .replace(/\[[^\]]*\]/g, (block) => block.replace(/\s+/g, " "))
+    .split(/\r?\n/)
+    .filter((line) => {
+      CARGO_ARGV.lastIndex = 0;
+      return CARGO_ARGV.test(line) && !line.includes("--locked");
+    });
+  return [...new Set([...prose, ...arrays])];
 }
 
 describe("cargo entry points refuse lockfile drift", () => {
@@ -92,6 +100,10 @@ describe("cargo entry points refuse lockfile drift", () => {
     assert.deepEqual(unlocked('argv: ["cargo", "test", "--workspace"]'), [
       'argv: ["cargo", "test", "--workspace"]',
     ]);
+    assert.deepEqual(
+      unlocked('argv: [\n  "cargo",\n  "test",\n  "--workspace"\n]'),
+      ['argv: [ "cargo", "test", "--workspace" ]'],
+    );
     assert.deepEqual(unlocked("cargo test -- --test-threads=2"), [
       "cargo test -- --test-threads=2",
     ]);
