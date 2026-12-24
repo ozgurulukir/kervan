@@ -6,7 +6,6 @@ use kervan_web::{
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -63,9 +62,9 @@ async fn main() -> ExitCode {
     }
     // #1329: the watch loop runs on a dedicated detached OS thread (not the
     // Tokio blocking pool) so a walk stuck on an unresponsive mount can never
-    // stall runtime drop past the drain cap. The signal task below sets the
-    // stop flag, which the bounded walks poll cooperatively.
-    let watch_stop = Arc::new(AtomicBool::new(false));
+    // stall runtime drop past the drain cap. `watch_stop` wakes the thread and
+    // flags the bounded walks cooperatively.
+    let watch_stop = Arc::new(kervan_web::staleness_loop::StopSignal::new());
     if let Err(error) = kervan_web::staleness_loop::spawn_staleness_watch(watch, watch_stop.clone())
     {
         tracing::warn!("[web] could not start staleness watch: {error}");
@@ -74,23 +73,20 @@ async fn main() -> ExitCode {
     let signal_listener = match shutdown::SignalListener::new() {
         Ok(listener) => listener,
         Err(error) => {
+            watch_stop.stop();
             tracing::error!("[web] could not install signal handlers: {error}");
             return ExitCode::FAILURE;
         }
     };
     let (guard, sender) = shutdown::channel();
     tokio::spawn(signal_listener.listen(sender));
-    let mut watch_stop_guard = guard.clone();
-    let watch_stop_flag = watch_stop.clone();
-    tokio::spawn(async move {
-        let _ = watch_stop_guard.wait().await;
-        watch_stop_flag.store(true, Ordering::Relaxed);
-    });
+    kervan_web::staleness_loop::arm_stop_on_shutdown(guard.clone(), watch_stop.clone());
 
     let listener = match tokio::net::TcpListener::bind((options.host.as_str(), options.port)).await
     {
         Ok(listener) => listener,
         Err(error) => {
+            watch_stop.stop();
             tracing::error!(
                 "[web] could not bind {}:{}: {error}",
                 options.host,
@@ -140,7 +136,7 @@ async fn main() -> ExitCode {
         .with_allowed_roots(allowed_roots);
     let connections = server::Connections::default();
     let router = server::router_with_connections(state, guard.clone(), connections.clone());
-    match server::serve_with_state(listener, guard, router, connections).await {
+    let code = match server::serve_with_state(listener, guard, router, connections).await {
         Ok(force_cap_fired) => {
             if force_cap_fired {
                 tracing::warn!(
@@ -154,5 +150,10 @@ async fn main() -> ExitCode {
             tracing::error!("[web] server stopped: {error}");
             ExitCode::FAILURE
         }
-    }
+    };
+    // Deterministic stop on the main future's own path: the spawned arming
+    // task above may never be polled when the drain coincides with runtime
+    // drop, so the flag cannot rely on it alone (#1329 review P0-2).
+    watch_stop.stop();
+    code
 }

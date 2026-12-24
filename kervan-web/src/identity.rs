@@ -15,8 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-/// Shared never-set flag so the non-cancellable wrappers reuse one code path.
-pub(crate) static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+/// Shared never-set flag so the non-cancellable wrappers reuse one code
+/// path. Private behind an accessor: a write to it would silently cancel
+/// every non-cancellable walk in the process (#1329 review).
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn never_cancelled() -> &'static AtomicBool {
+    &NEVER_CANCELLED
+}
 
 pub const STALENESS_INTERVAL: Duration = Duration::from_secs(60);
 /// Cap on files named in a staleness warning before the rest fold into a count.
@@ -72,7 +78,7 @@ pub(crate) fn newer_sources_bounded(
         started_at,
         max_depth,
         max_entries,
-        &NEVER_CANCELLED,
+        never_cancelled(),
     )
     .unwrap_or_default()
 }
@@ -119,6 +125,11 @@ fn walk(
     found: &mut Vec<PathBuf>,
     cancel: &AtomicBool,
 ) -> bool {
+    // Check before touching the filesystem: an empty or unreadable tree must
+    // still report "cancelled", not a completed empty scan (#1329 review).
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return true;
     };
@@ -181,7 +192,7 @@ pub(crate) fn newest_mtime_under_bounded(
     max_depth: usize,
     max_entries: usize,
 ) -> Option<SystemTime> {
-    newest_mtime_under_bounded_cancellable(dir, max_depth, max_entries, &NEVER_CANCELLED).flatten()
+    newest_mtime_under_bounded_cancellable(dir, max_depth, max_entries, never_cancelled()).flatten()
 }
 
 /// Cancellable form of [`newest_mtime_under_bounded`] (#1329): the outer
@@ -218,6 +229,11 @@ fn visit(
     newest: &mut Option<SystemTime>,
     cancel: &AtomicBool,
 ) -> bool {
+    // Check before touching the filesystem: an empty or unreadable tree must
+    // still report "cancelled", not a completed empty scan (#1329 review).
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return true;
     };

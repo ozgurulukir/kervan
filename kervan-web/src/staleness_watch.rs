@@ -5,8 +5,8 @@
 //! `identity::*` paths (binary, tests) keep working unchanged.
 
 use crate::identity::{
-    iso8601, modified_at, newer_sources_bounded_cancellable,
-    newest_mtime_under_bounded_cancellable, MAX_WALK_DEPTH, MAX_WALK_ENTRIES, NEVER_CANCELLED,
+    iso8601, modified_at, never_cancelled, newer_sources_bounded_cancellable,
+    newest_mtime_under_bounded_cancellable, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -77,7 +77,7 @@ pub fn detect_stale_causes(
     ui_dir: Option<&Path>,
     started_at: SystemTime,
 ) -> Vec<StaleCause> {
-    detect_stale_causes_cancellable(src_dir, exe, ui_dir, started_at, &NEVER_CANCELLED)
+    detect_stale_causes_cancellable(src_dir, exe, ui_dir, started_at, never_cancelled())
         .unwrap_or_default()
 }
 
@@ -91,6 +91,9 @@ pub(crate) fn detect_stale_causes_cancellable(
     started_at: SystemTime,
     cancel: &AtomicBool,
 ) -> Option<Vec<StaleCause>> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let mut causes = Vec::new();
     let newer = newer_sources_bounded_cancellable(
         src_dir,
@@ -102,10 +105,16 @@ pub(crate) fn detect_stale_causes_cancellable(
     if !newer.is_empty() {
         causes.push(StaleCause::Sources(newer));
     }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     if let Some(exe) = exe {
         if let Some(modified) = modified_at(exe).filter(|m| *m > started_at) {
             causes.push(StaleCause::Executable(exe.to_path_buf(), modified));
         }
+    }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
     }
     if let Some(ui_dir) = ui_dir {
         let newest = newest_mtime_under_bounded_cancellable(
@@ -188,7 +197,7 @@ impl StalenessWatch {
     }
 
     pub fn check(&mut self) -> Option<String> {
-        self.check_cancellable(&NEVER_CANCELLED)
+        self.check_cancellable(never_cancelled())
     }
 
     /// Cooperative-cancel form of [`Self::check`] (#1329). A cancelled walk
