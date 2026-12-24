@@ -1,7 +1,10 @@
 //! `kervan-web` entry point: parse flags, log identity, bind, serve, drain.
 
 use kervan_web::{
-    auth_session, banner, cli, http_handlers::GatewayState, identity, server, shutdown,
+    auth_session, banner, cli,
+    http_handlers::GatewayState,
+    identity, server, shutdown,
+    staleness_loop::{arm_stop_on_shutdown, spawn_staleness_watch, StopSignal},
     static_serve,
 };
 use std::path::{Path, PathBuf};
@@ -64,9 +67,8 @@ async fn main() -> ExitCode {
     // Tokio blocking pool) so a walk stuck on an unresponsive mount can never
     // stall runtime drop past the drain cap. `watch_stop` wakes the thread and
     // flags the bounded walks cooperatively.
-    let watch_stop = Arc::new(kervan_web::staleness_loop::StopSignal::new());
-    if let Err(error) = kervan_web::staleness_loop::spawn_staleness_watch(watch, watch_stop.clone())
-    {
+    let watch_stop = Arc::new(StopSignal::new());
+    if let Err(error) = spawn_staleness_watch(watch, watch_stop.clone()) {
         tracing::warn!("[web] could not start staleness watch: {error}");
     }
 
@@ -80,7 +82,7 @@ async fn main() -> ExitCode {
     };
     let (guard, sender) = shutdown::channel();
     tokio::spawn(signal_listener.listen(sender));
-    kervan_web::staleness_loop::arm_stop_on_shutdown(guard.clone(), watch_stop.clone());
+    arm_stop_on_shutdown(guard.clone(), watch_stop.clone());
 
     let listener = match tokio::net::TcpListener::bind((options.host.as_str(), options.port)).await
     {

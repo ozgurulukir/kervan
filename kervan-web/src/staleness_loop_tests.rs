@@ -177,11 +177,10 @@ fn hung_walk_does_not_stall_the_runtime_it_is_started_from() {
     entered_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("walk must start");
-    runtime.block_on(async {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    });
     let before_drop = Instant::now();
-    drop(runtime);
+    // Bounded shutdown: under a regression to spawn_blocking the drop would
+    // otherwise hang forever; the cap turns it into the assertion below.
+    runtime.shutdown_timeout(Duration::from_secs(5));
     assert!(
         before_drop.elapsed() < Duration::from_secs(1),
         "runtime drop waited on the hung walk: {:?}",
