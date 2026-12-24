@@ -756,7 +756,12 @@ proceeds inside the scope; an operator-configured ask rule still fails
 closed headless), and the tools' own `..`/symlink containment. Paths outside
 the worktree stay denied, `Bash` and other non-path mutating tools keep
 failing closed on a fall-through Ask, and `read_only` never creates a scoped
-bridge. Headless denials name the scoped root so a model knows its real
+bridge. The fall-through write allowance is keyed on the built-in `Tool`
+instance (`is_builtin_write_path_tool`), never on the tool name, so MCP
+tools, remote proxies and alias-registered look-alikes named `FileWrite`
+still fail closed; a remote-dispatched agent (its worktree lives on the
+peer host, so its local cwd stays the launch cwd) is never scoped either.
+Headless denials name the scoped root so a model knows its real
 boundary. The key is privileged for `config.set` (`confirm: true`) and is
 not project-overridable.
 

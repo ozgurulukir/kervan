@@ -5,6 +5,7 @@
 //! ratchet); the inline `team_budget_tests` module keeps the
 //! budget-skip pins.
 
+use super::dispatch::SpawnDispatch;
 use super::*;
 use crate::api::protocol::ApiClientConfig;
 use crate::tools::trait_def::{
@@ -1367,4 +1368,209 @@ async fn shared_state_keys_diverge_per_mode() {
             "sequence absorb must NOT write agent_a1_complete on failure either"
         );
     }
+}
+
+// ── #1332: worktree-scoped permission bridge at the dispatch seam ────────
+
+/// A headless kit carrying a headless bridge whose startup-stamped knob is
+/// `auto_grant`. Mirrors `build_team_permission_bridge` at startup.
+fn kit_with_auto_grant_knob(auto_grant: bool) -> crate::engine::kit::HeadlessEngineKit {
+    use crate::permissions::manager::{PermissionManager, ToolPermissionContext};
+    let mut bridge = crate::permissions::PermissionBridge::headless(
+        Arc::new(tokio::sync::RwLock::new(PermissionManager::new(
+            ToolPermissionContext::default(),
+        ))),
+        Arc::new(std::sync::RwLock::new(vec![])),
+        Arc::new(std::sync::RwLock::new(vec![])),
+    );
+    bridge.auto_grant_worktree_root = auto_grant;
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.permission = Some(bridge);
+    kit
+}
+
+fn scope_preamble(cwd: PathBuf, is_isolated: bool) -> TeamModePreamble {
+    TeamModePreamble {
+        shared_state: Arc::new(RwLock::new(crate::engine::team::types::SharedState::new())),
+        team_id: "scope-team".to_string(),
+        cwd,
+        team_policy: crate::engine::team::policy::TeamPolicy::default(),
+        is_isolated,
+        target_branch: None,
+        base_ref: None,
+        git_author: None,
+        merge_strategy: crate::config::GitMergeStrategy::default(),
+    }
+}
+
+fn scope_dispatch_request<'a>(agent_id: &'a str, prompt: String) -> DispatchRequest<'a> {
+    DispatchRequest {
+        agent_id,
+        prompt,
+        remote_target: Some(None),
+        node_pool: &[],
+        catalog: None,
+        team_task: None,
+        capture_and_start: false,
+        remote_cwd_is_team_cwd: false,
+        stamp_dag_node: false,
+        agent_snapshot: None,
+    }
+}
+
+fn expect_dispatched(res: Result<SpawnDispatch, DispatchFailure>) -> SpawnDispatch {
+    match res {
+        Ok(spawn) => spawn,
+        Err(DispatchFailure::Locality { msg }) => panic!("dispatch failed (locality): {msg}"),
+        Err(DispatchFailure::Worktree { msg }) => panic!("dispatch failed (worktree): {msg}"),
+    }
+}
+
+/// BLOCKING-2 (#1332): the dispatch seam itself must scope the spawned kit.
+/// Cutting the `scope_bridge_to_worktree` block in `dispatch_agent` makes
+/// this test fail (`worktree_root` stays `None`), so the scoping is wired
+/// through real dispatch — not just through the pure helpers.
+#[tokio::test]
+async fn dispatch_scopes_worktree_agent_kit_to_its_own_worktree() {
+    let (_repo_dir, repo) = init_chain_repo().await;
+    let executor = TeamExecutor::new(
+        make_api_client(),
+        vec![],
+        repo.clone(),
+        "test-model".to_string(),
+        kit_with_auto_grant_knob(true),
+    )
+    .with_node_capability_pool(vec![]);
+    let pre = scope_preamble(repo.clone(), true);
+    let mut agent = SubAgent::new("a1", "Task 1");
+    let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+    let budget = TeamBudgetGuard::new(&TeamBudget::default());
+
+    let spawn = executor
+        .dispatch_agent(
+            &pre,
+            Some(&mut agent),
+            scope_dispatch_request("a1", "Task 1".to_string()),
+            "test-project".to_string(),
+            abort_rx,
+            &budget,
+            None,
+        )
+        .await;
+    let spawn = expect_dispatched(spawn);
+
+    let root = std::fs::canonicalize(&spawn.cwd).expect("worktree cwd exists");
+    assert_ne!(
+        root,
+        std::fs::canonicalize(&repo).unwrap(),
+        "isolated dispatch must create the agent's own worktree"
+    );
+    let bridge = spawn
+        .kit
+        .permission
+        .as_ref()
+        .expect("headless kit keeps its permission bridge");
+    assert_eq!(
+        bridge.worktree_root.as_deref(),
+        Some(root.as_path()),
+        "dispatch_agent must scope the spawned kit to the agent's worktree"
+    );
+    // Per-agent kit only: the executor's base kit stays unscoped, so siblings
+    // and later dispatches never inherit the grant.
+    assert!(
+        executor
+            .kit
+            .permission
+            .as_ref()
+            .unwrap()
+            .worktree_root
+            .is_none(),
+        "the executor's base kit must never be mutated by dispatch"
+    );
+}
+
+/// The knob and the cwd rule gate the dispatch scope: a shared-checkout
+/// agent (cwd == launch cwd) and a kit whose knob is off both dispatch with
+/// an unscoped kit.
+#[tokio::test]
+async fn dispatch_leaves_non_worktree_and_knob_off_agents_unscoped() {
+    let (_repo_dir, repo) = init_chain_repo().await;
+    let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+    let budget = TeamBudgetGuard::new(&TeamBudget::default());
+
+    // Knob on, but the agent shares the launch checkout (not isolated).
+    let executor = TeamExecutor::new(
+        make_api_client(),
+        vec![],
+        repo.clone(),
+        "test-model".to_string(),
+        kit_with_auto_grant_knob(true),
+    )
+    .with_node_capability_pool(vec![]);
+    let pre = scope_preamble(repo.clone(), false);
+    let mut agent = SubAgent::new("a1", "Task 1");
+    let spawn = executor
+        .dispatch_agent(
+            &pre,
+            Some(&mut agent),
+            scope_dispatch_request("a1", "Task 1".to_string()),
+            "test-project".to_string(),
+            abort_rx.clone(),
+            &budget,
+            None,
+        )
+        .await;
+    let spawn = expect_dispatched(spawn);
+    assert_eq!(
+        spawn.cwd, repo,
+        "shared-checkout agent runs at the launch cwd"
+    );
+    assert!(
+        spawn
+            .kit
+            .permission
+            .as_ref()
+            .unwrap()
+            .worktree_root
+            .is_none(),
+        "a shared-checkout agent must stay unscoped"
+    );
+
+    // Knob off (the default), even in an isolated worktree.
+    let executor = TeamExecutor::new(
+        make_api_client(),
+        vec![],
+        repo.clone(),
+        "test-model".to_string(),
+        kit_with_auto_grant_knob(false),
+    )
+    .with_node_capability_pool(vec![]);
+    let pre = scope_preamble(repo.clone(), true);
+    let mut agent = SubAgent::new("a1", "Task 1");
+    let spawn = executor
+        .dispatch_agent(
+            &pre,
+            Some(&mut agent),
+            scope_dispatch_request("a1", "Task 1".to_string()),
+            "test-project".to_string(),
+            abort_rx,
+            &budget,
+            None,
+        )
+        .await;
+    let spawn = expect_dispatched(spawn);
+    assert_ne!(
+        spawn.cwd, repo,
+        "isolated dispatch runs in its own worktree"
+    );
+    assert!(
+        spawn
+            .kit
+            .permission
+            .as_ref()
+            .unwrap()
+            .worktree_root
+            .is_none(),
+        "teams.auto_grant_worktree_root=false must never scope a kit"
+    );
 }

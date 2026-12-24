@@ -121,11 +121,13 @@ pub(super) fn resolve_ask_boundary(
         // owns the whole cwd, so a fall-through Ask for a built-in write tool
         // targeting it proceeds without a prompt — the tool's own validator
         // still confines the write to cwd + grants (path_deny and the
-        // state-root floor stay in front). Only write-path tools qualify:
-        // shell tools (`Bash`) keep failing closed, and an explicit Ask rule
-        // (`force_prompt`) always wins.
+        // state-root floor stay in front). Identity comes from the `Tool`
+        // instance (`is_builtin_write_path_tool`), not a name table: shell
+        // tools, MCP tools, remote proxies and alias-registered look-alikes
+        // keep failing closed, and an explicit Ask rule (`force_prompt`)
+        // always wins.
         None if !force_prompt
-            && crate::permissions::path_deny::is_write_path_tool(tool_name)
+            && tool.is_builtin_write_path_tool()
             && in_worktree_write_scope(&permission.bridge, &context.cwd) =>
         {
             AskResolution::ProceedDirectly

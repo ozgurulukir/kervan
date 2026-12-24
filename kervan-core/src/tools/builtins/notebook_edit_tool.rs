@@ -50,6 +50,10 @@ impl Tool for NotebookEditTool {
         out_of_cwd_target(path, cwd, BoundaryAccess::Write).map(|t| (BoundaryAccess::Write, t))
     }
 
+    fn is_builtin_write_path_tool(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> JsonSchema {
         JsonSchema {
             schema_type: "object".to_string(),

@@ -160,6 +160,16 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Whether this is a built-in path-taking WRITE tool (`FileWrite`,
+    /// `FileEdit`, `NotebookEditTool`) whose own validator confines every
+    /// write to the boundary roots. Gates the worktree-scope auto-proceed
+    /// (#1332): a worktree-scoped headless agent may skip the Ask prompt
+    /// for these tools only, never for shell tools, MCP tools, remote
+    /// proxies or alias-registered look-alikes. Default `false` (#1332).
+    fn is_builtin_write_path_tool(&self) -> bool {
+        false
+    }
+
     /// JSON Schema for the tool's input
     fn input_schema(&self) -> JsonSchema;
 

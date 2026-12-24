@@ -583,9 +583,10 @@ It is read at daemon startup — changing it requires a restart.
 
 **Worktree scope (`teams.auto_grant_worktree_root`, default `false`, #1332):**
 opt-in runtime grant of each sub-agent's own worktree root. Effective only
-when `tool_permissions` is `inherit` or `bypass` and the agent's cwd is a
-declared worktree (isolated worktree, or a cwd that differs from the team's
-launch cwd). The agent's headless permission bridge is then derived per
+when `tool_permissions` is `inherit` or `bypass` and the agent's cwd differs
+(canonically) from the team's launch cwd (an isolated worktree, or an
+explicit worktree/branch cwd; a remote-dispatched agent's worktree is on the
+peer host, so it stays unscoped). The agent's headless permission bridge is then derived per
 agent with the canonical worktree root appended to fresh read/write grant
 cells, so `FileRead`/`FileWrite`/`FileEdit`/`Glob`/`Grep`/`NotebookEditTool`
 work inside that worktree with no prompt and no shell fallback. The grant is

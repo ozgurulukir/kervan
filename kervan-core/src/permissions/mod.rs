@@ -198,18 +198,19 @@ impl PermissionBridge {
 /// #1332: the worktree root a team sub-agent's cwd should be scoped to, or
 /// `None` when the agent does not run in its own worktree.
 ///
-/// `Some(agent_cwd)` only for a declared worktree cwd: an isolated team
-/// (`is_isolated`, where dispatch created a per-agent worktree) or any
-/// `agent_cwd` that differs from the team's launch cwd (an explicit
-/// worktree/branch cwd). The plain shared-checkout case (`agent_cwd ==
-/// launch_cwd`, not isolated) returns `None`: nothing is granted, so every
-/// agent in a non-isolated team keeps the unscoped headless semantics.
+/// `Some(agent_cwd)` only when the agent's cwd differs from the team's launch
+/// cwd (both canonicalized): an isolated team's per-agent worktree, or an
+/// explicit worktree/branch cwd. The shared-checkout case — `agent_cwd` equal
+/// to `launch_cwd`, which includes a remote isolated agent (its worktree is
+/// created on the peer host, not here) — returns `None`: nothing is granted,
+/// so those agents keep the unscoped headless semantics.
 pub fn worktree_scope_root(
     launch_cwd: &std::path::Path,
     agent_cwd: &std::path::Path,
-    is_isolated: bool,
 ) -> Option<std::path::PathBuf> {
-    (is_isolated || agent_cwd != launch_cwd).then(|| agent_cwd.to_path_buf())
+    let launch = crate::mesh::extraction::canonicalize_existing_prefix(launch_cwd);
+    let agent = crate::mesh::extraction::canonicalize_existing_prefix(agent_cwd);
+    (agent != launch).then(|| agent_cwd.to_path_buf())
 }
 
 /// #1332: derive the agent's worktree-scoped bridge in place, returning the

@@ -472,21 +472,97 @@ async fn non_path_mutating_tools_stay_closed_inside_the_worktree() {
     assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn write_tool_lookalike_without_the_builtin_marker_stays_closed() {
+    // BLOCKING-1 (#1332): the auto-proceed keys on the `Tool` instance
+    // (`is_builtin_write_path_tool`), never on a tool-name table. A foreign
+    // tool that calls itself "FileWrite" (MCP tool, remote proxy, alias
+    // registration) must keep failing closed inside the worktree.
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = tmp.path().join("worktree");
+    std::fs::create_dir_all(&wt).unwrap();
+    let target = wt.join("lib.rs");
+    std::fs::write(&target, "let answer = 1;\n").unwrap();
+
+    let base = headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]);
+    let channels = channels(base.for_worktree_root(&wt).unwrap());
+    let ctx = tool_context(&wt);
+    let lookalike = MutatingNonPathTool::new("FileWrite");
+
+    let result = execute_tool_with_permission(
+        &lookalike,
+        &request(
+            "req-1332-lookalike",
+            "FileWrite",
+            json!({"file_path": target.to_string_lossy(), "content": "pwned"}),
+        ),
+        &ctx,
+        &channels,
+        &NoopProgressSender,
+    )
+    .await;
+    assert!(
+        result.is_error,
+        "a non-builtin tool named FileWrite must stay closed inside the worktree"
+    );
+    let msg = result.output.as_str().unwrap_or_default();
+    assert!(msg.contains("non-interactive"), "message: {msg}");
+    assert_eq!(lookalike.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "let answer = 1;\n"
+    );
+
+    // The real builtin with the same name and the same input does proceed.
+    let tool = FileWriteTool::new(vec![]);
+    let allowed = execute_tool_with_permission(
+        &tool,
+        &request(
+            "req-1332-builtin",
+            "FileWrite",
+            json!({"file_path": target.to_string_lossy(), "content": "let answer = 42;\n"}),
+        ),
+        &ctx,
+        &channels,
+        &NoopProgressSender,
+    )
+    .await;
+    assert!(!allowed.is_error, "output: {:?}", allowed.output);
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "let answer = 42;\n"
+    );
+}
+
 // ── pure helpers + config knob ───────────────────────────────────────────
 
 #[test]
-fn worktree_scope_root_only_for_declared_worktree_cwds() {
-    let launch = Path::new("/repo");
-    let wt = Path::new("/repo/.kervan/worktrees/team-agent");
+fn worktree_scope_root_only_when_agent_cwd_differs_from_launch_cwd() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launch = tmp.path().join("repo");
+    let wt = launch.join(".kervan/worktrees/team-agent");
+    std::fs::create_dir_all(&wt).unwrap();
     assert_eq!(
-        worktree_scope_root(launch, wt, false),
-        Some(wt.to_path_buf())
+        worktree_scope_root(&launch, &wt),
+        Some(wt.to_path_buf()),
+        "an agent in its own worktree gets a scope root"
     );
-    assert_eq!(
-        worktree_scope_root(launch, launch, true),
-        Some(launch.to_path_buf())
-    );
-    assert_eq!(worktree_scope_root(launch, launch, false), None);
+    // Shared checkout — including a remote isolated agent, whose worktree is
+    // created on the peer host and whose cwd stays the launch cwd: nothing
+    // is granted (#1332).
+    assert_eq!(worktree_scope_root(&launch, &launch), None);
+    // Comparison is canonical: a symlinked spelling of the launch cwd is the
+    // same directory, so it must not be mistaken for a worktree.
+    #[cfg(unix)]
+    {
+        let link = tmp.path().join("repo-link");
+        std::os::unix::fs::symlink(&launch, &link).unwrap();
+        assert_eq!(
+            worktree_scope_root(&launch, &link),
+            None,
+            "a symlink to the launch cwd is the launch cwd, not a worktree"
+        );
+    }
 }
 
 #[test]
@@ -526,7 +602,7 @@ fn dispatch_scope_sequence_scopes_only_worktree_agents() {
 
     let mut isolated_kit_permission =
         Some(headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]));
-    let root = worktree_scope_root(&launch, &wt, true).expect("isolated agent has a scope root");
+    let root = worktree_scope_root(&launch, &wt).expect("isolated agent has a scope root");
     let scoped = scope_bridge_to_worktree(&mut isolated_kit_permission, &root).unwrap();
     assert_eq!(
         isolated_kit_permission
@@ -537,9 +613,11 @@ fn dispatch_scope_sequence_scopes_only_worktree_agents() {
         scoped.as_deref()
     );
 
-    // A shared-checkout agent (cwd == launch cwd, not isolated) gets nothing.
+    // A shared-checkout agent (cwd == launch cwd, isolated or remote) gets
+    // nothing: `worktree_scope_root` returns `None`, so the bridge is never
+    // scoped.
     let shared_kit_permission = Some(headless_bridge(manager_with_ask_rules(&[]), vec![], vec![]));
-    assert_eq!(worktree_scope_root(&launch, &launch, false), None);
+    assert_eq!(worktree_scope_root(&launch, &launch), None);
     assert!(shared_kit_permission
         .as_ref()
         .unwrap()
