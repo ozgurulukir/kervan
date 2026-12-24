@@ -124,8 +124,9 @@ The pre-push hook (`.husky/pre-push`) is the third gate, and it runs only what t
 push touches: the file-length ratchet always, the tooling self-tests when the push
 touches a file those suites assert on (`scripts/`, `.husky/`, `.github/`, `deploy/`,
 `ui/src/`, the WhatsApp crypto-patch helper, any `*.rs`/`*.sh`/`*.ps1`, the
-manifests, `Makefile`, `rust-toolchain.toml`, `.nvmrc`, `lint-staged.config.js` —
-four of those suites are whole-tree scanners, so only a docs-shaped push is free),
+manifests, `Makefile`, `rust-toolchain.toml`, `.nvmrc`, `CONTRIBUTING.md`,
+`lint-staged.config.js` — four of those suites are whole-tree scanners, so only a
+docs-shaped push is free),
 the `kervan-ipc` suite for TS/JS, and the Rust suite for Rust (`cargo nextest run`
 when `cargo-nextest` is installed, else `cargo test`). A staged `ts`/`tsx` file
 typechecks the workspace it belongs to, and the whole tree only when it matches no

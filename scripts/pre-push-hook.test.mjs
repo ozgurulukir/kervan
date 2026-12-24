@@ -137,6 +137,7 @@ function sanitizedEnv(extra = {}) {
  * ENOENT (#1356 review).
  */
 function fixture({ nextest = "absent", fail = [] } = {}) {
+  // `fail` is a list of `[tool, argvSubstring]` pairs — see the shim below.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-hook-"));
   fixtures.push(dir);
   const bin = path.join(dir, "shim-bin");
@@ -148,8 +149,18 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
   // An empty global config of its own, never the operator's.
   fs.writeFileSync(gitconfig, "");
 
-  /** An argv-logging shim, failing when `fail` names it. */
+  /**
+   * An argv-logging shim. A `fail` rule `[tool, substring]` makes the shim exit 1
+   * when its arguments contain that substring — matching on the arguments and not
+   * only on the tool name, because `node` serves both the ratchet and the
+   * self-tests and `cargo` serves the fallback, nextest and the `--doc` step.
+   * Without that, `|| exit 1` could be dropped from any of those four gates with
+   * the suite still green (#1356 review).
+   */
   const shim = (target, name) => {
+    const guards = fail
+      .filter(([tool]) => tool === name)
+      .map(([, match]) => `case "$*" in *${quote(match)}*) exit 1 ;; esac`);
     fs.writeFileSync(
       target,
       [
@@ -161,7 +172,8 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
           ? `if command -v cargo-nextest >/dev/null 2>&1; then printf '%s\\n' "${REACHABLE}" >> '${log}'; else printf '%s\\n' "${ABSENT}" >> '${log}'; fi`
           : null,
         `printf '%s\\n' "${name} $*" >> '${log}'`,
-        `exit ${fail.includes(name) ? 1 : 0}`,
+        ...guards,
+        "exit 0",
         "",
       ]
         .filter(Boolean)
@@ -196,6 +208,10 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
   const env = () =>
     sanitizedEnv({
       HOME: home,
+      // git reads `$XDG_CONFIG_HOME/git/ignore` even with GIT_CONFIG_GLOBAL set,
+      // so an ignore file holding `*.mjs`/`.nvmrc` would hide files from the
+      // suites' own scans (#1356 review).
+      XDG_CONFIG_HOME: path.join(home, ".config"),
       PATH: bin,
       GIT_CONFIG_GLOBAL: gitconfig,
       GIT_CONFIG_NOSYSTEM: "1",
@@ -325,6 +341,7 @@ hookTest("a push touching the tooling surface runs the self-tests", () => {
     ".nvmrc",
     "package-lock.json",
     "lint-staged.config.js",
+    "CONTRIBUTING.md",
     "deploy/windows/verify-install.ps1",
   ]) {
     const { repo, base } = repoWithBase();
@@ -541,8 +558,8 @@ hookTest("the fixture ignores the host's HOME and git config", () => {
   const executable = (target) =>
     fs.writeFileSync(target, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   executable(path.join(cargoBin, "cargo-nextest"));
-  // …and one on the host PATH: the other way cargo-nextest can be present, and
-  // the one a filtered PATH has to drop (#1356 review).
+  // …and one on the host PATH: the other way cargo-nextest can be present. The
+  // hook must see neither, because the fixture gives it a PATH of its own.
   const onPath = path.join(hostile, "nextest-on-path");
   fs.mkdirSync(onPath);
   executable(path.join(onPath, "cargo-nextest"));
@@ -571,38 +588,60 @@ hookTest("the fixture ignores the host's HOME and git config", () => {
   );
 });
 
-hookTest("a failing gate fails the push", () => {
+hookTest("every gate fails the push when it fails", () => {
   // Every shim exits 0 by default, so without these cases a hook whose
   // `|| exit 1` guards were downgraded to `|| true` would still pass the whole
-  // suite — and a gate that cannot block a push is not a gate (#1356 review).
-  const ratchet = (() => {
-    const { repo, base } = repoWithBase({ fail: ["node"] });
-    const tip = repo.commit("docs", { "docs/guide.md": "docs\n" });
-    return repo.push(tip, base);
-  })();
-  assert.notEqual(ratchet.status, 0, "a failed ratchet must fail the push");
-  // Nothing runs after it: the ratchet is the gate that decides whether a push
-  // may grow the tree.
-  assert.deepEqual(ratchet.invocations, [RATCHET]);
-
-  const rust = (() => {
-    const { repo, base } = repoWithBase({ fail: ["cargo"] });
-    const tip = repo.commit("rust", {
-      "kervan-core/src/thing.rs": "fn f() {}\n",
-    });
-    return repo.push(tip, base);
-  })();
-  assert.notEqual(rust.status, 0, "a failed Rust suite must fail the push");
-  assert.deepEqual(rust.invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
-
-  // The shared IPC suite is the third gate with a `|| exit 1` of its own.
-  const ipc = (() => {
-    const { repo, base } = repoWithBase({ fail: ["npm"] });
-    const tip = repo.commit("ui", { "ui/src/app.tsx": "x\n" });
-    return repo.push(tip, base);
-  })();
-  assert.notEqual(ipc.status, 0, "a failed IPC suite must fail the push");
-  assert.deepEqual(ipc.invocations, [RATCHET, SELF_TESTS, IPC]);
+  // suite — and a gate that cannot block a push is not a gate. One case per gate,
+  // including the ones a name-only shim cannot separate: `node` serves the ratchet
+  // and the self-tests, `cargo` serves the fallback, nextest and `--doc`
+  // (#1356 review).
+  for (const { name, nextest, fail, file, expect } of [
+    {
+      name: "ratchet",
+      fail: [["node", "check-file-length"]],
+      file: "docs/guide.md",
+      expect: [RATCHET],
+    },
+    {
+      name: "self-tests",
+      fail: [["node", "--test"]],
+      file: "scripts/thing.mjs",
+      expect: [RATCHET, SELF_TESTS],
+    },
+    {
+      name: "kervan-ipc",
+      fail: [["npm", "-w kervan-ipc"]],
+      file: "ui/src/app.tsx",
+      expect: [RATCHET, SELF_TESTS, IPC],
+    },
+    {
+      name: "cargo test fallback",
+      fail: [["cargo", "test --workspace --locked --no-fail-fast"]],
+      file: "kervan-core/src/thing.rs",
+      expect: [RATCHET, SELF_TESTS, CARGO_TEST],
+    },
+    {
+      name: "cargo nextest",
+      nextest: "path",
+      fail: [["cargo", "nextest run"]],
+      file: "kervan-core/src/thing.rs",
+      expect: [RATCHET, SELF_TESTS, NEXTEST],
+    },
+    {
+      name: "the --doc step",
+      nextest: "path",
+      fail: [["cargo", "--doc"]],
+      file: "kervan-core/src/thing.rs",
+      expect: [RATCHET, SELF_TESTS, NEXTEST, CARGO_DOC],
+    },
+  ]) {
+    const { repo, base } = repoWithBase({ nextest, fail });
+    const tip = repo.commit("change", { [file]: "x\n" });
+    const { status, invocations } = repo.push(tip, base);
+    assert.notEqual(status, 0, `${name} must fail the push`);
+    // Nothing runs after a failed gate: the hook exits there.
+    assert.deepEqual(invocations, expect, name);
+  }
 });
 
 hookTest("an inherited GIT_DIR cannot commit into another repository", () => {
@@ -633,5 +672,13 @@ hookTest("an inherited GIT_DIR cannot commit into another repository", () => {
     decoyCommits(),
     "0",
     "the fixture committed into the decoy repo",
+  );
+  // A commit count cannot see the damage this case is about: a bare git call with
+  // `GIT_DIR` set flips `core.bare` in that git dir, which is what left the shared
+  // config unusable in the round-two repro (#1356 review).
+  assert.equal(
+    repo.git(["-C", decoy, "config", "--get", "core.bare"]).trim(),
+    "false",
+    "the ambient GIT_DIR was written through",
   );
 });

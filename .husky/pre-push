@@ -51,7 +51,7 @@ fi
 # check-shell.mjs lints every tracked `*.sh`, check-lock-poisoning.mjs scans
 # `kervan-core/src/**/*.rs`, ui-case-collision.test.mjs walks `ui/src/**`, and
 # ci-gates.test.mjs reads the WhatsApp crypto patch helper (#1356 review).
-TOOLING_PATTERN='^(scripts/|\.husky/|\.github/|deploy/|ui/src/|gateways/whatsapp/scripts/)|\.(rs|sh|ps1)$|(^|/)(package\.json|package-lock\.json|Makefile|rust-toolchain\.toml|\.nvmrc|lint-staged\.config\.js)$'
+TOOLING_PATTERN='^(scripts/|\.husky/|\.github/|deploy/|ui/src/|gateways/whatsapp/scripts/)|\.(rs|sh|ps1)$|(^|/)(package\.json|package-lock\.json|Makefile|rust-toolchain\.toml|\.nvmrc|lint-staged\.config\.js|CONTRIBUTING\.md)$'
 
 # One scratch dir for the whole run. The changed-path list is read back
 # NUL-delimited (`git diff -z`) and only then split into lines, so a path with
