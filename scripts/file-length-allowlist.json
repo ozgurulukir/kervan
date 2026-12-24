@@ -708,7 +708,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 868,
+    "max": 814,
     "reason": "strict positive-int provider menu (#1315) and OnboardEofError handling in runOnboard (#1318)"
   },
   "ts-ipc/protocol/methods.ts": {

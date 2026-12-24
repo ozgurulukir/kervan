@@ -9,6 +9,9 @@
  */
 import * as fs from "node:fs";
 import * as readline from "node:readline";
+import { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
+
+export { hiddenQuestion, OnboardEofError } from "./hiddenPrompt.js";
 import {
   configPath,
   createDefaultConfig,
@@ -401,13 +404,6 @@ export interface PromptIo {
   output: NodeJS.WritableStream;
 }
 
-export class OnboardEofError extends Error {
-  constructor(message = "Input closed (EOF) while waiting for an answer") {
-    super(message);
-    this.name = "OnboardEofError";
-  }
-}
-
 /**
  * Prompt with a bracketed-default hint. An empty Enter accepts the shown
  * default — the hint would be a lie otherwise. I/O is injectable so
@@ -483,56 +479,6 @@ export async function promptContextWindow(
       `  ${FG_YELLOW}Context window must be a positive integer (got: ${answer}).${RESET}`,
     );
   }
-}
-
-/** Prompt for a secret with echo disabled (raw-mode keypress capture). */
-function hiddenQuestion(prompt: string): Promise<string> {
-  return new Promise((resolve) => {
-    const stdin = process.stdin;
-    process.stdout.write(`${prompt}: `);
-    if (!stdin.isTTY) {
-      // Non-TTY fallback: read one line with echo (cannot be avoided).
-      const rl = readline.createInterface({ input: stdin });
-      rl.once("line", (line) => {
-        rl.close();
-        resolve(line.trim());
-      });
-      return;
-    }
-    const wasRaw = stdin.isRaw;
-    stdin.setRawMode(true);
-    stdin.resume();
-    let input = "";
-    const onKeypress = (
-      _: unknown,
-      key: { name?: string; sequence?: string; ctrl?: boolean },
-    ) => {
-      if (key?.ctrl && key.name === "c") {
-        cleanup();
-        process.stdout.write("\n");
-        process.exit(130);
-      } else if (key?.name === "return" || key?.name === "enter") {
-        cleanup();
-        process.stdout.write("\n");
-        resolve(input);
-      } else if (key?.name === "backspace") {
-        input = input.slice(0, -1);
-      } else if (
-        key?.sequence &&
-        key.sequence.length === 1 &&
-        key.sequence >= " "
-      ) {
-        input += key.sequence;
-      }
-    };
-    function cleanup(): void {
-      stdin.setRawMode(wasRaw);
-      stdin.pause();
-      stdin.removeListener("keypress", onKeypress);
-    }
-    readline.emitKeypressEvents(stdin);
-    stdin.on("keypress", onKeypress);
-  });
 }
 
 async function confirm(prompt: string, fallbackYes: boolean): Promise<boolean> {
