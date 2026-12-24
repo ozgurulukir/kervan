@@ -6,16 +6,22 @@
 //
 // Per-package typecheck needs the package list, so those commands are
 // returned as fixed strings with no filenames in them at all.
-const packages = [
+//
+// `packages` and `typecheckCommands` are exported so their routing is pinned by
+// scripts/lint-staged-config.test.mjs (#1356). A package missing from this list
+// sends every one of its files down the whole-tree `npm run typecheck` branch —
+// 16 s instead of 4.7 s on 8 cores, and silent.
+export const packages = [
   "gateways/web",
   "gateways/feishu",
   "gateways/whatsapp",
   "gateways/telegram",
   "ts-ipc",
+  "ui",
 ];
 
 /** Returns the fixed typecheck commands for the affected packages (no filenames). */
-function typecheckCommands(filenames) {
+export function typecheckCommands(filenames) {
   const affected = new Set();
   for (const f of filenames) {
     for (const pkg of packages) {
@@ -56,8 +62,12 @@ export default {
       // same rule. Without it a commit carrying a clippy warning passed the
       // hook and then failed `verify-all`, which teaches people to trust
       // neither.
+      //
+      // clippy above is already a type-check pass with these exact flags, so
+      // the duplicate `check` invocation that used to follow it only repeated
+      // the work (+29 s warm, measured). The `check` gate itself is unchanged
+      // in `npm run check`, `verify-all` and CI (#1356).
       "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-      "cargo check --workspace --all-targets --all-features --locked",
     ],
   ],
 };

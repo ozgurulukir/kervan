@@ -26,6 +26,11 @@ packages share one npm workspace root (single root lockfile).
 - **npm** ≥ 11
 - **ShellCheck** (`shellcheck`) — the `*.sh` gate, locally in `verify-all` and
   the pre-commit hook, and in CI
+- **cargo-nextest** (_optional_) — with `cargo-nextest` on `PATH` (or in
+  `~/.cargo/bin`) the pre-push Rust suite runs under `cargo nextest run`, which
+  runs the workspace's test binaries in parallel; without it the hook falls back
+  to serial `cargo test --workspace --locked`. `cargo install cargo-nextest
+--locked`.
 - **jq** — required by `scripts/release-sync-version.sh` (the version-sync
   gate in `verify-all` and CI); not shipped by stock macOS
 - Linux, macOS, or Windows (native; WSL2 also works)
@@ -107,11 +112,19 @@ same absence fails the build. `scripts/run-sh.mjs` applies the same split for
 bash.
 
 A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
-`cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files
-automatically. `npm run verify-all` is the superset gate: it also runs the
-`scripts/*.test.mjs` tooling self-tests, the file/function-length ratchets, the
-version-sync check, and shellcheck over _every_ tracked script, not only the
-staged ones.
+`cargo clippy`, `rustfmt`, and `shellcheck` on staged files automatically.
+`cargo check` is not repeated there: `cargo clippy` type-checks the crate with
+the same flags, and the duplicate pass cost 29 s warm (#1356); it stays in
+`npm run check`, `verify-all` and CI. `npm run verify-all` is the superset gate:
+it also runs the `scripts/*.test.mjs` tooling self-tests, the file/function-length
+ratchets, the version-sync check, and shellcheck over _every_ tracked script, not
+only the staged ones.
+
+The pre-push hook (`.husky/pre-push`) is the third gate, and it runs only what the
+push touches: the file-length ratchet always, the tooling self-tests when
+`scripts/`, `.husky/`, `.github/` or a `package.json` changed, the `kervan-ipc`
+suite for TS/JS, and the Rust suite for Rust (`cargo nextest run` when
+`cargo-nextest` is installed, else `cargo test`).
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS/Windows platform smoke, and TypeScript typecheck + ESLint +

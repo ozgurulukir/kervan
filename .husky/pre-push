@@ -1,27 +1,32 @@
 #!/usr/bin/env sh
-# Pre-push gate: the file-length ratchet plus its self-tests, `kervan-ipc`'s
-# suite when the push touches TS/JS, and `cargo test` when it touches Rust.
+# Pre-push gate: the file-length ratchet on every push, plus — for what the push
+# actually touches — the tooling self-tests, `kervan-ipc`'s suite when it changes
+# TS/JS, and the Rust test suite when it changes Rust.
 #
 # What the gate has, and why each piece is where it is:
-#   pre-commit (lint-staged) — rustfmt, clippy -D warnings, cargo check on the
-#     crate; prettier, eslint --fix, and per-package typecheck on staged files.
-#   pre-push  (this file)   — `cargo test`. It is the only check no other gate
-#     performs, and it is the one that was missing when real failures shipped:
-#     an integration test asserting on behaviour that had moved on (a policy
-#     constant flipped from Worker to Director; a validator that started
-#     refusing the symlink the catalog itself creates). clippy and check are
-#     structurally blind to those.
+#   pre-commit (lint-staged) — rustfmt and clippy -D warnings on the crate;
+#     prettier, eslint --fix, and per-package typecheck on staged files. clippy
+#     already type-checks the crate with the same flags the hook used to repeat
+#     with `cargo check`, so that duplicate 29 s pass is gone (#1356).
+#   pre-push  (this file)   — the Rust test suite (through cargo-nextest when it
+#     is installed, which runs the workspace's test binaries in parallel instead
+#     of one after another) plus the file-length ratchet. Those are the checks no
+#     other gate performs, and they are the ones that were missing when real
+#     failures shipped: an integration test asserting on behaviour that had moved
+#     on (a policy constant flipped from Worker to Director; a validator that
+#     started refusing the symlink the catalog itself creates). clippy and check
+#     are structurally blind to those.
 #
 # Deliberately NOT re-running eslint/typecheck here. They already run per staged
-# file at commit time, and a slow gate is a gate people learn to bypass with
-# SKIP_HOOKS=1. (The whole-tree `eslint .` used to die on the default node heap
-# because it parsed `public/vendor/`'s minified bundles; #734 put that directory in
-# the top-level `ignores`, so the gate runs in default memory again — this note
-# stays as the reason the split exists, not as a claim about the heap.)
+# file at commit time. The self-tests are gated on the push touching their own
+# surface (scripts/, .husky/, .github/, any package.json): a checker that
+# silently stopped refusing growth would be worse than no checker, but re-running
+# every tooling test for a docs-only push is exactly the cost that teaches people
+# to bypass a hook with SKIP_HOOKS=1. The ratchet itself is unconditional — it is
+# the gate that decides whether a push may grow the tree.
 #
 # Tests live at push rather than commit: once per push instead of once per
-# commit, and only when the push actually touches Rust, so a docs-only push
-# costs nothing.
+# commit, and a docs-only push costs one ratchet run (#1356).
 #
 # SECURITY (#473): every command is a fixed string. Pushed refs and paths are
 # only ever compared, never interpolated into a shell command.
@@ -62,24 +67,39 @@ done
 
 rust_changed=0
 ts_changed=0
+scripts_changed=0
 if [ "$unknown" = "1" ]; then
   # Could not work out what is being pushed: check everything, not nothing.
   rust_changed=1
   ts_changed=1
+  scripts_changed=1
 else
   if printf '%s\n' "$files" | grep -qE '\.rs$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE '\.(ts|tsx|js|mjs)$'; then ts_changed=1; fi
+  # The tooling guards its own surface. `.husky/` matters most: a change to this
+  # file has to run the guard that reads it (scripts/cargo-locked.test.mjs checks
+  # this hook's cargo invocations), and a `package.json` rewrite is what moves a
+  # gate between npm scripts.
+  if printf '%s\n' "$files" | grep -qE '^(scripts/|\.husky/|\.github/)|(^|/)package\.json$'; then
+    scripts_changed=1
+  fi
 fi
+
+echo "pre-push: changed → rust=$rust_changed ts=$ts_changed scripts=$scripts_changed"
 
 echo "pre-push: checking file-length ratchet…"
 node scripts/check-file-length.mjs || exit 1
 
-# The ratchet is the gate that decides whether a push may grow the tree, so
-# its own rules are self-tested here too: a checker that silently stops
-# refusing growth is worse than no checker, and this is what catches it
-# locally while CI is unavailable.
-node --test scripts/check-file-length.test.mjs scripts/check-function-length.test.mjs scripts/install-launchers.test.mjs scripts/release-artifacts.test.mjs scripts/release-sync-version.test.mjs scripts/posix-shell.test.mjs scripts/run-sh.test.mjs scripts/ci-gates.test.mjs scripts/ci-workflow.test.mjs scripts/check-installed-imports.test.mjs scripts/windows-install-hardening.test.mjs scripts/check-lock-poisoning.test.mjs || exit 1
+if [ "$scripts_changed" = "1" ]; then
+  echo "pre-push: tooling changed → running the scripts/*.test.mjs self-tests…"
+  # The glob is expanded by the shell, and node expands the literal pattern
+  # itself where the shell finds no match — so this is the same set `verify-all`
+  # runs. The hardcoded twelve-file list it replaces missed seven of them
+  # (#1356). Without bash or PowerShell present, individual cases report a skip
+  # with their reason; CI passes --require and stays authoritative (#826).
+  node --test scripts/*.test.mjs || exit 1
+fi
 
 if [ "$ts_changed" = "1" ]; then
   echo "pre-push: TS/JS changed → running kervan-ipc tests…"
@@ -97,9 +117,33 @@ if [ ! -x "$CARGO" ]; then
   exit 1
 fi
 
-echo "pre-push: Rust changed → cargo test (full suite, a few minutes)…"
 TEST_TMP=$(mktemp -d)
 trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
-XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" test --workspace --locked --no-fail-fast || exit 1
+
+# cargo-nextest runs the workspace's test binaries in parallel; same suite, same
+# flags. Optional: with it absent this falls back to the serial `cargo test`.
+NEXTEST=0
+if command -v cargo-nextest >/dev/null 2>&1; then
+  NEXTEST=1
+elif [ -x "$HOME/.cargo/bin/cargo-nextest" ]; then
+  NEXTEST=1
+  # cargo resolves subcommands on PATH, and this one was found outside it, so
+  # make it reachable for the invocation below.
+  PATH="$HOME/.cargo/bin:$PATH"
+  export PATH
+fi
+
+if [ "$NEXTEST" = "1" ]; then
+  echo "pre-push: Rust changed → cargo nextest run (parallel full suite)…"
+  XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" nextest run --workspace --locked --no-fail-fast || exit 1
+  # nextest drives the test binaries directly and cannot run doctests, so the
+  # doc-test pass comes back as its own step (12 ignored, 0 run in this
+  # workspace today — the contract is preserved for when that changes). The
+  # serial fallback below already covers doctests through `cargo test`.
+  XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" test --workspace --locked --doc || exit 1
+else
+  echo "pre-push: Rust changed → cargo test (full suite, a few minutes)…"
+  XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" test --workspace --locked --no-fail-fast || exit 1
+fi
 
 echo "pre-push: ok"
