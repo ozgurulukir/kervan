@@ -79,7 +79,17 @@ describe("telegram @botname filter (#1316)", () => {
     assert.equal(isCommandForOtherBot("/model gpt-oss", "kervan_bot"), false);
     assert.equal(
       isCommandForOtherBot("/model@other_bot gpt-oss", undefined),
+      true,
+    );
+    assert.equal(
+      isCommandForOtherBot("/model@kervan_bot", undefined),
+      true,
+      "unknown own username must fail closed even for a plausible own mention",
+    );
+    assert.equal(
+      isCommandForOtherBot("/model gpt-oss", undefined),
       false,
+      "unsuffixed commands keep working when the bot username is unknown",
     );
     assert.equal(isCommandForOtherBot("hello world", "kervan_bot"), false);
   });
