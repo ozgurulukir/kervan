@@ -17,6 +17,7 @@ const ENTRY_POINTS = [
   ".github/workflows/ci.yml",
   ".husky/pre-push",
   "package.json",
+  "scripts/verify-all.mjs",
   "lint-staged.config.js",
   "Makefile",
   "start.sh",

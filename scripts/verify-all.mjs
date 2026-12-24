@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+// Parallel offline gate runner for `npm run verify-all` (#1359).
+//
+// The old `package.json` script ran every gate in one serial `&&` chain. On
+// POSIX this runner executes the static gates (format, lint, typecheck, build,
+// ratchets, self-tests) in a bounded parallel pool, then runs the two test
+// suites (`npm test`, `cargo test --workspace --locked`) alone and in order.
+// The hard phase split is deliberate: the Rust suite has 113 timing-bearing
+// spots and CI pins `--test-threads=2`, so npm tests and cargo tests must never
+// share the cores with each other or with the static gates.
+//
+// `build:ui` may run alongside cargo: kervan-web/tests/blackbox_support/mod.rs
+// states the suite passes on a bare test run without a prior build:ui (hermetic
+// KERVAN_UI_DIST fixture), so there is no ordering dependency.
+//
+// Windows keeps the original sequential chain: `npm`/`npx` are `.cmd` shims
+// there and Node >= 20 refuses to spawn them without `shell: true`, and no CI
+// Windows leg runs verify-all. Only fixed-literal command strings go through
+// `shell: true`; filenames and user input are never interpolated (#473).
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const MAX_PARALLEL = 4;
+
+/**
+ * Static gates, in their original chain order. `argv` is what POSIX spawns;
+ * `command` is the fixed literal win32 uses for the `.cmd` gates (and the form
+ * the `--locked` guard scans in this file).
+ */
+export const STATIC_GATES = [
+  {
+    name: "prettier",
+    argv: ["npx", "prettier", "--check", "."],
+    command: `npx prettier --check .`,
+  },
+  {
+    name: "cargo fmt",
+    argv: ["cargo", "fmt", "--all", "--", "--check"],
+    command: `cargo fmt --all -- --check`,
+  },
+  {
+    name: "check-shell",
+    argv: ["node", "scripts/check-shell.mjs"],
+    command: `node scripts/check-shell.mjs`,
+  },
+  {
+    name: "self-tests",
+    argv: ["node", "--test", "scripts/*.test.mjs"],
+    command: `node --test scripts/*.test.mjs`,
+  },
+  {
+    name: "file-length",
+    argv: ["node", "scripts/check-file-length.mjs"],
+    command: `node scripts/check-file-length.mjs`,
+  },
+  {
+    name: "function-length",
+    argv: ["node", "scripts/check-function-length.mjs"],
+    command: `node scripts/check-function-length.mjs`,
+  },
+  {
+    name: "lock-poisoning",
+    argv: ["node", "scripts/check-lock-poisoning.mjs"],
+    command: `node scripts/check-lock-poisoning.mjs`,
+  },
+  {
+    name: "release-sync-version",
+    argv: [
+      "node",
+      "scripts/run-sh.mjs",
+      "scripts/release-sync-version.sh",
+      "--check",
+    ],
+    command: `node scripts/run-sh.mjs scripts/release-sync-version.sh --check`,
+  },
+  {
+    name: "lint",
+    argv: ["npm", "run", "lint"],
+    command: `npm run lint`,
+  },
+  {
+    name: "typecheck",
+    argv: ["npm", "run", "typecheck"],
+    command: `npm run typecheck`,
+  },
+  {
+    name: "build:ui",
+    argv: ["npm", "run", "build:ui"],
+    command: `npm run build:ui`,
+  },
+  {
+    name: "check",
+    argv: ["npm", "run", "check"],
+    command: `npm run check`,
+  },
+];
+
+/** Test suites: sequential and alone, after every static gate has passed. */
+export const TEST_GATES = [
+  {
+    name: "npm test",
+    argv: ["npm", "test"],
+    command: `npm test`,
+  },
+  {
+    name: "cargo test",
+    argv: ["cargo", "test", "--workspace", "--locked"],
+    command: `cargo test --workspace --locked`,
+  },
+];
+
+/** Sorted `scripts/*.test.mjs` files, matching the shell's glob expansion. */
+export function testFiles() {
+  return fs
+    .readdirSync(path.join(ROOT, "scripts"))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .sort()
+    .map((name) => `scripts/${name}`);
+}
+
+/** Replaces the one glob token with the explicit file list. */
+export function expandArgv(gate) {
+  return gate.argv.flatMap((token) =>
+    token === "scripts/*.test.mjs" ? testFiles() : [token],
+  );
+}
+
+/**
+ * Wave planner. `platform` is injected so the win32 sequential path can be
+ * exercised by unit tests on Linux as well (#1359).
+ */
+export function plan(platform) {
+  if (platform === "win32") {
+    return [{ gates: [...STATIC_GATES, ...TEST_GATES], parallel: false }];
+  }
+  return [
+    { gates: STATIC_GATES, parallel: true },
+    { gates: TEST_GATES, parallel: false },
+  ];
+}
+
+/** How one gate is spawned: cmd.exe only for npm/npx on win32, argv elsewhere. */
+export function gateInvocation(gate, platform = process.platform) {
+  if (platform === "win32" && /^npx?$/.test(gate.argv[0])) {
+    return { file: gate.command, args: [], shell: true };
+  }
+  const [file, ...args] = expandArgv(gate);
+  return { file, args, shell: false };
+}
+
+function defaultSpawnGate(gate, platform) {
+  const { file, args, shell } = gateInvocation(gate, platform);
+  return new Promise((resolve) => {
+    const child = spawn(file, args, {
+      cwd: ROOT,
+      stdio: "inherit",
+      ...(shell ? { shell: true } : {}),
+    });
+    child.on("error", (error) => {
+      console.error(`verify-all: cannot run ${gate.name}: ${error.message}`);
+      resolve({ code: 1 });
+    });
+    child.on("close", (code, signal) => resolve({ code: code ?? 1, signal }));
+  });
+}
+
+/** Runs a wave sequentially or with bounded concurrency; returns the first failure. */
+async function runWave(gates, parallel, spawnGate, platform, concurrency) {
+  if (!parallel) {
+    for (const gate of gates) {
+      const result = await spawnGate(gate, platform);
+      if (result.code !== 0) return { gate, result };
+    }
+    return null;
+  }
+  let failure = null;
+  let next = 0;
+  const worker = async () => {
+    while (next < gates.length && !failure) {
+      const gate = gates[next++];
+      const result = await spawnGate(gate, platform);
+      if (result.code !== 0 && !failure) failure = { gate, result };
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, gates.length) }, () => worker()),
+  );
+  return failure;
+}
+
+/** Returns 0 when every gate passes, else the first failing gate's exit code. */
+export async function runAll({
+  platform = process.platform,
+  spawnGate = defaultSpawnGate,
+  concurrency = MAX_PARALLEL,
+  report = console.error,
+} = {}) {
+  for (const wave of plan(platform)) {
+    const failure = await runWave(
+      wave.gates,
+      wave.parallel,
+      spawnGate,
+      platform,
+      concurrency,
+    );
+    if (failure) {
+      const status = failure.result.signal
+        ? `signal ${failure.result.signal}`
+        : `exit ${failure.result.code}`;
+      report(`verify-all: FAILED ${failure.gate.name} (${status})`);
+      return failure.result.code || 1;
+    }
+  }
+  return 0;
+}
+
+const invoked =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invoked) {
+  runAll().then((code) => process.exit(code));
+}

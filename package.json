@@ -30,7 +30,7 @@
     "generate:ui-types": "cargo run -p kervan-web --example export_ui_types",
     "check:web": "npm run check -w kervan-web",
     "check": "cargo check --workspace --all-targets --all-features --locked",
-    "verify-all": "npx prettier --check . && cargo fmt --all -- --check && node scripts/check-shell.mjs && node --test scripts/*.test.mjs && node scripts/check-file-length.mjs && node scripts/check-function-length.mjs && node scripts/check-lock-poisoning.mjs && node scripts/run-sh.mjs scripts/release-sync-version.sh --check && npm run lint && npm run typecheck && npm run build:ui && npm run check && npm test && cargo test --workspace --locked"
+    "verify-all": "node scripts/verify-all.mjs"
   },
   "devDependencies": {
     "husky": "^9.1.0",
