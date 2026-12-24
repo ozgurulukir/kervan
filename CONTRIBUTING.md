@@ -121,10 +121,14 @@ ratchets, the version-sync check, and shellcheck over _every_ tracked script, no
 only the staged ones.
 
 The pre-push hook (`.husky/pre-push`) is the third gate, and it runs only what the
-push touches: the file-length ratchet always, the tooling self-tests when
-`scripts/`, `.husky/`, `.github/` or a `package.json` changed, the `kervan-ipc`
-suite for TS/JS, and the Rust suite for Rust (`cargo nextest run` when
-`cargo-nextest` is installed, else `cargo test`).
+push touches: the file-length ratchet always, the tooling self-tests when the push
+touches a file those suites read (`scripts/`, `.husky/`, `.github/`, `deploy/`, the
+manifests, `Makefile`, `rust-toolchain.toml`, `.nvmrc`, `install.*`, `start.sh`,
+`lint-staged.config.js`), the `kervan-ipc` suite for TS/JS, and the Rust suite for
+Rust (`cargo nextest run` when `cargo-nextest` is installed, else `cargo test`). A
+staged `ts`/`tsx` file typechecks the workspace it belongs to, and the whole tree
+only when it matches no listed workspace, sits outside the repo, or is a `ts-ipc`
+file (every gateway typechecks against `kervan-ipc`).
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS/Windows platform smoke, and TypeScript typecheck + ESLint +

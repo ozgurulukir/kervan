@@ -10,20 +10,22 @@
 #     with `cargo check`, so that duplicate 29 s pass is gone (#1356).
 #   pre-push  (this file)   — the Rust test suite (through cargo-nextest when it
 #     is installed, which runs the workspace's test binaries in parallel instead
-#     of one after another) plus the file-length ratchet. Those are the checks no
-#     other gate performs, and they are the ones that were missing when real
-#     failures shipped: an integration test asserting on behaviour that had moved
-#     on (a policy constant flipped from Worker to Director; a validator that
-#     started refusing the symlink the catalog itself creates). clippy and check
-#     are structurally blind to those.
+#     of one after another) plus the file-length ratchet. Neither runs at commit
+#     time, and they are the checks that were missing when real failures
+#     shipped: an integration test asserting on behaviour that had moved on (a
+#     policy constant flipped from Worker to Director; a validator that started
+#     refusing the symlink the catalog itself creates). clippy and check are
+#     structurally blind to those. `npm run verify-all` is the superset gate that
+#     runs this suite and the ratchet too; the point of having them here is that
+#     they run before the push leaves the machine.
 #
 # Deliberately NOT re-running eslint/typecheck here. They already run per staged
 # file at commit time. The self-tests are gated on the push touching their own
-# surface (scripts/, .husky/, .github/, any package.json): a checker that
-# silently stopped refusing growth would be worse than no checker, but re-running
-# every tooling test for a docs-only push is exactly the cost that teaches people
-# to bypass a hook with SKIP_HOOKS=1. The ratchet itself is unconditional — it is
-# the gate that decides whether a push may grow the tree.
+# surface (TOOLING_PATTERN below, which is every file those suites read): a
+# checker that silently stopped refusing growth would be worse than no checker,
+# but re-running every tooling test for a docs-only push is exactly the cost that
+# teaches people to bypass a hook with SKIP_HOOKS=1. The ratchet itself is
+# unconditional — it is the gate that decides whether a push may grow the tree.
 #
 # Tests live at push rather than commit: once per push instead of once per
 # commit, and a docs-only push costs one ratchet run (#1356).
@@ -43,6 +45,19 @@ if [ "${SKIP_HOOKS:-0}" = "1" ]; then
   exit 0
 fi
 
+# Every file the `scripts/*.test.mjs` suites read. A change to one of them has to
+# run those suites, exactly as the old unconditional run did.
+TOOLING_PATTERN='^(scripts/|\.husky/|\.github/|deploy/)|(^|/)(package\.json|package-lock\.json|Makefile|rust-toolchain\.toml|\.nvmrc|lint-staged\.config\.js|install\.(sh|ps1)|start\.sh)$'
+
+# One scratch dir for the whole run. The changed-path list is read back
+# NUL-delimited (`git diff -z`) and only then split into lines, so a path with
+# non-ASCII bytes is never C-quoted out of the patterns below: git prints
+# `"scripts/caf\303\251.mjs"` for `scripts/café.mjs` by default, which matches
+# neither a prefix nor a suffix and silently reads as "nothing relevant changed"
+# (#1356 review).
+TEST_TMP=$(mktemp -d)
+trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
+
 ZERO="0000000000000000000000000000000000000000"
 files=""
 unknown=0
@@ -55,13 +70,21 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     base=$(git merge-base "$local_sha" origin/HEAD 2>/dev/null || true)
     if [ -z "$base" ]; then
       unknown=1
-    else
-      files="$files
-$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)"
+      continue
     fi
+    from="$base"
   else
+    from="$remote_sha"
+  fi
+  # A diff that cannot answer means "check everything, not nothing": the old
+  # `$(… || true)` swallowed a failure into an empty list, which reads as a clean
+  # push. `--no-renames` keeps a rename visible as both of its paths, so a
+  # tooling file moved out of `scripts/` is not a destination-only change.
+  if git diff --name-only -z --no-renames "$from" "$local_sha" >"$TEST_TMP/changed" 2>/dev/null; then
     files="$files
-$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null || true)"
+$(tr '\0' '\n' <"$TEST_TMP/changed")"
+  else
+    unknown=1
   fi
 done
 
@@ -77,11 +100,15 @@ else
   if printf '%s\n' "$files" | grep -qE '\.rs$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE '\.(ts|tsx|js|mjs)$'; then ts_changed=1; fi
-  # The tooling guards its own surface. `.husky/` matters most: a change to this
-  # file has to run the guard that reads it (scripts/cargo-locked.test.mjs checks
-  # this hook's cargo invocations), and a `package.json` rewrite is what moves a
-  # gate between npm scripts.
-  if printf '%s\n' "$files" | grep -qE '^(scripts/|\.husky/|\.github/)|(^|/)package\.json$'; then
+  # The tooling guards its own surface, and that surface is every file the
+  # `scripts/*.test.mjs` suites read. `.husky/` matters most: a change to this
+  # file has to run the guard that reads the hook itself
+  # (scripts/cargo-locked.test.mjs). `scripts/` alone would be a coverage
+  # regression against the old unconditional run — ci-gates.test.mjs reads
+  # rust-toolchain.toml, install-launchers.test.mjs reads install.sh,
+  # node-pin.test.mjs reads .nvmrc, and lint-staged.config.js is read by a suite
+  # of its own (#1356 review).
+  if printf '%s\n' "$files" | grep -qE "$TOOLING_PATTERN"; then
     scripts_changed=1
   fi
 fi
@@ -95,9 +122,10 @@ if [ "$scripts_changed" = "1" ]; then
   echo "pre-push: tooling changed → running the scripts/*.test.mjs self-tests…"
   # The glob is expanded by the shell, and node expands the literal pattern
   # itself where the shell finds no match — so this is the same set `verify-all`
-  # runs. The hardcoded twelve-file list it replaces missed seven of them
-  # (#1356). Without bash or PowerShell present, individual cases report a skip
-  # with their reason; CI passes --require and stays authoritative (#826).
+  # runs. The hardcoded twelve-file list it replaces missed eleven of the
+  # twenty-three (#1356). Without bash or PowerShell present, individual cases
+  # report a skip with their reason; CI passes --require and stays authoritative
+  # (#826).
   node --test scripts/*.test.mjs || exit 1
 fi
 
@@ -116,9 +144,6 @@ if [ ! -x "$CARGO" ]; then
   echo "pre-push: cargo not found — install Rust, or push with SKIP_HOOKS=1" >&2
   exit 1
 fi
-
-TEST_TMP=$(mktemp -d)
-trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
 
 # cargo-nextest runs the workspace's test binaries in parallel; same suite, same
 # flags. Optional: with it absent this falls back to the serial `cargo test`.

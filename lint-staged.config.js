@@ -4,13 +4,15 @@
 // filename on a malicious branch cannot execute shell metacharacters on the
 // committer's machine at commit time.
 //
-// Per-package typecheck needs the package list, so those commands are
-// returned as fixed strings with no filenames in them at all.
+// Per-package typecheck needs the package list, so those commands are returned
+// as fixed strings with no filenames in them at all.
 //
-// `packages` and `typecheckCommands` are exported so their routing is pinned by
-// scripts/lint-staged-config.test.mjs (#1356). A package missing from this list
-// sends every one of its files down the whole-tree `npm run typecheck` branch —
-// 16 s instead of 4.7 s on 8 cores, and silent.
+// `packages`, `relativeToRoot` and `typecheckCommands` are exported so their
+// routing is pinned by scripts/lint-staged-config.test.mjs (#1356). The routing
+// is easy to get wrong silently: a path shape lint-staged never sends, or a
+// package missing from the list, just means "typecheck the whole tree" — the
+// 16 s branch instead of the 4.7 s one.
+
 export const packages = [
   "gateways/web",
   "gateways/feishu",
@@ -20,21 +22,63 @@ export const packages = [
   "ui",
 ];
 
+// Workspaces other packages typecheck against. A change confined to `ts-ipc`
+// can still break a file the routing above never visits — all four gateways
+// import `kervan-ipc` — so those keep the whole-tree check as well (#1356
+// review). The gateways do not qualify: nothing imports them.
+const DEPENDED_ON = new Set(["ts-ipc"]);
+
+/** The repo root: this file sits in it. */
+const ROOT = import.meta.dirname;
+
+/**
+ * `file` as a repo-root-relative POSIX path, or `null` when it is outside the
+ * root.
+ *
+ * lint-staged hands a function task ABSOLUTE paths — it resolves them against
+ * its cwd (`node_modules/lint-staged/lib/generateTasks.js`) — so matching on
+ * `file.startsWith("ui/")` matched nothing at all and every commit paid for the
+ * whole-tree typecheck (#1356 review).
+ *
+ * Both separators are normalized by hand rather than through
+ * `path.isAbsolute`/`path.relative`, which are platform-bound: on Windows
+ * `path.relative` returns backslashes, and on Linux a `C:\…` path is "relative"
+ * with a backslash in it. A caller may hand us either shape on any platform.
+ */
+export function relativeToRoot(file, root = ROOT) {
+  const normalized = file.replaceAll("\\", "/");
+  const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (normalized === base) return null;
+  if (normalized.startsWith(base + "/"))
+    return normalized.slice(base.length + 1);
+  // An absolute path outside the root is not ours to classify.
+  if (/^([A-Za-z]:)?\//.test(normalized)) return null;
+  const rel = normalized.replace(/^\.\//, "");
+  return rel === "" || rel.startsWith("..") ? null : rel;
+}
+
 /** Returns the fixed typecheck commands for the affected packages (no filenames). */
-export function typecheckCommands(filenames) {
+export function typecheckCommands(filenames, { root = ROOT } = {}) {
+  const relative = filenames.map((file) => relativeToRoot(file, root));
   const affected = new Set();
-  for (const f of filenames) {
+  for (const rel of relative) {
+    if (rel === null) continue;
     for (const pkg of packages) {
-      if (f.startsWith(pkg + "/")) affected.add(pkg);
+      if (rel.startsWith(pkg + "/")) affected.add(pkg);
     }
   }
   const cmds = [...affected].map((pkg) => `npm run typecheck -w ${pkg}`);
-  // Root-level TS files, or no workspace match, typecheck the whole tree.
-  const hasRootTs = filenames.some((f) => {
-    const parts = f.split("/");
-    return parts.length <= 1 || !packages.includes(parts[0]);
-  });
-  if (hasRootTs || affected.size === 0) cmds.push("npm run typecheck");
+  // Root-level TS files, a file outside the root, or no workspace match at all:
+  // typecheck the whole tree. A file under a listed package needs that package's
+  // check, plus the tree when the package is one others depend on.
+  const unmatched = relative.some(
+    (rel) => rel === null || !packages.some((pkg) => rel.startsWith(pkg + "/")),
+  );
+  if (unmatched || [...affected].some((pkg) => DEPENDED_ON.has(pkg))) {
+    cmds.push("npm run typecheck");
+  }
+  // Nothing recognisable was staged: the whole tree is the safe default.
+  if (cmds.length === 0) cmds.push("npm run typecheck");
   return cmds;
 }
 
