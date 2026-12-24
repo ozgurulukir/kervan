@@ -225,6 +225,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_plugin_layer_scan_and_freshness() {
+        // No user scope at all, or the count absorbs this machine's own
+        // ~/.kervan/mcp.json servers (same hermeticity class as #822).
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
         let temp = tempdir().unwrap();
         let mcp_json = temp.path().join(".kervan").join("mcp.json");
         fs::create_dir_all(mcp_json.parent().unwrap())
