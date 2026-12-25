@@ -19,7 +19,10 @@
 //! independent 1500-char cap, as before (#1363).
 
 use super::decay::DecayConfig;
-use super::prompt_memory::{RELEVANT_PREFETCH_CHAR_BUDGET, RELEVANT_PREFETCH_MIN_SCORE};
+use super::prompt_memory::{
+    fragment_from_entries, FragmentSection, RELEVANT_PREFETCH_CHAR_BUDGET,
+    RELEVANT_PREFETCH_MIN_SCORE,
+};
 use super::search::score_entries_with_temporal;
 use super::store::{MemoryEntry, MemoryStore};
 
@@ -57,7 +60,7 @@ pub async fn build_merged_prompt_memory(
     project: &MemoryStore,
     query: Option<&str>,
 ) -> Option<MergedPromptMemory> {
-    if std::ptr::eq(global, project) || global.file_path().await == project.file_path().await {
+    if std::ptr::eq(global, project) || same_backing_file(global, project).await {
         let memory = global.build_prompt_memory(query).await?;
         return Some(MergedPromptMemory {
             append_text: memory.append_text(),
@@ -67,33 +70,43 @@ pub async fn build_merged_prompt_memory(
     }
 
     let global_config = global.decay_config();
-    let mut project_config = project.decay_config();
+    // One operator decay config for both sections: there is no
+    // per-project decay config concept (`set_decay_config_all` stamps
+    // the same config on the default and every project store). Deriving
+    // from the project store instead would let a spawn-time
+    // `load_for_project` override — which carries `DecayConfig::default()`
+    // and is never registry-stamped — diverge from the parent fragment
+    // under non-default operator config (e.g. `temporal_enabled`).
+    // Entries still come from the project instance; only the config
+    // source changes, plus the budget/endpoint adjustments below.
+    let mut project_config = global_config.clone();
     project_config.prompt_char_budget =
         project_prompt_char_budget(global_config.prompt_char_budget);
     project_config.endpoint_repeat = false;
 
-    let global_fragment = global
-        .build_prompt_fragment_detailed_with(&global_config)
-        .await;
-    let project_fragment = project
-        .build_project_prompt_fragment_with(&project_config)
-        .await;
+    // One snapshot per store feeds both its fragment and its prefetch
+    // candidates, mirroring the single-store one-snapshot invariant
+    // (#1363): a concurrent supersede mid-assembly cannot render the
+    // old version in the fragment and the new one in prefetch.
+    let global_entries = global.entries.lock().await.clone();
+    let project_entries = project.entries.lock().await.clone();
+    let global_fragment =
+        fragment_from_entries(&global_entries, &global_config, FragmentSection::LongTerm);
+    let project_fragment =
+        fragment_from_entries(&project_entries, &project_config, FragmentSection::Project);
 
     let (prefetch_text, prefetch_global_ids, prefetch_project_ids) =
         if global_config.relevant_prefetch {
             match query {
-                Some(q) if !q.trim().is_empty() => {
-                    merged_prefetch(
-                        global,
-                        project,
-                        &global_config,
-                        &project_config,
-                        q,
-                        &global_fragment,
-                        &project_fragment,
-                    )
-                    .await
-                }
+                Some(q) if !q.trim().is_empty() => merged_prefetch(
+                    &global_entries,
+                    &project_entries,
+                    &global_config,
+                    &project_config,
+                    q,
+                    &global_fragment,
+                    &project_fragment,
+                ),
                 _ => (None, Vec::new(), Vec::new()),
             }
         } else {
@@ -135,26 +148,42 @@ pub async fn build_merged_prompt_memory(
     })
 }
 
+/// Same logical store when both instances back the same file —
+/// path equality first, then canonicalization so a symlinked project
+/// file pointing at the global file does not double-render or open a
+/// second writer (the registry guard at `registry.rs` is path-only).
+async fn same_backing_file(global: &MemoryStore, project: &MemoryStore) -> bool {
+    let global_path = global.file_path().await;
+    let project_path = project.file_path().await;
+    if global_path == project_path {
+        return true;
+    }
+    match (
+        tokio::fs::canonicalize(&global_path).await,
+        tokio::fs::canonicalize(&project_path).await,
+    ) {
+        (Ok(g), Ok(p)) => g == p,
+        _ => false,
+    }
+}
+
 /// Query-relevant prefetch across both stores (#1367): one shared
 /// [`RELEVANT_PREFETCH_CHAR_BUDGET`], excluding ids already shown in
 /// the owning store's fragment. Returns the rendered block (if any
 /// hit clears [`RELEVANT_PREFETCH_MIN_SCORE`]) and the shown ids split
 /// by owning store.
-async fn merged_prefetch(
-    global: &MemoryStore,
-    project: &MemoryStore,
+fn merged_prefetch(
+    global_entries: &[MemoryEntry],
+    project_entries: &[MemoryEntry],
     global_config: &DecayConfig,
     project_config: &DecayConfig,
     query: &str,
     global_fragment: &Option<super::prompt_memory::PromptFragment>,
     project_fragment: &Option<super::prompt_memory::PromptFragment>,
 ) -> (Option<String>, Vec<String>, Vec<String>) {
-    // Snapshots are taken after the fragments above, from the same
-    // exclusion ids the caller renders — a concurrent write between
-    // fragment and prefetch can only add unscored candidates, never
-    // double-render a fragment-shown entry.
-    let global_entries = global.entries.lock().await.clone();
-    let project_entries = project.entries.lock().await.clone();
+    // Scores the caller’s per-store snapshots — the same ones the
+    // fragments above rendered from — so fragment and prefetch can
+    // never disagree about a superseded entry mid-assembly.
     let global_exclude: Vec<String> = global_fragment
         .as_ref()
         .map(|f| f.shown_ids.clone())
@@ -167,7 +196,7 @@ async fn merged_prefetch(
     // Global candidates first so the stable score sort breaks ties in
     // global's favour (the floor guarantee, applied to prefetch too).
     let mut candidates: Vec<(f64, MemoryEntry, bool)> = score_entries_with_temporal(
-        &global_entries,
+        global_entries,
         query,
         None,
         false,
@@ -179,7 +208,7 @@ async fn merged_prefetch(
     .collect();
     candidates.extend(
         score_entries_with_temporal(
-            &project_entries,
+            project_entries,
             query,
             None,
             false,

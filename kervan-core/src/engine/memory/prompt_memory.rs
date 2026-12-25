@@ -170,31 +170,18 @@ impl MemoryStore {
         let entries = self.entries.lock().await.clone();
         fragment_from_entries(&entries, config, FragmentSection::LongTerm)
     }
-
-    /// Project-section variant (#1367): rendered under `## Project memory`
-    /// with `###` category groups, for the merged global+project fragment
-    /// in `merged_prompt.rs`. The caller passes the project allowance as
-    /// `config.prompt_char_budget`; endpoint repeat never applies here —
-    /// it closes the global section.
-    pub(crate) async fn build_project_prompt_fragment_with(
-        &self,
-        config: &DecayConfig,
-    ) -> Option<PromptFragment> {
-        let entries = self.entries.lock().await.clone();
-        fragment_from_entries(&entries, config, FragmentSection::Project)
-    }
 }
 
 /// Which prompt section a fragment renders as (#1367): the long-term
 /// section keeps the byte-identical pre-merge shape; the project section
 /// nests under the merged fragment's `## Project memory` heading.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FragmentSection {
+pub(crate) enum FragmentSection {
     LongTerm,
     Project,
 }
 
-fn fragment_from_entries(
+pub(crate) fn fragment_from_entries(
     entries: &[MemoryEntry],
     config: &DecayConfig,
     section: FragmentSection,

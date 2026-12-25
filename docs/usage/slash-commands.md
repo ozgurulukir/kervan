@@ -37,8 +37,9 @@
 > **Project memory in the prompt**: in a workspace with its own
 > `.kervan/memory.jsonl`, the model sees global memory and project
 > memory together — global entries first, then a `## Project memory`
-> section (project allowance 2000 chars on top of the usual global
-> budget). Workspaces without `.kervan/` see global memory only, as
+> section (project allowance of 2000 chars of entry lines on top of
+> the usual global budget). Workspaces without `.kervan/` see global
+> memory only, as
 > before. See [Memory Mechanism](../internals/memory.md).
 
 > **Memory topics (`topic_key`)**: `/memory add` stores a plain entry. The

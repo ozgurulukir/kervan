@@ -800,6 +800,227 @@ async fn kit_built_engine_sees_merged_global_and_project_fragment() {
 }
 
 #[tokio::test]
+async fn spawn_override_engine_sees_parent_fragment_under_operator_config() {
+    // #1367 acceptance, team shape: a spawn-time override store from
+    // `load_for_project` carries `DecayConfig::default()` (never
+    // registry-stamped), while the parent interactive store carries
+    // the operator config. Under `temporal_enabled=true` the kit
+    // engine must still hide the superseded project entry exactly
+    // like the parent — the merged project section derives its
+    // config from the global store, not from the override instance.
+    use crate::engine::memory::MemoryEntry;
+    fn seed_entries(path: &std::path::Path, entries: &[MemoryEntry]) {
+        let body = entries
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(path, format!("{body}\n")).expect("seed memory file");
+    }
+    fn base_entry(id: &str, content: &str) -> MemoryEntry {
+        MemoryEntry {
+            id: id.to_string(),
+            content: content.to_string(),
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: "test".to_string(),
+            importance: 0.9,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+            ..Default::default()
+        }
+    }
+    fn hermetic_services() -> EngineServices {
+        let mut services = EngineServices::default();
+        services.project_instructions_loader =
+            base_config().services.project_instructions_loader.clone();
+        services
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let global_path = dir.path().join("global.jsonl");
+    seed_entries(
+        &global_path,
+        &[base_entry("g1", "global only fact about tea")],
+    );
+    let global_store = Arc::new(MemoryStore::load_with_path(global_path.clone()));
+    let registry = Arc::new(
+        crate::engine::memory::MemoryStoreRegistry::with_default_path(
+            Arc::clone(&global_store),
+            global_path,
+        ),
+    );
+    registry.set_decay_config_all(crate::engine::memory::DecayConfig {
+        temporal_enabled: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+
+    let project_cwd = dir.path().join("project");
+    std::fs::create_dir_all(project_cwd.join(".kervan")).expect("project .kervan");
+    let mut superseded = base_entry("p-old", "project superseded stale fact");
+    superseded.valid_until = Some("2000-01-01T00:00:00+00:00".to_string());
+    superseded.superseded_by = Some("p1".to_string());
+    seed_entries(
+        &project_cwd.join(".kervan").join("memory.jsonl"),
+        &[
+            base_entry("p1", "project active fact about widgets"),
+            superseded,
+        ],
+    );
+
+    // Interactive parent: registry store, stamped with operator config.
+    let mut interactive_services = hermetic_services();
+    interactive_services.memory_store = Some(registry.store_for(&project_cwd));
+    interactive_services.memory_stores = Some(Arc::clone(&registry));
+    let mut interactive_config = base_config();
+    interactive_config.cwd = project_cwd.clone();
+    interactive_config.services = interactive_services;
+    let interactive_engine = QueryEngine::new(interactive_config);
+    let interactive_prompt = QueryLoopConfig::from_engine(&interactive_engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("interactive prompt");
+    assert!(
+        !interactive_prompt.contains("project superseded stale fact"),
+        "parent must hide the superseded entry: {interactive_prompt}"
+    );
+
+    // Kit engine with the real spawn-override shape: a fresh
+    // `load_for_project` instance over the same project file.
+    let override_store = Arc::new(MemoryStore::load_for_project(&project_cwd));
+    assert!(
+        !override_store.decay_config().temporal_enabled,
+        "precondition: the override carries the default config, not the operator one"
+    );
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.memory_store = Some(Arc::clone(&override_store));
+    kit.memory_stores = Some(Arc::clone(&registry));
+    let mut kit_services = EngineServices::from_kit(&kit);
+    kit_services.project_instructions_loader = hermetic_services().project_instructions_loader;
+    let mut kit_config = base_config();
+    kit_config.cwd = project_cwd.clone();
+    kit_config.services = kit_services;
+    let kit_engine = QueryEngine::new(kit_config);
+    let kit_prompt = QueryLoopConfig::from_engine(&kit_engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("kit prompt");
+    assert!(
+        kit_prompt.contains("project active fact about widgets"),
+        "{kit_prompt}"
+    );
+    assert!(
+        !kit_prompt.contains("project superseded stale fact"),
+        "spawn-override engine must hide the superseded entry like its parent: {kit_prompt}"
+    );
+    assert_eq!(
+        kit_prompt, interactive_prompt,
+        "kit-built engine must see the same merged fragment as the parent"
+    );
+}
+
+#[tokio::test]
+async fn merged_prompt_recall_boost_reinforces_both_stores() {
+    // Merged mode (#1367) with `prompt_recall_boost` on: shown global
+    // and project entries are each reinforced on the store holding
+    // them, through the real `from_engine` seam. The project source
+    // is a spawn-override `load_for_project` instance (default
+    // config, `recall_boost` 0.1): the boost must still apply the
+    // operator `recall_boost` (0.3), not the override's default.
+    use crate::engine::memory::MemoryEntry;
+    fn seed_entry(path: &std::path::Path, id: &str, content: &str) {
+        let entry = MemoryEntry {
+            id: id.to_string(),
+            content: content.to_string(),
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: "test".to_string(),
+            importance: 0.5,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+            ..Default::default()
+        };
+        std::fs::write(
+            path,
+            format!("{}\n", serde_json::to_string(&entry).unwrap()),
+        )
+        .expect("seed memory file");
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let global_path = dir.path().join("global.jsonl");
+    seed_entry(&global_path, "g1", "global only fact about tea");
+    let global_store = Arc::new(MemoryStore::load_with_path(global_path.clone()));
+    let registry = Arc::new(
+        crate::engine::memory::MemoryStoreRegistry::with_default_path(
+            Arc::clone(&global_store),
+            global_path,
+        ),
+    );
+    registry.set_decay_config_all(crate::engine::memory::DecayConfig {
+        prompt_recall_boost: true,
+        recall_boost: 0.3,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+
+    let project_cwd = dir.path().join("project");
+    std::fs::create_dir_all(project_cwd.join(".kervan")).expect("project .kervan");
+    seed_entry(
+        &project_cwd.join(".kervan").join("memory.jsonl"),
+        "p1",
+        "project only fact about this repo",
+    );
+
+    let project_override = Arc::new(MemoryStore::load_for_project(&project_cwd));
+    let mut services = EngineServices::default();
+    services.project_instructions_loader =
+        base_config().services.project_instructions_loader.clone();
+    services.memory_store = Some(Arc::clone(&project_override));
+    services.memory_stores = Some(Arc::clone(&registry));
+    let mut config = base_config();
+    config.cwd = project_cwd.clone();
+    config.services = services;
+    let engine = QueryEngine::new(config);
+    let prompt = QueryLoopConfig::from_engine(&engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("prompt");
+    assert!(prompt.contains("global only fact about tea"), "{prompt}");
+    assert!(
+        prompt.contains("project only fact about this repo"),
+        "{prompt}"
+    );
+
+    let global_entry = global_store
+        .list()
+        .await
+        .into_iter()
+        .find(|e| e.id == "g1")
+        .expect("global entry");
+    assert_eq!(
+        global_entry.recall_count, 1,
+        "merged boost must reinforce the global entry on the global store"
+    );
+    let project_entry = project_override
+        .list()
+        .await
+        .into_iter()
+        .find(|e| e.id == "p1")
+        .expect("project entry");
+    assert_eq!(
+        project_entry.recall_count, 1,
+        "merged boost must reinforce the project entry on the project store"
+    );
+    assert!(
+        (project_entry.importance - 0.8).abs() < 1e-9,
+        "project boost must use the operator recall_boost (0.5 + 0.3), got {}",
+        project_entry.importance
+    );
+}
+
+#[tokio::test]
 async fn prompt_recall_boost_on_degraded_store_writes_nothing() {
     // #1363 Phase A on a degraded store, through the real `from_engine`
     // seam: the boost is dropped under the persist lock, so the

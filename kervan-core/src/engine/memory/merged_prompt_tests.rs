@@ -287,3 +287,119 @@ async fn merged_prefetch_spans_both_stores_without_double_render() {
         "{text}"
     );
 }
+
+/// Degraded store via the EISDIR seam: a directory at the memory path
+/// makes the load fail and the store degraded (empty blind snapshot).
+fn degraded_store(dir: &std::path::Path, file_name: &str) -> MemoryStore {
+    let path = dir.join(file_name);
+    std::fs::create_dir_all(&path).expect("dir at memory path");
+    MemoryStore::load_with_path(path)
+}
+
+#[tokio::test]
+async fn merged_fragment_degraded_store_renders_nothing_and_never_blocks_peer() {
+    // A degraded store contributes no section and must not suppress
+    // the healthy peer store in merged mode; both degraded → None.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let healthy_global = seeded_store(
+        dir.path(),
+        "global.jsonl",
+        vec![entry("g1", "global only fact about tea", 0.9)],
+    );
+    let healthy_project = seeded_store(
+        dir.path(),
+        "project.jsonl",
+        vec![entry("p1", "project only fact about this repo", 0.9)],
+    );
+    let degraded_global = degraded_store(dir.path(), "degraded-global.jsonl");
+    let degraded_project = degraded_store(dir.path(), "degraded-project.jsonl");
+    assert!(
+        degraded_global.degraded_reason().await.is_some(),
+        "EISDIR seam must degrade the global store"
+    );
+    assert!(
+        degraded_project.degraded_reason().await.is_some(),
+        "EISDIR seam must degrade the project store"
+    );
+
+    let merged = build_merged_prompt_memory(&degraded_global, &healthy_project, None)
+        .await
+        .expect("project section still renders");
+    let text = merged.append_text.clone().expect("append text");
+    assert!(text.contains("project only fact about this repo"), "{text}");
+    assert!(!text.contains("# Long-term Memory"), "{text}");
+    assert!(merged.global_shown_ids.is_empty(), "{merged:?}");
+    assert_eq!(merged.project_shown_ids, vec!["p1".to_string()]);
+
+    let merged = build_merged_prompt_memory(&healthy_global, &degraded_project, None)
+        .await
+        .expect("global section still renders");
+    let text = merged.append_text.clone().expect("append text");
+    assert!(text.contains("global only fact about tea"), "{text}");
+    assert!(!text.contains("## Project memory"), "{text}");
+    assert_eq!(merged.global_shown_ids, vec!["g1".to_string()]);
+    assert!(merged.project_shown_ids.is_empty(), "{merged:?}");
+
+    assert!(
+        build_merged_prompt_memory(&degraded_global, &degraded_project, None)
+            .await
+            .is_none(),
+        "both stores degraded (empty snapshots) must render nothing"
+    );
+}
+
+#[tokio::test]
+async fn merged_prefetch_hides_archived_and_superseded_project_entries() {
+    // With `temporal_enabled` on, archived and superseded project
+    // entries surface in neither the fragment nor the prefetch; the
+    // active entry still does. A tiny fragment budget forces the
+    // active entry through the prefetch path.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut superseded = entry("p-old", "quokka superseded stale fact", 0.3);
+    superseded.valid_until = Some("2000-01-01T00:00:00+00:00".to_string());
+    superseded.superseded_by = Some("p-active".to_string());
+    let mut archived = entry("p-arch", "quokka archived stale fact", 0.3);
+    archived.archived = true;
+    let global = seeded_store(dir.path(), "global.jsonl", vec![]);
+    let project = seeded_store(
+        dir.path(),
+        "project.jsonl",
+        vec![
+            entry("p-active", "quokka active current fact", 0.3),
+            superseded,
+            archived,
+        ],
+    );
+    // Only the global store is stamped: the project config must be
+    // derived from it (HIGH-1), so temporal filtering applies to the
+    // project section and its prefetch candidates too.
+    global.set_decay_config(DecayConfig {
+        prompt_char_budget: 10,
+        relevant_prefetch: true,
+        temporal_enabled: true,
+        ..DecayConfig::default()
+    });
+
+    let merged = build_merged_prompt_memory(&global, &project, Some("quokka"))
+        .await
+        .expect("merged prompt memory");
+    let text = merged.append_text.expect("append text");
+    assert!(
+        text.contains("quokka active current fact"),
+        "active entry must surface: {text}"
+    );
+    assert!(
+        !text.contains("quokka superseded stale fact"),
+        "superseded entry must stay hidden: {text}"
+    );
+    assert!(
+        !text.contains("quokka archived stale fact"),
+        "archived entry must stay hidden: {text}"
+    );
+    assert!(
+        !merged.project_shown_ids.contains(&"p-old".to_string())
+            && !merged.project_shown_ids.contains(&"p-arch".to_string()),
+        "{:?}",
+        merged.project_shown_ids
+    );
+}

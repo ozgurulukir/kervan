@@ -58,7 +58,10 @@ the repeat closes the global section). Budgets: the global section
 keeps the full `memory.prompt_char_budget` (default 6000) and renders
 first, so its floor cannot be starved by project entries; the project
 allowance is 2000 chars, additionally capped by the configured global
-budget (`min(2000, prompt_char_budget)`). The relevant-prefetch block
+budget (`min(2000, prompt_char_budget)`). Both sections render under
+the one operator decay config (only the project budget and endpoint
+repeat are adjusted), so a spawn-override store carrying the default
+config cannot diverge from the parent fragment. The relevant-prefetch block
 (#1363) precedes both sections and, in merged mode, is scored across
 both stores under its one shared 1500-char budget, excluding ids
 already shown in the owning store's fragment. Prompt-shown
@@ -95,7 +98,10 @@ no block at all, and the block has its own smaller character budget
 (1500 chars) so it cannot starve curated fragment entries. The two
 budgets are independent caps, not a shared pool: with both on, the
 combined prompt-memory worst case is the fragment budget (6000 by
-default, endpoint repeat included) plus the 1500-char prefetch cap.
+default, endpoint repeat included) plus the 1500-char prefetch cap —
+plus, in merged mode with a project store (#1367), the project
+allowance (`min(2000, prompt_char_budget)`, 2000 by default), for a
+9500-char worst case.
 `memory.endpoint_repeat` repeats the single highest-scored shown entry
 once at the very end of the fragment, so the most important memory is
 both grouped by category and last; the repeat counts against the

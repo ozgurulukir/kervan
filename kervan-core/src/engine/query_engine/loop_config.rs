@@ -185,7 +185,18 @@ async fn append_memory_prompt(
     if let Some(registry) = &services.memory_stores {
         let global = registry.default_store();
         let project = match &services.memory_store {
-            Some(store) if !Arc::ptr_eq(store, &global) => Arc::clone(store),
+            Some(store) if !Arc::ptr_eq(store, &global) => {
+                // An override wins only when it actually backs this
+                // cwd’s project file (interactive session store or a
+                // spawn-time `load_for_project(cwd)`); a store bound to
+                // some other project must never leak into this prompt.
+                let resolved = registry.store_for(cwd);
+                if store.file_path().await == resolved.file_path().await {
+                    Arc::clone(store)
+                } else {
+                    resolved
+                }
+            }
             _ => registry.store_for(cwd),
         };
         let query = if global.decay_config().relevant_prefetch {
@@ -213,9 +224,11 @@ async fn append_memory_prompt(
                         .await;
                 }
                 if !merged.project_shown_ids.is_empty() {
-                    let project_cfg = project.decay_config();
+                    // Same operator config as the global boost: a
+                    // spawn-override store carries the default config,
+                    // and boosting with it would diverge from the parent.
                     project
-                        .record_recall(&merged.project_shown_ids, &project_cfg)
+                        .record_recall(&merged.project_shown_ids, &global_cfg)
                         .await;
                 }
             }
