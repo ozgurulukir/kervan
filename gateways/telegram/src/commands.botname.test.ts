@@ -50,7 +50,7 @@ describe("telegram @botname strip (#1307)", () => {
   }
 });
 
-describe("telegram @botname filter (#1316)", () => {
+describe("telegram @botname filter (#1316, #1331)", () => {
   it("extractBotMention returns the lowercased suffix or null", () => {
     assert.equal(extractBotMention("/model@other_bot gpt-oss"), "other_bot");
     assert.equal(extractBotMention("/MODEL@Kervan_Bot"), "kervan_bot");
@@ -79,7 +79,22 @@ describe("telegram @botname filter (#1316)", () => {
     assert.equal(isCommandForOtherBot("/model gpt-oss", "kervan_bot"), false);
     assert.equal(
       isCommandForOtherBot("/model@other_bot gpt-oss", undefined),
+      true,
+    );
+    assert.equal(
+      isCommandForOtherBot("/model@kervan_bot", undefined),
+      true,
+      "unknown own username must fail closed even for a plausible own mention",
+    );
+    assert.equal(
+      isCommandForOtherBot("/model gpt-oss", undefined),
       false,
+      "unsuffixed commands keep working when the bot username is unknown",
+    );
+    assert.equal(
+      isCommandForOtherBot("/model@other_bot", ""),
+      true,
+      "an empty own username also fails closed",
     );
     assert.equal(isCommandForOtherBot("hello world", "kervan_bot"), false);
   });
