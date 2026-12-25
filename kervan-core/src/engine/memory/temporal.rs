@@ -1,8 +1,8 @@
 //! Bi-temporal validity helpers for [`MemoryEntry`] (#1361).
 //!
-//! When a fact changes, the old row is *closed* (`valid_until` set,
-//! `superseded_by` pointing at its successor) instead of being overwritten
-//! in place or left active forever. Validity is orthogonal to the
+//! When a fact changes, a future write-side change will *close* the old row
+//! (`valid_until` set, `superseded_by` pointing at its successor) instead of
+//! overwriting it in place or leaving both active. Validity is orthogonal to the
 //! `archived` flag — an entry can be superseded, archived, both, or
 //! neither — and archive/restore flows never touch these fields, so
 //! restoring a superseded entry does not resurrect it as active.
@@ -13,8 +13,6 @@
 //! write-side decisions that close/link entries land separately; this
 //! module owns the pure helpers they will call under the store's persist
 //! lock (`store.rs` snapshot-rewrite + degraded-refusal discipline).
-
-use std::cmp::Ordering;
 
 use super::{MemoryCategory, MemoryEntry};
 
@@ -72,16 +70,26 @@ pub fn effective_valid_from(entry: &MemoryEntry) -> &str {
 
 /// Whether `entry` is inside its validity window at `now_iso` (RFC3339):
 /// `valid_from` (or `created_at`) not in the future, and `valid_until`
-/// unset or not yet past. The `archived` flag is not consulted —
-/// superseded and archived are orthogonal axes.
+/// unset or not yet past. Unparseable validity timestamps fail closed
+/// (the entry is hidden), so a malformed `valid_until` cannot leak a
+/// closed version. The `archived` flag is not consulted — superseded
+/// and archived are orthogonal axes.
 pub fn is_active(entry: &MemoryEntry, now_iso: &str) -> bool {
-    let from = effective_valid_from(entry);
-    if !from.is_empty() && cmp_iso(from, now_iso) == Ordering::Greater {
+    let Ok(now) = chrono::DateTime::parse_from_rfc3339(now_iso) else {
         return false;
+    };
+    let from = effective_valid_from(entry);
+    if !from.is_empty() {
+        match chrono::DateTime::parse_from_rfc3339(from) {
+            Ok(start) if start <= now => {}
+            _ => return false,
+        }
     }
     match entry.valid_until.as_deref() {
         None | Some("") => true,
-        Some(until) => cmp_iso(until, now_iso) != Ordering::Less,
+        Some(until) => chrono::DateTime::parse_from_rfc3339(until)
+            .map(|end| end >= now)
+            .unwrap_or(false),
     }
 }
 
@@ -133,7 +141,8 @@ pub fn link_successor(entry: &mut MemoryEntry, predecessor_id: &str) {
 
 /// Close `predecessor_id` and link `successor_id` in one slice mutation.
 /// Returns `false` without mutating when either id is absent, the ids
-/// coincide, or the predecessor was already closed.
+/// coincide, the predecessor was already closed, or the successor is
+/// already closed / linked to a predecessor.
 pub fn apply_supersede(
     entries: &mut [MemoryEntry],
     predecessor_id: &str,
@@ -149,6 +158,9 @@ pub fn apply_supersede(
     let Some(succ_idx) = entries.iter().position(|e| e.id == successor_id) else {
         return false;
     };
+    if entries[succ_idx].valid_until.is_some() || entries[succ_idx].supersedes.is_some() {
+        return false;
+    }
     if !close_entry(&mut entries[pred_idx], successor_id, now_iso) {
         return false;
     }
@@ -192,162 +204,6 @@ impl MemoryEntry {
     }
 }
 
-/// Compare two ISO8601 timestamps as instants when both parse as RFC3339
-/// (offset-aware), falling back to lexicographic order for legacy strings
-/// that do not parse.
-fn cmp_iso(a: &str, b: &str) -> Ordering {
-    match (
-        chrono::DateTime::parse_from_rfc3339(a),
-        chrono::DateTime::parse_from_rfc3339(b),
-    ) {
-        (Ok(x), Ok(y)) => x.cmp(&y),
-        _ => a.cmp(b),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(id: &str) -> MemoryEntry {
-        let mut e = MemoryEntry::new(
-            format!("content {id}"),
-            MemoryCategory::Fact,
-            "test".to_string(),
-            0.5,
-        );
-        e.id = id.to_string();
-        e.created_at = "2026-01-01T00:00:00+00:00".to_string();
-        e
-    }
-
-    #[test]
-    fn derive_topic_key_table() {
-        let cases: &[(&str, Option<&str>)] = &[
-            (
-                "deliverable:artifact:local:proj-agent-doc.md",
-                Some("deliverable:artifact:local:proj-agent-doc.md"),
-            ),
-            // Sub-index suffix stripped: one topic per deliverable revision.
-            (
-                "deliverable:artifact:local:proj-agent-doc.md:#2",
-                Some("deliverable:artifact:local:proj-agent-doc.md"),
-            ),
-            (
-                "deliverable:artifact:local:proj-agent-doc.md:#12",
-                Some("deliverable:artifact:local:proj-agent-doc.md"),
-            ),
-            // A non-numeric `:#…` tail is part of the urn, not a sub-index.
-            (
-                "deliverable:artifact:local:proj-agent-doc.md:#x",
-                Some("deliverable:artifact:local:proj-agent-doc.md:#x"),
-            ),
-            ("incident:db-down", Some("incident:db-down")),
-            ("auto", None),
-            ("user", None),
-            ("test", None),
-            ("", None),
-            ("deliverable:", None),
-            ("incident:", None),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(
-                derive_topic_key(source).as_deref(),
-                *expected,
-                "source {source:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn is_active_validity_window() {
-        let now = "2026-06-01T00:00:00+00:00";
-        let mut e = entry("e1");
-        assert!(is_active(&e, now), "open window is active");
-
-        e.valid_until = Some("2026-05-31T23:59:59+00:00".to_string());
-        assert!(!is_active(&e, now), "closed in the past is inactive");
-
-        e.valid_until = Some(now.to_string());
-        assert!(is_active(&e, now), "valid_until == now is still active");
-
-        e.valid_until = Some("2026-06-01T00:00:01+00:00".to_string());
-        assert!(is_active(&e, now), "valid_until in the future is active");
-
-        // Offset-aware comparison: 01:00+02:00 is 23:00Z the day before.
-        e.valid_until = Some("2026-06-01T01:00:00+02:00".to_string());
-        assert!(!is_active(&e, now), "offset must be honored, not lexed");
-
-        e.valid_until = None;
-        e.valid_from = "2026-06-02T00:00:00+00:00".to_string();
-        assert!(!is_active(&e, now), "not yet valid is inactive");
-
-        // Empty valid_from falls back to created_at.
-        e.valid_from = String::new();
-        e.created_at = "2027-01-01T00:00:00+00:00".to_string();
-        assert!(!is_active(&e, now), "future created_at is not yet valid");
-    }
-
-    #[test]
-    fn is_visible_combines_archived_and_temporal_axes() {
-        let now = "2026-06-01T00:00:00+00:00";
-        let mut closed = entry("c1");
-        closed.valid_until = Some("2020-01-01T00:00:00+00:00".to_string());
-        assert!(
-            is_visible(&closed, now, false),
-            "disabled: validity ignored"
-        );
-        assert!(!is_visible(&closed, now, true), "enabled: closed hidden");
-
-        let mut archived = entry("a1");
-        archived.archived = true;
-        assert!(!is_visible(&archived, now, false));
-        assert!(!is_visible(&archived, now, true));
-        // …but archived does not make an active entry temporally inactive.
-        assert!(is_active(&archived, now));
-    }
-
-    #[test]
-    fn apply_supersede_closes_and_links_once() {
-        let now = "2026-06-01T00:00:00+00:00";
-        let mut entries = vec![entry("old1"), entry("new1")];
-        assert!(apply_supersede(&mut entries, "old1", "new1", now));
-        assert_eq!(entries[0].valid_until.as_deref(), Some(now));
-        assert_eq!(entries[0].superseded_by.as_deref(), Some("new1"));
-        assert_eq!(entries[1].supersedes.as_deref(), Some("old1"));
-        assert_eq!(
-            entries[1].valid_from, entries[1].created_at,
-            "successor materializes valid_from from created_at"
-        );
-
-        // First close wins: a second supersede is a no-op.
-        assert!(!apply_supersede(
-            &mut entries,
-            "old1",
-            "new1",
-            "2027-01-01T00:00:00+00:00"
-        ));
-        assert_eq!(entries[0].valid_until.as_deref(), Some(now));
-
-        // Missing ids mutate nothing.
-        let mut lone = vec![entry("solo1")];
-        assert!(!apply_supersede(&mut lone, "solo1", "ghost1", now));
-        assert!(!apply_supersede(&mut lone, "ghost1", "solo1", now));
-        assert!(!apply_supersede(&mut lone, "solo1", "solo1", now));
-        assert_eq!(lone[0].valid_until, None);
-        assert_eq!(lone[0].superseded_by, None);
-    }
-
-    #[test]
-    fn normalize_loaded_entry_derives_only_when_missing() {
-        let mut e = entry("n1");
-        e.source = "incident:db-down".to_string();
-        normalize_loaded_entry(&mut e);
-        assert_eq!(e.topic_key.as_deref(), Some("incident:db-down"));
-
-        // An explicit persisted key is never overwritten by derivation.
-        e.topic_key = Some("pinned:topic".to_string());
-        normalize_loaded_entry(&mut e);
-        assert_eq!(e.topic_key.as_deref(), Some("pinned:topic"));
-    }
-}
+#[path = "temporal_tests.rs"]
+mod tests;

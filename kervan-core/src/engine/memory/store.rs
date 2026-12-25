@@ -123,20 +123,20 @@ pub struct MemoryEntry {
     /// Bi-temporal topic key (e.g. `deliverable:<urn>`, `incident:<key>`),
     /// derived from `source` on load when absent; `None` for unstructured
     /// sources (`auto`, `user`). See `temporal::derive_topic_key`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_key: Option<String>,
     /// ISO8601 start of validity; empty means `created_at`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub valid_from: String,
     /// ISO8601 end of validity; `None` (or empty) means still active.
     /// Set when a successor supersedes this entry.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until: Option<String>,
     /// Id of the previous entry this one supersedes, if any.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<String>,
     /// Id of the next entry that superseded this one, if any.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
 }
 

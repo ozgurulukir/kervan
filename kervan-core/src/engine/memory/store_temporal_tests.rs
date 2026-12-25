@@ -70,6 +70,39 @@ async fn old_format_rows_load_with_defaults_and_derived_topic() {
     }
     // Derivation is in-memory only: no file rewrite on load.
     assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    // ...and default validity fields do not add keys when serialized,
+    // keeping disabled listing JSON byte-identical to pre-temporal rows.
+    assert_eq!(serde_json::to_string(&list[2]).unwrap(), rows[2]);
+}
+
+#[tokio::test]
+async fn legacy_rows_rewrite_without_extra_keys_when_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    let row = r#"{"id":"u1","content":"user fact one","category":"fact","created_at":"2026-01-01T00:00:00+00:00","source":"user","importance":0.5,"recall_count":0,"last_recalled_at":null,"archived":false}"#;
+    let body = format!("{row}\n");
+    std::fs::write(&path, &body).unwrap();
+
+    let store = MemoryStore::load_with_path(path.clone());
+    store
+        .record_recall(&["u1".to_string()], &DecayConfig::default())
+        .await;
+    let rewritten = std::fs::read_to_string(&path).unwrap();
+    let old_keys: Vec<String> = serde_json::from_str::<serde_json::Value>(row)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let new_keys: Vec<String> = serde_json::from_str::<serde_json::Value>(rewritten.trim())
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(new_keys, old_keys, "rewrite adds no bi-temporal keys");
 }
 
 #[tokio::test]
@@ -133,6 +166,14 @@ async fn temporal_enabled_hides_closed_entry_from_all_read_paths() {
         vec!["newentry1"],
         "closed entry hidden from listing"
     );
+
+    // The default `build_prompt_fragment()` reads the store's own config.
+    let frag_default = store
+        .build_prompt_fragment()
+        .await
+        .expect("fragment from store config");
+    assert!(frag_default.contains("5433 (new)"));
+    assert!(!frag_default.contains("(old)"));
 }
 
 #[tokio::test]
@@ -164,13 +205,18 @@ async fn temporal_disabled_reads_match_pre_temporal_output() {
         .expect("fragment");
     assert_eq!(frag, plain_frag);
 
+    let hits = store.search_scored("postgres port", None, false, 10).await;
+    let plain_hits = plain.search_scored("postgres port", None, false, 10).await;
+    assert_eq!(hits.len(), 2, "search unchanged while disabled");
     assert_eq!(
-        store
-            .search_scored("postgres port", None, false, 10)
-            .await
-            .len(),
-        2,
-        "search unchanged while disabled"
+        hits.iter()
+            .map(|(s, e)| (*s, e.id.clone()))
+            .collect::<Vec<_>>(),
+        plain_hits
+            .iter()
+            .map(|(s, e)| (*s, e.id.clone()))
+            .collect::<Vec<_>>(),
+        "search scores and order unchanged while disabled"
     );
     assert_eq!(
         store.list().await.len(),
