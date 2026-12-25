@@ -93,6 +93,20 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     );
     assert.equal(input.listenerCount("end"), 0);
     assert.equal(input.listenerCount("close"), 0);
+    assert.equal(input.listenerCount("error"), 0);
+  });
+
+  it("rejects with OnboardEofError when a non-TTY stream errors", async () => {
+    const input = new PassThrough();
+    const pending = hiddenQuestion("API key", { input, output: sink() });
+    input.destroy(new Error("EIO"));
+    await assert.rejects(
+      () => pending,
+      (err: unknown) => err instanceof OnboardEofError,
+    );
+    assert.equal(input.listenerCount("end"), 0);
+    assert.equal(input.listenerCount("close"), 0);
+    assert.equal(input.listenerCount("error"), 0);
   });
 
   it("rejects an already-ended stream without attaching any listener", async () => {
@@ -118,6 +132,7 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     assert.equal(await pending, "sk-test-123");
     assert.equal(input.listenerCount("end"), 0);
     assert.equal(input.listenerCount("close"), 0);
+    assert.equal(input.listenerCount("error"), 0);
   });
 
   it("restores raw mode and rejects with OnboardEofError on TTY end", async () => {
@@ -138,6 +153,26 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     assert.equal(stdin.keypressListeners(), 0);
     assert.equal(stdin.listenerCount("end"), 0);
     assert.equal(stdin.listenerCount("close"), 0);
+    assert.equal(stdin.listenerCount("error"), 0);
+  });
+
+  it("restores raw mode and rejects with OnboardEofError on TTY error", async () => {
+    const stdin = ttyStdin();
+    const pending = hiddenQuestion("API key", {
+      input: stdin as unknown as NodeJS.ReadableStream,
+      output: sink(),
+    });
+    stdin.emit("error", new Error("EIO"));
+    await assert.rejects(
+      () => pending,
+      (err: unknown) => err instanceof OnboardEofError,
+    );
+    assert.deepEqual(stdin.rawCalls, [true, false]);
+    assert.ok(stdin.paused >= 1);
+    assert.equal(stdin.keypressListeners(), 0);
+    assert.equal(stdin.listenerCount("end"), 0);
+    assert.equal(stdin.listenerCount("close"), 0);
+    assert.equal(stdin.listenerCount("error"), 0);
   });
 
   it("treats Ctrl-D in raw mode as EOF and restores raw mode", async () => {
@@ -155,11 +190,13 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
       () => pending,
       (err: unknown) => err instanceof OnboardEofError,
     );
+    stdin.emit("end");
     assert.deepEqual(stdin.rawCalls, [true, false]);
     assert.ok(stdin.paused >= 1);
     assert.equal(stdin.keypressListeners(), 0);
     assert.equal(stdin.listenerCount("end"), 0);
     assert.equal(stdin.listenerCount("close"), 0);
+    assert.equal(stdin.listenerCount("error"), 0);
   });
 
   it("resolves typed characters on Enter in TTY raw mode and restores raw", async () => {
@@ -178,5 +215,6 @@ describe("hiddenQuestion EOF handling (#1330)", () => {
     assert.equal(stdin.keypressListeners(), 0);
     assert.equal(stdin.listenerCount("end"), 0);
     assert.equal(stdin.listenerCount("close"), 0);
+    assert.equal(stdin.listenerCount("error"), 0);
   });
 });
