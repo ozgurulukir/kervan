@@ -12,7 +12,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::trait_def::tool_names_equivalent;
 use super::Tool;
+
+fn is_tool_excluded(tool: &dyn Tool, excluded: &[&str]) -> bool {
+    excluded.iter().any(|&ex| {
+        tool_names_equivalent(tool.name(), ex)
+            || tool
+                .aliases()
+                .iter()
+                .any(|alias| tool_names_equivalent(alias, ex))
+    })
+}
 
 pub type ToolRegistryHandle = Arc<ToolRegistry>;
 
@@ -28,7 +39,7 @@ pub enum ToolSource {
 impl ToolSource {
     pub fn resolve(&self) -> Vec<Arc<dyn Tool>> {
         match self {
-            ToolSource::Static(tools) => tools.clone(),
+            ToolSource::Static(tools) => tools.iter().filter(|t| t.is_enabled()).cloned().collect(),
             ToolSource::Registry(registry) => registry.snapshot(),
         }
     }
@@ -39,7 +50,7 @@ impl ToolSource {
         match self {
             ToolSource::Static(tools) => tools
                 .iter()
-                .filter(|t| !names.contains(&t.name()))
+                .filter(|t| t.is_enabled() && !is_tool_excluded(t.as_ref(), names))
                 .cloned()
                 .collect(),
             ToolSource::Registry(registry) => registry.snapshot_without(names),
@@ -96,30 +107,35 @@ impl ToolRegistry {
             .remove(server);
     }
 
-    /// Full catalog: head + buckets + tail.
+    /// Full catalog: head + buckets + tail (excluding disabled tools).
     pub fn snapshot(&self) -> Vec<Arc<dyn Tool>> {
-        let mut out = self.head.clone();
+        let mut out: Vec<Arc<dyn Tool>> = self
+            .head
+            .iter()
+            .filter(|t| t.is_enabled())
+            .cloned()
+            .collect();
         for bucket in self
             .buckets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
         {
-            out.extend(bucket.iter().cloned());
+            out.extend(bucket.iter().filter(|t| t.is_enabled()).cloned());
         }
         if let Some(tail) = self.tail.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            out.extend(tail.iter().cloned());
+            out.extend(tail.iter().filter(|t| t.is_enabled()).cloned());
         }
         out
     }
 
-    /// Snapshot excluding the named tools. AgentTool's sub-agent catalog
-    /// excludes both tail tools; ToolSearchTool excludes only itself (the
-    /// clone-before-push dance this replaces).
+    /// Snapshot excluding the named tools (case-insensitive, alias-aware).
+    /// AgentTool's sub-agent catalog excludes both tail tools; ToolSearchTool
+    /// excludes only itself (the clone-before-push dance this replaces).
     pub fn snapshot_without(&self, names: &[&str]) -> Vec<Arc<dyn Tool>> {
         self.snapshot()
             .into_iter()
-            .filter(|t| !names.contains(&t.name()))
+            .filter(|t| !is_tool_excluded(t.as_ref(), names))
             .collect()
     }
 
@@ -140,12 +156,20 @@ mod tests {
 
     struct Fake {
         name: &'static str,
+        aliases: Vec<&'static str>,
+        enabled: bool,
     }
 
     #[async_trait::async_trait]
     impl Tool for Fake {
         fn name(&self) -> &str {
             self.name
+        }
+        fn aliases(&self) -> Vec<&str> {
+            self.aliases.clone()
+        }
+        fn is_enabled(&self) -> bool {
+            self.enabled
         }
         fn input_schema(&self) -> JsonSchema {
             JsonSchema {
@@ -172,7 +196,27 @@ mod tests {
     }
 
     fn tool(name: &'static str) -> Arc<dyn Tool> {
-        Arc::new(Fake { name })
+        Arc::new(Fake {
+            name,
+            aliases: vec![],
+            enabled: true,
+        })
+    }
+
+    fn tool_with_aliases(name: &'static str, aliases: Vec<&'static str>) -> Arc<dyn Tool> {
+        Arc::new(Fake {
+            name,
+            aliases,
+            enabled: true,
+        })
+    }
+
+    fn disabled_tool(name: &'static str) -> Arc<dyn Tool> {
+        Arc::new(Fake {
+            name,
+            aliases: vec![],
+            enabled: false,
+        })
     }
 
     #[test]
@@ -225,5 +269,44 @@ mod tests {
     fn empty_registry_is_empty() {
         let registry = ToolRegistry::new(vec![]);
         assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn disabled_tools_are_excluded_from_snapshot_and_resolve() {
+        let registry = ToolRegistry::new(vec![tool("Live"), disabled_tool("OffHead")]);
+        registry.replace_server_tools("srv", vec![disabled_tool("OffMcp"), tool("LiveMcp")]);
+        registry.install_tail(vec![disabled_tool("OffTail"), tool("LiveTail")]);
+
+        let snapshot = registry.snapshot();
+        let snap: Vec<&str> = snapshot.iter().map(|t| t.name()).collect();
+        assert_eq!(snap, vec!["Live", "LiveMcp", "LiveTail"]);
+
+        let static_source = ToolSource::Static(vec![tool("A"), disabled_tool("B")]);
+        let resolved_tools = static_source.resolve();
+        let resolved: Vec<&str> = resolved_tools.iter().map(|t| t.name()).collect();
+        assert_eq!(resolved, vec!["A"]);
+        let resolved_without_tools = static_source.resolve_without(&[]);
+        let resolved_without: Vec<&str> = resolved_without_tools.iter().map(|t| t.name()).collect();
+        assert_eq!(resolved_without, vec!["A"]);
+    }
+
+    #[test]
+    fn snapshot_without_and_resolve_without_are_case_insensitive_and_alias_aware() {
+        let t_agent = tool_with_aliases("AgentTool", vec!["sub_agent", "delegate"]);
+        let t_search = tool_with_aliases("ToolSearchTool", vec!["search_tools"]);
+        let t_keep = tool("KeepMe");
+
+        let registry = ToolRegistry::new(vec![t_keep.clone()]);
+        registry.install_tail(vec![t_agent.clone(), t_search.clone()]);
+
+        // Exclude by lowercase primary name and by mixed-case alias
+        let snap = registry.snapshot_without(&["agenttool", "SEARCH_TOOLS"]);
+        let names: Vec<&str> = snap.iter().map(|t| t.name()).collect();
+        assert_eq!(names, vec!["KeepMe"]);
+
+        let static_source = ToolSource::Static(vec![t_keep, t_agent, t_search]);
+        let resolved = static_source.resolve_without(&["DELEGATE", "toolsearchtool"]);
+        let names: Vec<&str> = resolved.iter().map(|t| t.name()).collect();
+        assert_eq!(names, vec!["KeepMe"]);
     }
 }

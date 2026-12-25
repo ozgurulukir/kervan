@@ -2530,3 +2530,7 @@ mod allow_always_tests;
 #[cfg(test)]
 #[path = "executor_execution_kind_tests.rs"]
 mod execution_kind_tests;
+
+#[cfg(test)]
+#[path = "executor_permission_parity_tests.rs"]
+mod permission_parity_tests;
