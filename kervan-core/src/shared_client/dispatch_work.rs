@@ -27,8 +27,12 @@ pub(crate) async fn dispatch_work(
         ClientMethod::MemoryList => {
             scm_memory_list(shared, work_cwd, writer, id).await;
         }
-        ClientMethod::MemoryAdd { content, category } => {
-            scm_memory_add(shared, work_cwd, writer, id, content, category).await;
+        ClientMethod::MemoryAdd {
+            content,
+            category,
+            topic_key,
+        } => {
+            scm_memory_add(shared, work_cwd, writer, id, content, category, topic_key).await;
         }
         ClientMethod::MemoryDelete { id: mem_id } => {
             scm_memory_delete(shared, work_cwd, writer, id, mem_id).await;

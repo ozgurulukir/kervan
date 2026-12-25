@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -14,7 +14,6 @@ use tracing::{error, info, warn};
 use crate::engine::memory::apply_decay;
 use crate::engine::memory::archive::{ArchiveResult, MemoryArchive};
 use crate::engine::memory::decay::{boost_on_recall, days_since_anchor, decay_score, DecayConfig};
-use crate::engine::security::validate_memory_content;
 
 const MEMORY_FILE: &str = "memory.jsonl";
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -146,11 +145,16 @@ fn default_importance() -> f64 {
 
 /// Outcome of a store add: the stored entry plus whether this call created
 /// it. An exact-content duplicate returns the existing entry unmodified
-/// (`created: false`) instead of accumulating an identical line.
+/// (`created: false`) instead of accumulating an identical line. `kind`
+/// distinguishes a fresh append from a no-op, a superseding successor
+/// and a legacy in-place update (#1362); `created` stays the
+/// extractor/tool-facing boolean (`true` for both fresh appends and
+/// superseding successors).
 #[derive(Debug, Clone)]
 pub struct AddOutcome {
     pub entry: MemoryEntry,
     pub created: bool,
+    pub kind: crate::engine::memory::write::WriteOutcomeKind,
 }
 
 /// Persistent memory store backed by a JSONL file.
@@ -158,13 +162,19 @@ pub struct AddOutcome {
 pub struct MemoryStore {
     /// `Arc` so the trailing recall-write task can read the latest snapshot at
     /// fire time without borrowing `self` across `tokio::spawn` (#545).
-    entries: Arc<Mutex<Vec<MemoryEntry>>>,
-    file_path: Arc<Mutex<PathBuf>>,
+    pub(crate) entries: Arc<Mutex<Vec<MemoryEntry>>>,
+    pub(crate) file_path: Arc<Mutex<PathBuf>>,
     /// Serializes file mutations (appends and whole-file rewrites) against
     /// each other. Without it, a rewrite's entries snapshot could clobber a
     /// concurrently appended entry on disk (in-memory state would heal it
     /// only at the next rewrite — or lose it at process exit).
-    persist: Arc<Mutex<()>>,
+    pub(crate) persist: Arc<Mutex<()>>,
+    /// Serializes `memory_audit.jsonl` appends (#1362). Leaf lock: taken
+    /// last, after `persist`, and released before any other lock.
+    pub(crate) audit_lock: Arc<Mutex<()>>,
+    /// Whether the "`assist` without `temporal_enabled` degrades to
+    /// `manual`" warning has been logged for this store (#1362).
+    pub(crate) assist_degrade_logged: Arc<AtomicBool>,
     /// Active memory decay and budget configuration.
     decay_config: std::sync::RwLock<DecayConfig>,
     /// Timestamp of last record_recall file write for debouncing (#517).
@@ -243,6 +253,8 @@ impl MemoryStore {
             entries: Arc::new(Mutex::new(entries)),
             file_path: Arc::new(Mutex::new(file_path)),
             persist: Arc::new(Mutex::new(())),
+            audit_lock: Arc::new(Mutex::new(())),
+            assist_degrade_logged: Arc::new(AtomicBool::new(false)),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
             last_recall_write: Arc::new(Mutex::new(None)),
             recall_generation: Arc::new(AtomicU64::new(0)),
@@ -434,7 +446,7 @@ impl MemoryStore {
     /// section: a `switch_project` that fails to read the new project's file can
     /// mark the store degraded while the caller is queued on the lock, so a
     /// check taken before the lock is already stale (review round 1).
-    async fn refuse_degraded_rewrite(&self) -> Result<(), MemoryError> {
+    pub(crate) async fn refuse_degraded_rewrite(&self) -> Result<(), MemoryError> {
         let Some(reason) = self.degraded_reason().await else {
             return Ok(());
         };
@@ -591,7 +603,7 @@ impl MemoryStore {
 
     fn parse_entries(content: &str, path: &std::path::Path) -> Vec<MemoryEntry> {
         let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen_visible = std::collections::HashSet::new();
         for (line_no, line) in content.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
@@ -602,16 +614,18 @@ impl MemoryStore {
                     // the structured source prefix in memory only — the
                     // file is not rewritten on load (#1361).
                     super::temporal::normalize_loaded_entry(&mut e);
-                    // Order-preserving dedup: an exact-content duplicate (e.g.
-                    // from the pre-store MemoryTool that appended blindly)
-                    // renders twice in every prompt; keep the first occurrence.
-                    if !seen.insert(e.content.clone()) {
+                    // Keep the first visible occurrence per content;
+                    // closed/archived history must not suppress a revert.
+                    if seen_visible.contains(&e.content) {
                         warn!(
                             "WARNING: duplicate memory entry at line {} in {} skipped",
                             line_no,
                             path.display()
                         );
                         continue;
+                    }
+                    if !e.archived && super::temporal::is_open(&e) {
+                        seen_visible.insert(e.content.clone());
                     }
                     entries.push(e);
                 }
@@ -647,7 +661,7 @@ impl MemoryStore {
         Ok(Self::parse_entries(&content, path))
     }
 
-    async fn write_all_async(
+    pub(crate) async fn write_all_async(
         path: &std::path::Path,
         entries: &[MemoryEntry],
     ) -> Result<(), MemoryError> {
@@ -707,15 +721,13 @@ impl MemoryStore {
     /// every whole-file rewrite would publish a snapshot that is not the
     /// operator's data — neither promise survives a store whose in-memory index
     /// cannot see what is on disk, so both refuse
-    /// ([`Self::refuse_degraded_rewrite`]). A blind append is different: writing
-    /// one more line never republishes the entries the failed load could not
-    /// read, so `add` / [`Self::add_with_importance`] keep working and the
-    /// memory added while degraded survives (#667).
+    /// ([`Self::refuse_degraded_rewrite`]). A blind append is different: it never
+    /// republishes unreadable entries, so topicless appends keep working (#667);
+    /// topic-carrying writes refuse instead (#1362).
     ///
     /// The cost of that exemption is exact-content dedup: an append cannot see
-    /// a duplicate sitting on the unreadable disk, so it adds a second line and
-    /// reports `created: true`. The duplicate is dropped at the next load, where
-    /// `parse_entries` de-duplicates by content in file order.
+    /// a duplicate on the unreadable disk, so it adds a second line, dropped at
+    /// the next load by `parse_entries`' visible-row dedup.
     pub async fn add(
         &self,
         content: String,
@@ -726,318 +738,12 @@ impl MemoryStore {
             .await
     }
 
-    /// Add a new memory entry with an explicit importance score.
-    ///
-    /// The write path enforces the store's invariants regardless of caller
-    /// (model tool or user IPC): content must pass the memory security scan,
-    /// and an exact-content duplicate **already in this store** is idempotent —
-    /// the existing entry is returned with `created: false` instead of being
-    /// re-appended. On a degraded store the index cannot see the disk, so this
-    /// dedup does not apply; the duplicate line is dropped at the next load.
-    ///
-    /// `importance` is clamped to `0.0..=1.0`; values above the default make a
-    /// memory decay slower and rank higher in the budgeted prompt fragment.
-    ///
-    /// An append is allowed on a degraded store, unlike the dedup-promising
-    /// upserts: writing one more line never republishes existing entries, so the
-    /// file the failed load could not read is left as it is. [`Self::add`] states
-    /// the rule once for the whole store.
-    pub async fn add_with_importance(
-        &self,
-        content: String,
-        category: MemoryCategory,
-        source: String,
-        importance: f64,
-    ) -> Result<AddOutcome, MemoryError> {
-        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
-
-        let entry = MemoryEntry::new(content, category, source, importance);
-
-        // Lock order: persist → entries (same as every whole-file rewrite).
-        let _persist = self.persist.lock().await;
-
-        {
-            let entries = self.entries.lock().await;
-            if let Some(existing) = entries
-                .iter()
-                .filter(|e| !e.archived)
-                .find(|e| e.content == entry.content)
-            {
-                return Ok(AddOutcome {
-                    entry: existing.clone(),
-                    created: false,
-                });
-            }
-        }
-
-        // Serialize before acquiring any locks
-        let serialized_line = serde_json::to_string(&entry)?;
-
-        // Phase 1: acquire entries lock, push, release
-        {
-            let mut entries = self.entries.lock().await;
-            entries.push(entry.clone());
-        }
-
-        // Phase 2: acquire file_path lock, clone path, release (deadlock prevention:
-        //          never hold entries lock while acquiring file_path lock)
-        let fp = {
-            let fp_guard = self.file_path.lock().await;
-            fp_guard.clone()
-        };
-
-        // Phase 3: asynchronous append using tokio::fs
-        let write_res = async {
-            use tokio::io::AsyncWriteExt;
-            let mut f = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&fp)
-                .await?;
-            f.write_all(format!("{}\n", serialized_line).as_bytes())
-                .await?;
-            f.flush().await?;
-            ensure_private_perms_async(&fp).await;
-            Ok::<(), MemoryError>(())
-        }
-        .await;
-
-        match write_res {
-            Ok(()) => Ok(AddOutcome {
-                entry,
-                created: true,
-            }),
-            Err(e) => {
-                // Roll back the in-memory push while still holding `_persist`
-                // so a failed disk append never leaves a ghost entry (#750).
-                let mut entries = self.entries.lock().await;
-                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
-                    entries.remove(pos);
-                }
-                error!("ERROR: memory write failed for entry {}: {}", entry.id, e);
-                Err(e)
-            }
-        }
-    }
-
-    /// Upsert an architectural decision extracted from a deliverable artifact.
-    ///
-    /// Locates an existing active entry with matching `source` and `category == MemoryCategory::Decision`.
-    /// - If found and content is unchanged: no-op, returns existing entry with `created: false`.
-    /// - If found and content changed: updates content, refreshes timestamp and bump recall, rewrites file atomically.
-    /// - If not found: creates new entry with high importance (`importance`), appends to in-memory state and disk.
-    pub async fn upsert_deliverable_decision(
-        &self,
-        source: &str,
-        content: String,
-        importance: f64,
-    ) -> Result<AddOutcome, MemoryError> {
-        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
-
-        // Dedup-promising, so it refuses while degraded (see [`Self::add`]): an
-        // upsert has to *find* an existing entry to update, and the in-memory
-        // index cannot see what is on disk — the "insert" would duplicate a
-        // decision that is already there, and the update branch would rewrite the
-        // whole file from that blind snapshot. The check sits inside the persist
-        // critical section because a project switch can degrade the store while
-        // this call waits for the lock (#667).
-        let _persist = self.persist.lock().await;
-        self.refuse_degraded_rewrite().await?;
-
-        let mut entries = self.entries.lock().await;
-        if let Some(existing) = entries
-            .iter_mut()
-            .filter(|e| !e.archived)
-            .find(|e| e.source == source && e.category == MemoryCategory::Decision)
-        {
-            if existing.content == content {
-                return Ok(AddOutcome {
-                    entry: existing.clone(),
-                    created: false,
-                });
-            }
-
-            let prev_entry = existing.clone();
-            existing.content = content;
-            existing.importance = importance.clamp(0.0, 1.0);
-            existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
-            existing.recall_count = existing.recall_count.saturating_add(1);
-
-            let updated_entry = existing.clone();
-            let snapshot = entries.clone();
-            drop(entries);
-
-            let fp = self.file_path.lock().await.clone();
-            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                // Roll back the in-memory update while still holding `_persist` (#750).
-                let mut entries = self.entries.lock().await;
-                if let Some(slot) = entries.iter_mut().find(|x| x.id == prev_entry.id) {
-                    *slot = prev_entry;
-                }
-                error!("ERROR: memory decision upsert rewrite failed: {}", e);
-                return Err(e);
-            }
-
-            return Ok(AddOutcome {
-                entry: updated_entry,
-                created: false,
-            });
-        }
-
-        let entry = MemoryEntry::new(
-            content,
-            MemoryCategory::Decision,
-            source.to_string(),
-            importance,
-        );
-
-        let serialized_line = serde_json::to_string(&entry)?;
-        entries.push(entry.clone());
-        drop(entries);
-
-        let fp = self.file_path.lock().await.clone();
-        let write_res = async {
-            use tokio::io::AsyncWriteExt;
-            let mut f = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&fp)
-                .await?;
-            f.write_all(format!("{}\n", serialized_line).as_bytes())
-                .await?;
-            f.flush().await?;
-            ensure_private_perms_async(&fp).await;
-            Ok::<(), MemoryError>(())
-        }
-        .await;
-
-        match write_res {
-            Ok(()) => Ok(AddOutcome {
-                entry,
-                created: true,
-            }),
-            Err(e) => {
-                // Roll back the in-memory push while still holding `_persist` (#750).
-                let mut entries = self.entries.lock().await;
-                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
-                    entries.remove(pos);
-                }
-                error!(
-                    "ERROR: memory decision append failed for entry {}: {}",
-                    entry.id, e
-                );
-                Err(e)
-            }
-        }
-    }
-
-    /// Upsert an episodic incident case into long-term memory.
-    ///
-    /// Persists under `category == MemoryCategory::Fact` with `source: format!("incident:{}", incident.dedup_key())`
-    /// and high initial importance (`0.85`).
-    /// - If an active entry with matching source exists:
-    ///   - If content is unchanged: returns existing entry with `created: false`.
-    ///   - If content changed: updates content and importance, rewrites file atomically.
-    /// - If not found: appends new memory entry and returns `created: true`.
-    pub async fn upsert_incident(
-        &self,
-        incident: &super::incidents::EpisodicIncident,
-    ) -> Result<AddOutcome, MemoryError> {
-        let content = incident.render_markdown();
-        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
-
-        let source = format!("incident:{}", incident.dedup_key());
-        // Same rule as `upsert_deliverable_decision`: dedup-promising, so it
-        // refuses while degraded — the incident is keyed by `source`, and a blind
-        // index cannot see whether that incident is already on disk — and the
-        // check sits inside the persist critical section for the same reason
-        // (#667).
-        let _persist = self.persist.lock().await;
-        self.refuse_degraded_rewrite().await?;
-
-        let mut entries = self.entries.lock().await;
-        if let Some(existing) = entries
-            .iter_mut()
-            .filter(|e| !e.archived)
-            .find(|e| e.source == source && e.category == MemoryCategory::Fact)
-        {
-            if existing.content == content {
-                return Ok(AddOutcome {
-                    entry: existing.clone(),
-                    created: false,
-                });
-            }
-
-            // Snapshot the exact pre-upsert entry: a failed rewrite must not
-            // leave the unpersisted update in the in-memory index (#1189).
-            let prev_entry = existing.clone();
-            existing.content = content;
-            existing.importance = 0.85;
-            existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
-            existing.recall_count = existing.recall_count.saturating_add(1);
-
-            let updated_entry = existing.clone();
-            let snapshot = entries.clone();
-            drop(entries);
-
-            let fp = self.file_path.lock().await.clone();
-            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                let mut entries = self.entries.lock().await;
-                if let Some(slot) = entries.iter_mut().find(|x| x.id == prev_entry.id) {
-                    *slot = prev_entry;
-                }
-                error!("ERROR: memory incident upsert rewrite failed: {}", e);
-                return Err(e);
-            }
-
-            return Ok(AddOutcome {
-                entry: updated_entry,
-                created: false,
-            });
-        }
-
-        let entry = MemoryEntry::new(content, MemoryCategory::Fact, source, 0.85);
-
-        let serialized_line = serde_json::to_string(&entry)?;
-        entries.push(entry.clone());
-        drop(entries);
-
-        let fp = self.file_path.lock().await.clone();
-        let write_res = async {
-            use tokio::io::AsyncWriteExt;
-            let mut f = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&fp)
-                .await?;
-            f.write_all(format!("{}\n", serialized_line).as_bytes())
-                .await?;
-            f.flush().await?;
-            ensure_private_perms_async(&fp).await;
-            Ok::<(), MemoryError>(())
-        }
-        .await;
-
-        match write_res {
-            Ok(()) => Ok(AddOutcome {
-                entry,
-                created: true,
-            }),
-            Err(e) => {
-                // No ghost entry: the failed append must not leave an entry
-                // that exists only in memory (#1189).
-                let mut entries = self.entries.lock().await;
-                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
-                    entries.remove(pos);
-                }
-                error!(
-                    "ERROR: memory incident append failed for entry {}: {}",
-                    entry.id, e
-                );
-                Err(e)
-            }
-        }
-    }
+    // The topic-aware write paths (`add_with_importance`, `add_with_topic`
+    // in `store_write.rs`; `upsert_deliverable_decision`,
+    // `upsert_incident` in `store_upsert.rs`, #1362) live outside this
+    // file so it stays under its length cap; they share the
+    // persist-lock, snapshot-rewrite and audit discipline documented
+    // on `add` above.
 
     /// List all memories visible under the store's temporal config.
     ///
@@ -1923,3 +1629,7 @@ mod atomicity_tests;
 #[cfg(test)]
 #[path = "store_temporal_tests.rs"]
 mod temporal_tests;
+
+#[cfg(test)]
+#[path = "store_write_tests.rs"]
+mod write_path_tests;

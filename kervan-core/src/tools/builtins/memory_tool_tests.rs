@@ -158,6 +158,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_memory_tool_topic_key_is_stored_and_supersedes_under_assist() {
+        let dir = tempdir().unwrap();
+        let (store, tool) = make_tool(dir.path());
+        store.set_decay_config(crate::engine::memory::DecayConfig {
+            temporal_enabled: true,
+            write_policy: crate::engine::memory::MemoryWritePolicy::Assist,
+            ..crate::engine::memory::DecayConfig::default()
+        });
+        let ctx = make_ctx(dir.path());
+        let progress = NoopProgress;
+
+        let schema = tool.input_schema();
+        let props = schema.properties.unwrap();
+        assert!(props.get("topic_key").is_some(), "schema carries topic_key");
+
+        let first = tool
+            .call(
+                json!({
+                    "content": "Model provider is alpha",
+                    "category": "fact",
+                    "topic_key": "user:model-provider"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert!(!first.is_error);
+        assert_eq!(first.data["topic_key"], "user:model-provider");
+        assert_eq!(first.data["supersedes"], serde_json::Value::Null);
+        let first_id = first.data["id"].as_str().unwrap().to_string();
+
+        let second = tool
+            .call(
+                json!({
+                    "content": "Model provider is beta",
+                    "category": "fact",
+                    "topic_key": "user:model-provider"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert!(!second.is_error);
+        assert_eq!(
+            second.data["supersedes"], first_id,
+            "assist supersede names the previous entry"
+        );
+        let listed = store.list().await;
+        assert_eq!(listed.len(), 1, "only the successor is active");
+        assert!(listed[0].content.contains("beta"));
+    }
+
+    #[tokio::test]
     async fn test_memory_tool_importance_reaches_store() {
         let dir = tempdir().unwrap();
         let (store, tool) = make_tool(dir.path());

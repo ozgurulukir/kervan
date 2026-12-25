@@ -10,9 +10,9 @@
 //! Read paths gate on `DecayConfig::temporal_enabled` (default false):
 //! while disabled, validity fields are persisted but not enforced and
 //! every read behaves exactly as before these fields existed. The
-//! write-side decisions that close/link entries land separately; this
-//! module owns the pure helpers they will call under the store's persist
-//! lock (`store.rs` snapshot-rewrite + degraded-refusal discipline).
+//! write-side decisions that close/link entries live in `store_write.rs`
+//! (#1362) and call the pure helpers here under the store's persist
+//! lock (snapshot-rewrite + degraded-refusal discipline).
 
 use super::{MemoryCategory, MemoryEntry};
 
@@ -93,6 +93,13 @@ pub fn is_active(entry: &MemoryEntry, now_iso: &str) -> bool {
     }
 }
 
+/// Whether `entry` has an open validity window (`valid_until` unset or
+/// empty), regardless of the current instant. Write-side supersede
+/// targets are open entries; a closed entry is never closed twice.
+pub fn is_open(entry: &MemoryEntry) -> bool {
+    entry.valid_until.as_deref().is_none_or(|v| v.is_empty())
+}
+
 /// Whether a read path should show `entry` at `now_iso`: not archived,
 /// and — only when temporal filtering is enabled — temporally active.
 /// With filtering disabled this is exactly `!entry.archived`.
@@ -119,9 +126,16 @@ pub fn filter_temporally_active(
 
 /// Close `entry` at `now_iso`, linking it to its successor. First close
 /// wins: an already-superseded entry keeps its original close instant and
-/// successor. Returns whether this call closed the entry.
+/// successor. The one repair case: a legacy row carrying `superseded_by`
+/// but no `valid_until` still reads as open (visibility keys on
+/// `valid_until`), so stamp the close instant now while keeping the
+/// original successor link. Returns whether this call closed the entry.
 pub fn close_entry(entry: &mut MemoryEntry, successor_id: &str, now_iso: &str) -> bool {
     if entry.superseded_by.is_some() {
+        if entry.valid_until.as_deref().is_none_or(|v| v.is_empty()) {
+            entry.valid_until = Some(now_iso.to_string());
+            return true;
+        }
         return false;
     }
     entry.valid_until = Some(now_iso.to_string());

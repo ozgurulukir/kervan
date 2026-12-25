@@ -139,6 +139,41 @@ async fn read_file_dedups_exact_content() {
 }
 
 #[tokio::test]
+async fn read_file_dedup_keeps_successor_of_closed_or_archived_duplicate() {
+    // Validity-aware load dedup (#1362 review, B1): a same-content row
+    // following a closed or archived earlier row is a legitimate
+    // successor (revert A→B→A, or re-save after archiving), not a blind
+    // duplicate — only duplicates of a *visible* row are dropped.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    let mut closed = entry("c1", "reverted fact", MemoryCategory::Fact, 0.5);
+    closed.valid_until = Some("2020-01-01T00:00:00+00:00".to_string());
+    let successor = entry("c2", "reverted fact", MemoryCategory::Fact, 0.5);
+    let mut archived = entry("a1", "archived fact", MemoryCategory::Fact, 0.5);
+    archived.archived = true;
+    let revived = entry("a2", "archived fact", MemoryCategory::Fact, 0.5);
+    // A blind duplicate of the visible successor still drops.
+    let blind_dup = entry("c3", "reverted fact", MemoryCategory::Fact, 0.5);
+    std::fs::write(
+        &path,
+        [
+            serde_json::to_string(&closed).unwrap(),
+            serde_json::to_string(&successor).unwrap(),
+            serde_json::to_string(&archived).unwrap(),
+            serde_json::to_string(&revived).unwrap(),
+            serde_json::to_string(&blind_dup).unwrap(),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    let store = MemoryStore::load_with_path(path);
+    let list = store.list().await;
+    let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, vec!["c1", "c2", "a1", "a2"]);
+}
+
+#[tokio::test]
 async fn add_with_importance_clamps_and_persists() {
     let (_dir, store) = temp_store("memory.jsonl");
     let outcome = store

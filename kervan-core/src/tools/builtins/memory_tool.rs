@@ -67,6 +67,10 @@ impl Tool for MemoryTool {
                 "importance": {
                     "type": "number",
                     "description": "Optional salience from 0.0 to 1.0 (default 0.5). Higher-importance memories stay in the always-on prompt longer; use ~0.9 only for durable facts (project constraints, standing preferences)."
+                },
+                "topic_key": {
+                    "type": "string",
+                    "description": "Optional stable topic for this fact (e.g. 'user:model-provider'). Re-saving the same topic and category with identical content is a no-op; with changed content it appends a new version, and under memory.write_policy=assist (with temporal filtering on) the previous version is superseded. Use a topic when later saves should replace this fact rather than sit beside it."
                 }
             })),
             required: Some(vec!["content".to_string(), "category".to_string()]),
@@ -82,7 +86,9 @@ impl Tool for MemoryTool {
          important facts, or decisions that should be remembered across conversations. \
          Categories: 'fact' for things the user told you, 'preference' for user preferences and habits, \
          'decision' for decisions made during conversations. Be concise — store the key information only, \
-         as one declarative sentence per save (duplicates are ignored). Never store credentials or secrets. \
+         as one declarative sentence per save (duplicates are ignored). For a fact that may change over \
+         time, pass a stable topic_key (e.g. 'user:model-provider') so re-saves on the same topic dedup \
+         or replace instead of accumulating. Never store credentials or secrets. \
          To look up what you already remember, use MemorySearch instead of asking the user."
             .to_string()
     }
@@ -109,13 +115,18 @@ impl Tool for MemoryTool {
             .and_then(|v| v.as_f64())
             .unwrap_or(0.5)
             .clamp(0.0, 1.0);
+        let topic_key = input
+            .get("topic_key")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
 
         match store
-            .add_with_importance(
+            .add_with_topic(
                 content.to_string(),
                 category,
                 "auto".to_string(),
                 importance,
+                topic_key,
             )
             .await
         {
@@ -128,6 +139,8 @@ impl Tool for MemoryTool {
                             "content": content,
                             "category": outcome.entry.category.to_string(),
                             "importance": outcome.entry.importance,
+                            "topic_key": outcome.entry.topic_key,
+                            "supersedes": outcome.entry.supersedes,
                         }),
                         is_error: false,
                     })

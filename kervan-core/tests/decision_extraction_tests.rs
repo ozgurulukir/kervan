@@ -440,6 +440,47 @@ async fn test_credential_content_is_counted_as_rejected_and_persists_nothing() {
     );
 }
 
+/// The extractor no longer pre-validates: the store is the single
+/// security gate, so its audited `rejected` line is the production
+/// deliverable path's rejection record (#1362 review, B3).
+#[tokio::test]
+async fn test_extractor_rejection_lands_in_audit_trail() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    let poisoned = RFC_FIXTURE.replace(
+        "We will apply exponential decay with a configurable per-day rate.",
+        "We will hardcode the key sk-abcdef1234567890abcdef12 in the config.",
+    );
+    let summary = process_and_upsert_deliverable_decisions(
+        &poisoned,
+        "urn:kervan:artifact:rfc-summary-poisoned",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+    assert_eq!(summary.rejected, 1);
+    assert_eq!(summary.failed, 0);
+
+    let body = std::fs::read_to_string(tmp.path().join("memory_audit.jsonl"))
+        .expect("the rejection must be audited");
+    let lines: Vec<serde_json::Value> = body
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("audit line is JSON"))
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["outcome"], "rejected");
+    assert_eq!(
+        lines[0]["topic_key"],
+        "deliverable:urn:kervan:artifact:rfc-summary-poisoned"
+    );
+    assert!(lines[0].get("entry_id").is_none());
+    assert!(
+        !body.contains("sk-abcdef"),
+        "the audit trail never carries content or secrets"
+    );
+}
+
 /// Regression (grilled follow-up to the #287 provenance fix): the
 /// `kervan-team catalog extract-decisions` CLI used to mint a different
 /// provenance key than the harvest pipeline (raw catalog URN / bare
@@ -626,4 +667,76 @@ fn test_pointer_path_backslash_stays_verbatim_in_provenance_key() {
         ),
         "rebuild must not fall back to the entry's relative_path"
     );
+}
+
+#[tokio::test]
+async fn test_temporal_rerun_is_noop_and_changed_decision_supersedes() {
+    // #1362: with temporal filtering on, re-processing an unchanged
+    // deliverable is all no-ops, and a changed decision closes the old
+    // version instead of overwriting it — exactly one active version
+    // stays visible, and the summary always reconciles.
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: true,
+        ..DecayConfig::default()
+    });
+    let urn = "urn:kervan:artifact:rfc-summary-temporal";
+    let path = Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md"));
+
+    let first = process_and_upsert_deliverable_decisions(RFC_FIXTURE, urn, path, &store).await;
+    assert_eq!(first.extracted, 1);
+    assert_eq!(first.created, 1);
+    let first_id = store.list().await[0].id.clone();
+
+    let rerun = process_and_upsert_deliverable_decisions(RFC_FIXTURE, urn, path, &store).await;
+    assert_eq!(rerun.extracted, 1);
+    assert_eq!(rerun.created, 0, "unchanged re-processing creates nothing");
+    assert_eq!(rerun.updated, 1, "the no-op counts as already-up-to-date");
+    assert_eq!(
+        rerun.extracted,
+        rerun.created + rerun.updated + rerun.rejected + rerun.failed + rerun.skipped,
+        "the summary reconciles on a no-op run"
+    );
+    assert_eq!(store.list().await.len(), 1);
+    assert_eq!(store.list().await[0].id, first_id);
+
+    let changed = RFC_FIXTURE.replace(
+        "We will apply exponential decay with a configurable per-day rate.",
+        "We will apply linear decay with a configurable per-day rate.",
+    );
+    let revised = process_and_upsert_deliverable_decisions(&changed, urn, path, &store).await;
+    assert_eq!(revised.extracted, 1);
+    assert_eq!(
+        revised.extracted,
+        revised.created + revised.updated + revised.rejected + revised.failed + revised.skipped,
+        "the summary reconciles on a superseding run"
+    );
+
+    let listed = store.list().await;
+    assert_eq!(listed.len(), 1, "exactly one active version is visible");
+    assert_ne!(listed[0].id, first_id, "the successor is a new entry");
+    assert_eq!(listed[0].supersedes.as_deref(), Some(first_id.as_str()));
+    assert!(listed[0].content.contains("linear decay"));
+
+    let frag = store.build_prompt_fragment().await.expect("fragment");
+    assert!(frag.contains("linear decay"), "successor shown:\n{frag}");
+    assert!(
+        !frag.contains("exponential decay"),
+        "closed version hidden from the fragment:\n{frag}"
+    );
+
+    // History survives on disk: the closed predecessor is still there.
+    let reloaded = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+    let all = reloaded.list().await;
+    assert_eq!(all.len(), 2);
+    let old = all
+        .iter()
+        .find(|e| e.id == first_id)
+        .expect("predecessor kept");
+    assert!(
+        old.valid_until.is_some(),
+        "predecessor closed, not overwritten"
+    );
+    assert_eq!(old.superseded_by.as_deref(), Some(listed[0].id.as_str()));
 }

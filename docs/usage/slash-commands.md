@@ -34,6 +34,16 @@
 /exit        (CLI-only) Exit terminal REPL
 ```
 
+> **Memory topics (`topic_key`)**: `/memory add` stores a plain entry. The
+> `MemoryTool` and the `memoryAdd` IPC additionally accept an optional
+> `topic_key` (e.g. `user:model-provider`): re-saving the same topic and
+> category with identical content is a no-op, and with changed content it
+> appends a new version — under `memory.write_policy=assist` with
+> `memory.temporal_enabled` on, the previous version is superseded
+> (closed) instead of sitting beside the new one. Deliverable decisions
+> and incidents always key by topic this way. Every write outcome is
+> recorded in `memory_audit.jsonl` beside `memory.jsonl`.
+
 > **`/task` subcommand arity (gateway surfaces, `CommandBridge`)**: on chat
 > gateways, the reserved words are recognized only at exact arity — `list`
 > (1 token), `status <id>` (2), `stop <id>` (≤2), and `run <desc>` (≥2);

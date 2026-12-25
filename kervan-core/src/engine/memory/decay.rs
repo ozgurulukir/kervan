@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::write::MemoryWritePolicy;
 use crate::engine::memory::MemoryEntry;
 
 /// Default decay rate per day (0.99 = 1% decay per day).
@@ -102,6 +103,14 @@ pub struct DecayConfig {
     /// so reads behave exactly as before bi-temporal fields existed.
     #[serde(default)]
     pub temporal_enabled: bool,
+
+    /// Whether model/operator topic writes supersede the previous
+    /// active entry for their topic (`assist`) or merely append
+    /// alongside it (`manual`, default). Structured sources
+    /// (deliverable decisions, incidents) always use topic semantics.
+    /// Supersede closing additionally requires `temporal_enabled`.
+    #[serde(default)]
+    pub write_policy: MemoryWritePolicy,
 }
 
 fn default_decay_rate() -> f64 {
@@ -141,6 +150,7 @@ impl Default for DecayConfig {
             prompt_char_budget: DEFAULT_PROMPT_CHAR_BUDGET,
             decision_extraction: DecisionExtractionConfig::default(),
             temporal_enabled: false,
+            write_policy: MemoryWritePolicy::default(),
         }
     }
 }
@@ -562,6 +572,7 @@ mod tests {
                 min_importance: 0.6,
             },
             temporal_enabled: true,
+            write_policy: MemoryWritePolicy::Assist,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();

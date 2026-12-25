@@ -170,6 +170,21 @@ fn apply_supersede_refuses_already_closed_successor() {
 }
 
 #[test]
+fn close_entry_repairs_half_closed_legacy_row() {
+    // A legacy row with `superseded_by` set but `valid_until` unset
+    // still reads as open; closing it stamps the instant while keeping
+    // the original successor link (first close still wins after that).
+    let now = "2026-06-01T00:00:00+00:00";
+    let mut e = entry("old1");
+    e.superseded_by = Some("new1".to_string());
+    assert!(close_entry(&mut e, "other", now));
+    assert_eq!(e.valid_until.as_deref(), Some(now));
+    assert_eq!(e.superseded_by.as_deref(), Some("new1"));
+    assert!(!close_entry(&mut e, "other", "2027-01-01T00:00:00+00:00"));
+    assert_eq!(e.valid_until.as_deref(), Some(now));
+}
+
+#[test]
 fn normalize_loaded_entry_derives_only_when_missing() {
     let mut e = entry("n1");
     e.source = "incident:db-down".to_string();

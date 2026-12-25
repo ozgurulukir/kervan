@@ -62,6 +62,8 @@ export interface MemoryEntry {
 export interface MemoryAddParams {
   content: string;
   category?: string;
+  /** Optional topic key (#1362): same topic+category dedups, and supersedes under `memory.write_policy=assist` with temporal filtering on. */
+  topic_key?: string;
 }
 
 export interface MemoryAddResult {

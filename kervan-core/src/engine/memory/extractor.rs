@@ -8,8 +8,7 @@ use std::path::Path;
 
 use crate::discovery::frontmatter::parse_lenient;
 use crate::engine::frontmatter_strict::split_closed_frontmatter;
-use crate::engine::memory::store::MemoryStore;
-use crate::engine::security::validate_memory_content;
+use crate::engine::memory::store::{MemoryError, MemoryStore};
 
 /// A parsed architectural decision record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,9 +498,9 @@ pub struct DecisionPersistSummary {
     pub extracted: usize,
     /// New memory entries created in the store.
     pub created: usize,
-    /// Existing entries updated in place. Identical-content no-ops count here
-    /// too: the store reports them as `created: false` idempotent outcomes,
-    /// which are "already up to date" from the caller's perspective.
+    /// Existing entries superseded or updated in place. Identical-content
+    /// no-ops count here too: the store reports them as `created: false`
+    /// idempotent outcomes, "already up to date" from the caller's perspective.
     pub updated: usize,
     /// Decisions dropped because `validate_memory_content` rejected them.
     pub rejected: usize,
@@ -554,17 +553,8 @@ pub async fn process_and_upsert_deliverable_decisions(
             continue;
         }
 
-        // Validate content against memory security rules before attempting persistence
-        if let Err(e) = validate_memory_content(&memory_content) {
-            crate::log_lifecycle!(
-                warn,
-                "[decision-extractor] Warning: rejected decision from '{}': {}",
-                urn,
-                e
-            );
-            summary.rejected += 1;
-            continue;
-        }
+        // No pre-validation here: the store is the single security gate
+        // and audits its rejection (#1362); `Rejected` maps below.
 
         // Sub-index source if multiple decisions exist in a single document
         let decision_source = if decisions.len() > 1 {
@@ -579,15 +569,24 @@ pub async fn process_and_upsert_deliverable_decisions(
             .await
         {
             Ok(outcome) => {
-                // `created: false` covers both the in-place content update and
-                // the identical-content no-op; the store treats the no-op as an
-                // idempotent "already up to date" outcome, so it counts under
-                // `updated` as well.
+                // `created: false` covers both the in-place content update
+                // (temporal filtering off) and the identical-content no-op;
+                // a superseding successor reports `created: true` like a
+                // fresh insert, so every extraction still reconciles.
                 if outcome.created {
                     summary.created += 1;
                 } else {
                     summary.updated += 1;
                 }
+            }
+            Err(e) if matches!(e, MemoryError::Rejected(_)) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[decision-extractor] Warning: rejected decision from '{}': {}",
+                    urn,
+                    e
+                );
+                summary.rejected += 1;
             }
             Err(e) => {
                 crate::log_lifecycle!(
