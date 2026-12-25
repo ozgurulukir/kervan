@@ -52,11 +52,39 @@ pub(super) async fn wire_mailbox_leg(
     mailbox.load_journal().await;
     mailbox.set_wake(wake_manager).await;
     if let Some(catalog) = catalog {
-        mailbox
-            .set_artifact_resolver(Arc::new(
-                crate::mesh::mailbox::CatalogArtifactResolver::new(Arc::clone(catalog)),
-            ))
-            .await;
+        let resolver: Arc<dyn crate::mesh::mailbox::ArtifactVersionResolver> = Arc::new(
+            crate::mesh::mailbox::CatalogArtifactResolver::new(Arc::clone(catalog)),
+        );
+        mailbox.set_artifact_resolver(Arc::clone(&resolver)).await;
+        // Logical-session leg (mailbox slice 2, issue #135; production
+        // wiring #1379): delivered envelopes group into correlation
+        // threads and the wake payload carries each thread's bounded
+        // rehydrated context instead of raw envelopes. The materializer
+        // runs without a CAS store in v1 — the CAS leg is built after
+        // the mailbox leg in `MeshStack::start`, so the freshness gate
+        // runs on the catalog resolver and referenced artifacts render
+        // as fresh references (content joins later via a CAS fetch).
+        let logical = Arc::new(crate::mesh::LogicalSessionManager::new(
+            Arc::new(crate::mesh::ThreadStore::new()),
+            crate::mesh::ThreadRehydrator::new(Arc::new(crate::mesh::FreshnessMaterializer::new(
+                resolver, None,
+            ))),
+        ));
+        mailbox.set_logical_sessions(Arc::clone(&logical)).await;
+        // Restart continuity: replay the restored journal's delivered
+        // envelopes into the thread store so a resumed thread still
+        // carries its earlier turns (issue #1379). Delivered-only —
+        // queued/acked mail belongs to the outbound path, not threads.
+        let delivered: Vec<crate::mesh::mailbox::MailboxEnvelope> = mailbox
+            .journal()
+            .await
+            .into_iter()
+            .filter(|e| e.event == crate::mesh::mailbox::MailboxJournalEvent::Delivered)
+            .map(|e| e.envelope)
+            .collect();
+        if !delivered.is_empty() {
+            logical.record_delivered(&delivered).await;
+        }
     }
     mailbox
 }
@@ -120,4 +148,120 @@ pub(super) fn wire_cas_leg(
         serve: cas_serve,
         max_bytes: crate::mesh::cas::CAS_MAX_TRANSFER_BYTES,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::mailbox::{MailboxEnvelope, MailboxMessageType};
+    use crate::mesh::NodeIdentity;
+
+    /// Issue #1379: production wiring must bind the logical-session leg —
+    /// a delivered envelope's wake carries rehydrated thread context, not
+    /// just raw envelopes — and the journal replay must restore earlier
+    /// turns into the thread store across a restart-shaped rebuild.
+    #[tokio::test]
+    async fn wire_mailbox_leg_binds_logical_sessions_and_replays_journal() {
+        let me = NodeIdentity::generate(Some("legs-me".to_string()));
+        let peer = NodeIdentity::generate(Some("legs-peer".to_string()));
+        let mesh_dir = tempfile::TempDir::new().expect("mesh state dir");
+        let mesh_config = MeshConfig {
+            state_dir: Some(mesh_dir.path().to_string_lossy().into_owned()),
+            ..MeshConfig::default()
+        };
+        let catalog = Arc::new(CatalogStore::new_in_memory());
+
+        // Seed phase: a first mailbox (journal store only, no logical leg)
+        // delivers one inbound envelope into the on-disk journal.
+        let seed_dir = mesh_dir.path();
+        let seed = Arc::new(crate::mesh::mailbox::AgentMailbox::new(me.clone()));
+        seed.set_journal_store(seed_dir.join("mailbox-journal.jsonl"))
+            .await;
+        let seed_env = MailboxEnvelope::new(
+            peer.node_urn.clone(),
+            me.node_urn.clone(),
+            MailboxMessageType::TaskRequest,
+            serde_json::json!({ "text": "seed turn" }),
+        )
+        .with_correlation_id("thread-1379")
+        .signed(&peer)
+        .expect("sign seed");
+        let seed_peer = crate::mesh::MeshPeer {
+            node_id: peer.node_id.clone(),
+            node_urn: peer.node_urn.clone(),
+            alias: peer.alias.clone(),
+            public_key_base64: peer.public_key_base64.clone(),
+            trust_tier: crate::mesh::TrustTier::Worker,
+            endpoints: vec!["127.0.0.1:9".to_string()],
+            first_seen_at: 1,
+            last_seen_at: 1,
+            pinned_at: 1,
+            allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
+        };
+        assert!(seed.accept_inbound(&seed_peer, &seed_env).await.accepted);
+
+        // Production wiring: the leg under test.
+        let wake_dir = tempfile::TempDir::new().expect("wake dir");
+        let wake = Arc::new(WakeManager::with_options(
+            wake_dir.path().join("wake.json"),
+            4,
+            8192,
+            16,
+            0,
+        ));
+        let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let captured_by_runner = Arc::clone(&captured);
+        wake.set_runner(Arc::new(move |prompt, _cwd| {
+            captured_by_runner.lock().unwrap().push(prompt);
+            tokio::spawn(async { "inspected".to_string() })
+        }));
+        wake.add_subscription(
+            "mesh-inbox".to_string(),
+            "mailbox.*".to_string(),
+            "Inspect the mesh inbox".to_string(),
+            None,
+            Some(0),
+            None,
+            None,
+        )
+        .await
+        .expect("subscription");
+
+        let mailbox = wire_mailbox_leg(&me, &[], &mesh_config, wake, Some(&catalog)).await;
+
+        // A second turn on the same correlation thread: its wake must
+        // carry BOTH turns as rehydrated thread context (seed replayed
+        // from the journal + the live delivery), proving the leg is
+        // bound and restart continuity works.
+        let live_env = MailboxEnvelope::new(
+            peer.node_urn.clone(),
+            me.node_urn.clone(),
+            MailboxMessageType::TaskRequest,
+            serde_json::json!({ "text": "second turn" }),
+        )
+        .with_correlation_id("thread-1379")
+        .signed(&peer)
+        .expect("sign live");
+        assert!(mailbox.accept_inbound(&seed_peer, &live_env).await.accepted);
+
+        let prompts = captured.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 1, "drain must fire exactly one wake");
+        assert!(
+            prompts[0].contains("\"threads\""),
+            "wired mailbox must fire the logical-session wake branch: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[0].contains("seed turn"),
+            "journal replay must restore the seed turn: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[0].contains("second turn"),
+            "live turn must join the thread: {}",
+            prompts[0]
+        );
+        assert_eq!(mailbox.stats().await.wakes_fired, 1);
+    }
 }
