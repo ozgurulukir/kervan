@@ -109,13 +109,16 @@ impl Drop for PendingCleanupGuard {
     }
 }
 
+/// Key for session-scoped consent approvals: `(originating_node_id, executing_node_id, tool_name)`.
+type SessionAllowlistKey = (String, String, String);
+
 /// Thread-safe coordinator managing interactive cross-node permission requests.
 #[derive(Clone)]
 pub struct DistributedConsentGate {
     pending: Arc<RwLock<HashMap<String, PendingConsentEntry>>>,
-    /// Maps `(executing_node_id, tool_name)` to the maximum approved `RiskTier`
-    /// for the session (`Critical` is never cached).
-    session_allowlist: Arc<RwLock<HashMap<(String, String), RiskTier>>>,
+    /// Maps `(originating_node_id, executing_node_id, tool_name)` to the maximum approved
+    /// `RiskTier` for the session (`Critical` is never cached).
+    session_allowlist: Arc<RwLock<HashMap<SessionAllowlistKey, RiskTier>>>,
     timeout_duration: Duration,
 }
 
@@ -135,18 +138,24 @@ impl DistributedConsentGate {
         }
     }
 
-    /// Checks if a node + tool pair has been pre-approved for the duration of the current session
-    /// at or above `risk_tier`. `Critical` risk is never auto-approved by the session allowlist.
+    /// Checks if an originating + executing node + tool triple has been pre-approved for the
+    /// duration of the current session at or above `risk_tier`. `Critical` risk is never
+    /// auto-approved by the session allowlist.
     pub async fn is_session_allowed(
         &self,
-        node_id: &str,
+        originating_node_id: &str,
+        executing_node_id: &str,
         tool_name: &str,
         risk_tier: RiskTier,
     ) -> bool {
         if risk_tier >= RiskTier::Critical {
             return false;
         }
-        let key = (node_id.to_string(), tool_name.to_string());
+        let key = (
+            originating_node_id.to_string(),
+            executing_node_id.to_string(),
+            tool_name.to_string(),
+        );
         self.session_allowlist
             .read()
             .await
@@ -172,7 +181,11 @@ impl DistributedConsentGate {
         let entry = self.pending.write().await.remove(request_id);
         if let Some((req, tx)) = entry {
             if decision == ConsentDecision::AllowSession && req.risk_tier < RiskTier::Critical {
-                let key = (req.executing_node_id.clone(), req.tool_name.clone());
+                let key = (
+                    req.originating_node_id.clone(),
+                    req.executing_node_id.clone(),
+                    req.tool_name.clone(),
+                );
                 let mut allowlist = self.session_allowlist.write().await;
                 allowlist
                     .entry(key)
@@ -206,9 +219,9 @@ impl DistributedConsentGate {
             return Ok(());
         }
 
-        // 2. Check session allowlist (scoped by risk tier; Critical never cached)
+        // 2. Check session allowlist (scoped by originating node, executing node, tool, and risk tier; Critical never cached)
         if self
-            .is_session_allowed(executing_node_id, tool_name, risk_tier)
+            .is_session_allowed(originating_node_id, executing_node_id, tool_name, risk_tier)
             .await
         {
             return Ok(());
@@ -420,17 +433,17 @@ mod tests {
             .await;
         assert!(med.is_ok());
         assert!(
-            gate.is_session_allowed("node-b", "bash", RiskTier::Medium)
+            gate.is_session_allowed("node-a", "node-b", "bash", RiskTier::Medium)
                 .await
         );
         assert!(
             !gate
-                .is_session_allowed("node-b", "bash", RiskTier::High)
+                .is_session_allowed("node-a", "node-b", "bash", RiskTier::High)
                 .await
         );
         assert!(
             !gate
-                .is_session_allowed("node-b", "bash", RiskTier::Critical)
+                .is_session_allowed("node-a", "node-b", "bash", RiskTier::Critical)
                 .await
         );
 
@@ -471,9 +484,61 @@ mod tests {
         assert!(crit.is_ok());
         assert!(
             !gate
-                .is_session_allowed("node-b", "bash", RiskTier::Critical)
+                .is_session_allowed("node-a", "node-b", "bash", RiskTier::Critical)
                 .await
         );
+    }
+
+    #[tokio::test]
+    async fn test_allow_session_scoped_by_originating_node_id() {
+        let gate = DistributedConsentGate::new(Duration::from_millis(150));
+
+        // Approve Medium with AllowSession for originating_node_id = "node-a"
+        let gate_clone = gate.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let pending = gate_clone.list_pending().await;
+            gate_clone
+                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
+                .await;
+        });
+
+        let from_a = gate
+            .check_or_request_consent(
+                "node-a",
+                "node-b",
+                "builder",
+                "bash",
+                ExecutionLocality::Local,
+                "medium op",
+                RiskTier::Medium,
+            )
+            .await;
+        assert!(from_a.is_ok());
+
+        // Same originating node is allowed without re-prompting
+        assert!(
+            gate.is_session_allowed("node-a", "node-b", "bash", RiskTier::Medium)
+                .await
+        );
+        // Different originating node is NOT allowed by node-a's session grant
+        assert!(
+            !gate
+                .is_session_allowed("node-c", "node-b", "bash", RiskTier::Medium)
+                .await
+        );
+        let from_c = gate
+            .check_or_request_consent(
+                "node-c",
+                "node-b",
+                "builder",
+                "bash",
+                ExecutionLocality::Local,
+                "medium op",
+                RiskTier::Medium,
+            )
+            .await;
+        assert!(matches!(from_c, Err(DistributedConsentError::Timeout(_))));
     }
 
     #[tokio::test]
