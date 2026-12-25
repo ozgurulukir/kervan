@@ -671,3 +671,60 @@ async fn kit_built_engine_inherits_prompt_memory_behaviour() {
         "prefetch-shown entry is prompt-shown and reinforced"
     );
 }
+
+#[tokio::test]
+async fn prompt_recall_boost_on_degraded_store_writes_nothing() {
+    // #1363 Phase A on a degraded store, through the real `from_engine`
+    // seam: the boost is dropped under the persist lock, so the
+    // operator's file stays byte-identical and no entry keeps a
+    // ranking it would lose at the next load.
+    use crate::engine::memory::MemoryEntry;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    // EISDIR seam: a directory at the memory path degrades the load.
+    std::fs::create_dir_all(&path).expect("dir at memory path");
+    let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    assert!(
+        store.degraded_reason().await.is_some(),
+        "the injected read failure must degrade the store"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    let seeded_path = seed_memory_file(dir.path());
+    assert_eq!(seeded_path, path);
+    let before = std::fs::read(&path).expect("seeded file");
+    // The degraded blind snapshot carries an entry in memory.
+    store
+        .seed_for_tests(MemoryEntry {
+            id: "filler0".to_string(),
+            content:
+                "filler record 0 alpha beta gamma delta epsilon zeta alpha beta gamma delta epsilon zeta alpha beta gamma delta epsilon zeta "
+                    .to_string(),
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: "test".to_string(),
+            importance: 0.9,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+            ..Default::default()
+        })
+        .await;
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_recall_boost: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+    let mut config = base_config();
+    config.services.memory_store = Some(Arc::clone(&store));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(prompt.contains("filler record 0"), "{prompt}");
+    assert_eq!(
+        std::fs::read(&path).expect("memory file"),
+        before,
+        "degraded store must drop the prompt-recall boost without writing"
+    );
+    for e in store.list().await {
+        assert_eq!(e.recall_count, 0, "no boost reaches a degraded snapshot");
+    }
+}

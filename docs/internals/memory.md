@@ -14,14 +14,14 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 
 ### Long-Term Memory (`memory.jsonl`)
 
-| Aspect         | Detail                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------- |
-| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`) |
-| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)            |
-| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                   |
-| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt             |
+| Aspect         | Detail                                                                                                                                                                                                                                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                        |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)                                                                                                                                                                   |
+| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
+| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt                                                                                                                                                                    |
 | **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
-| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                             |
+| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                                                                                                                                                                                    |
 
 When the daemon starts, `MemoryStore::load()` reads the global
 `~/.kervan/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
@@ -53,10 +53,16 @@ hits above the 0.5 score threshold as a separate `## Relevant memory`
 block directly before the main fragment — ids already shown in the
 fragment are excluded (no double-render), no hit above threshold renders
 no block at all, and the block has its own smaller character budget
-(1500 chars) so it cannot starve curated fragment entries.
+(1500 chars) so it cannot starve curated fragment entries. The two
+budgets are independent caps, not a shared pool: with both on, the
+combined prompt-memory worst case is the fragment budget (6000 by
+default, endpoint repeat included) plus the 1500-char prefetch cap.
 `memory.endpoint_repeat` repeats the single highest-scored shown entry
 once at the very end of the fragment, so the most important memory is
-both grouped by category and last. Active-only filtering applies to both
+both grouped by category and last; the repeat counts against the
+fragment budget — lower-ranked shown entries are dropped to make room,
+and the repeat is skipped when even the top entry alone leaves no
+room, so the header meter stays truthful. Active-only filtering applies to both
 blocks: with `memory.temporal_enabled` on, superseded entries never
 surface in the fragment or the prefetch. `MemorySearch` stays strictly
 read-only throughout — searching never boosts, archives, or otherwise

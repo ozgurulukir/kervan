@@ -896,7 +896,7 @@ impl MemoryStore {
             let mut entries = self.entries.lock().await;
             let mut changed = 0usize;
             for entry in entries.iter_mut() {
-                if ids.iter().any(|id| entry.id.starts_with(id.as_str())) {
+                if ids.contains(&entry.id) {
                     boost_on_recall(entry, config);
                     changed += 1;
                 }
