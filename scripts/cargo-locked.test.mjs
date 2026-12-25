@@ -25,10 +25,22 @@ const ENTRY_POINTS = [
   "ts-ipc/package.json",
   "deploy/windows/verify-install.ps1",
 ];
-// Hooks call cargo through a `$CARGO` path variable; the guard must see that
-// form too, or the pre-push suite can heal Cargo.lock unnoticed (#1225 review).
-const CARGO_SUBCOMMAND =
-  /\b(?:cargo|\$CARGO|\$\{CARGO\})\s+(build|check|clippy|test|fetch|run|metadata)\b/g;
+// Two forms count as an invocation: a bare `cargo <subcommand>`, and
+// `$CARGO`/`${CARGO} <subcommand>` as the hooks spell it — the form #1225 added
+// so the pre-push suite cannot heal Cargo.lock unnoticed. The second needs no
+// leading word boundary: `\b\$CARGO` can never match, because `$` is not a word
+// character, so the anchor that guards the literal `cargo` alternative silently
+// disabled that one and the hook's own calls stayed invisible. `nextest` is a
+// lock-resolving subcommand like the rest — `cargo nextest run` resolves the
+// same dependency graph as `cargo test` (#1356).
+const LOCK_RESOLVING = "build|check|clippy|test|fetch|run|metadata|nextest";
+const CARGO_SUBCOMMAND = new RegExp(
+  `(?:\\bcargo|\\$\\{?CARGO\\}?)\\s+(?:${LOCK_RESOLVING})\\b`,
+  "g",
+);
+
+/** A *quoted* `$CARGO`/`${CARGO}`: an invocation, unlike other quoted text. */
+const QUOTED_CARGO = /["'](\$\{?CARGO\}?)["']/g;
 
 /** Joins backslash continuations and drops comment lines before scanning. */
 export function logicalLines(text) {
@@ -53,8 +65,13 @@ export function logicalLines(text) {
 /** Lines that invoke a lock-resolving cargo subcommand without `--locked`. */
 export function unlocked(text) {
   return logicalLines(text).filter((line) => {
-    // Error messages quote the command they ran; those are not invocations.
-    const executable = line.replace(/"[^"]*"|'[^']*'/g, "");
+    // Error messages quote the command they ran; those are not invocations. The
+    // exception is a quoted *`$CARGO`*: `"$CARGO" test …` is how the hooks
+    // invoke cargo, and stripping that quoted segment along with the prose used
+    // to hide the pre-push suite's own cargo calls from this guard (#1356).
+    const executable = line
+      .replace(QUOTED_CARGO, "$1")
+      .replace(/"[^"]*"|'[^']*'/g, "");
     CARGO_SUBCOMMAND.lastIndex = 0;
     return (
       CARGO_SUBCOMMAND.test(executable) && !executable.includes("--locked")
@@ -87,5 +104,41 @@ describe("cargo entry points refuse lockfile drift", () => {
       ),
       ["cargo check --manifest-path kervan-core/Cargo.toml --all-features"],
     );
+  });
+
+  test("cargo nextest is a lock-resolving subcommand too (#1356)", () => {
+    // The pre-push suite runs `cargo nextest run` when nextest is installed; if
+    // the subcommand were missing from the list above, that invocation could
+    // lose `--locked` and heal Cargo.lock unnoticed.
+    assert.deepEqual(unlocked("cargo nextest run --workspace"), [
+      "cargo nextest run --workspace",
+    ]);
+    assert.deepEqual(unlocked("cargo nextest run --workspace --locked"), []);
+  });
+
+  test('a quoted "$CARGO" is an invocation, not prose (#1356)', () => {
+    // `"$CARGO" test …` is exactly how .husky/pre-push calls cargo, and the
+    // prose-stripping that removes `echo "cargo build failed"` used to remove
+    // it as well — so the guard's coverage of that file was nominal.
+    assert.deepEqual(unlocked('"$CARGO" test --workspace'), [
+      '"$CARGO" test --workspace',
+    ]);
+    assert.deepEqual(unlocked("'$CARGO' test --workspace"), [
+      "'$CARGO' test --workspace",
+    ]);
+    assert.deepEqual(unlocked('"${CARGO}" nextest run --workspace'), [
+      '"${CARGO}" nextest run --workspace',
+    ]);
+    assert.deepEqual(
+      unlocked(
+        'XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" nextest run --workspace --locked --no-fail-fast',
+      ),
+      [],
+    );
+    // Quoted prose and a bare subcommand probe are still not invocations.
+    assert.deepEqual(unlocked('echo "cargo test is the slow gate"'), []);
+    assert.deepEqual(unlocked("command -v cargo-nextest"), []);
+    assert.deepEqual(unlocked('[ -x "$HOME/.cargo/bin/cargo-nextest" ]'), []);
+    assert.deepEqual(unlocked('echo "$CARGO"'), []);
   });
 });
