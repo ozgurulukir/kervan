@@ -208,8 +208,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/prompt_memory.rs": {
-    "max": 342,
-    "reason": "prompt-memory assembly grows for #1363 review fixes: genuine-turn alignment, endpoint repeat counted in the fragment budget, one shared snapshot for fragment and prefetch (#1363)"
+    "max": 371,
+    "reason": "prompt-memory assembly grows for #1363 review fixes: genuine-turn alignment, endpoint repeat counted in the fragment budget, one shared snapshot for fragment and prefetch (#1363); project-section fragment rendering for the merged global+project prompt (#1367)"
   },
   "kervan-core/src/engine/memory/store.rs": {
     "max": 1563,
@@ -236,8 +236,8 @@
     "reason": "stat-signature cache cell replacing Option<String> instruction cache (#1143)"
   },
   "kervan-core/src/engine/query_engine/loop_config.rs": {
-    "max": 318,
-    "reason": "per-query prompt memory assembly: prefetch query derivation and prompt-shown recall boost at the from_engine seam (#1363)"
+    "max": 399,
+    "reason": "per-query prompt memory assembly: prefetch query derivation and prompt-shown recall boost at the from_engine seam (#1363); merged global+project memory prompt resolution via the registry (#1367); spawn-override cwd guard and operator-config boost parity (#1367)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1917,
@@ -404,8 +404,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1795,
-    "reason": "interactive PermissionBridge literal gains the worktree-scope fields (#1332)"
+    "max": 1797,
+    "reason": "interactive PermissionBridge literal gains the worktree-scope fields (#1332); memory registry wired into interactive services and the headless kit (#1367)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,

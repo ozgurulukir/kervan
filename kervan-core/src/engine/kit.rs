@@ -67,6 +67,10 @@ pub struct HeadlessEngineKit {
     /// Live long-term memory (re-read per query, so MemoryTool writes made
     /// by one engine reach the others without a restart).
     pub memory_store: Option<Arc<MemoryStore>>,
+    /// Daemon memory registry (#1367): prompt assembly resolves the
+    /// merged global+project fragment for an engine's cwd through it.
+    /// `None` = single-store prompt from [`Self::memory_store`] only.
+    pub memory_stores: Option<Arc<crate::engine::memory::MemoryStoreRegistry>>,
     /// Shared file read cache (warmup preloads land here too).
     pub file_cache: Option<Arc<tokio::sync::Mutex<FileCache>>>,
     /// Oversized tool-result persistence (per-daemon store).
@@ -133,6 +137,7 @@ impl HeadlessEngineKit {
             telemetry: None,
             evolution: None,
             memory_store: None,
+            memory_stores: None,
             file_cache: None,
             tool_result_store: None,
             tool_health: Arc::new(ToolHealthTracker::new()),

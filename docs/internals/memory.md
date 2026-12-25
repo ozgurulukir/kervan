@@ -19,15 +19,57 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 | **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                        |
 | **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)                                                                                                                                                                   |
 | **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
-| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt                                                                                                                                                                    |
+| **Injection**  | Stores loaded at daemon startup; the merged global+project fragment is re-rendered per query (`append_memory_prompt`, #1367) and appended to the system prompt                                                                                      |
 | **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
 | **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                                                                                                                                                                                    |
 
 When the daemon starts, `MemoryStore::load()` reads the global
-`~/.kervan/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
-block that becomes part of the `append_system_prompt` injected into every
-conversation turn. Project-level `<project>/.kervan/memory.jsonl` is supported
-by the store API but is not currently loaded into the prompt.
+`~/.kervan/memory.jsonl`, and the prompt fragment becomes part of the
+`append_system_prompt` injected into every conversation turn. Which
+stores feed that fragment depends on how the engine was built
+(`engine/query_engine/loop_config.rs`, `append_memory_prompt`):
+
+- **Interactive sessions** bind the store for their own cwd:
+  `MemoryStoreRegistry::store_for(&cwd)` in `kervan-core/src/main.rs`
+  resolves a project store when the cwd has a `.kervan/` directory and
+  folds onto the single global store otherwise (#571).
+- **Headless engines** (team sub-agents, cron, background tasks) are
+  built from `HeadlessEngineKit`, which carries the same registry
+  (`EngineServices::from_kit`), so they resolve the merged fragment for
+  their own cwd instead of the global-only default the kit used to
+  carry. Spawn-time store overrides (`team_spawn.rs`,
+  `team_spawn_and_run.rs`, `team_tool.rs`) still set
+  `kit.memory_store` — that store remains authoritative for
+  deliverable/incident writes in the team executor — and, when distinct
+  from the global store, wins as the project prompt source so writes
+  made through it during a run stay visible to later prompts in the
+  same run.
+
+**Merged global+project fragment (#1367, decision):** when the cwd
+resolves to a project store, the prompt _merges_ global and project
+entries instead of replacing global with project (the pre-#1367
+behaviour lost the global fragment entirely in project cwds). Layout,
+in `engine/memory/merged_prompt.rs`: the global fragment renders
+exactly as before — `# Long-term Memory` header with usage meter,
+`##` category groups, omitted-count note, endpoint repeat when
+enabled — followed by a `## Project memory` section with `###`
+category groups and its own omitted-count note (no endpoint repeat;
+the repeat closes the global section). Budgets: the global section
+keeps the full `memory.prompt_char_budget` (default 6000) and renders
+first, so its floor cannot be starved by project entries; the project
+allowance is 2000 chars, additionally capped by the configured global
+budget (`min(2000, prompt_char_budget)`). Both sections render under
+the one operator decay config (only the project budget and endpoint
+repeat are adjusted), so a spawn-override store carrying the default
+config cannot diverge from the parent fragment. The relevant-prefetch block
+(#1363) precedes both sections and, in merged mode, is scored across
+both stores under its one shared 1500-char budget, excluding ids
+already shown in the owning store's fragment. Prompt-shown
+reinforcement boosts each shown entry on the store that holds it.
+Registry folding is unchanged: a cwd without `.kervan/` — or one whose
+project file _is_ the global file — takes the single-store path and
+renders byte-identically to before. Only the session's own cwd project
+merges with global; other workspaces' memory is never pulled in.
 
 **Bounded prompt fragment:** the fragment does NOT dump the whole store.
 Entries are ranked by decayed importance (`importance × decay_rate^days`) and
@@ -56,7 +98,10 @@ no block at all, and the block has its own smaller character budget
 (1500 chars) so it cannot starve curated fragment entries. The two
 budgets are independent caps, not a shared pool: with both on, the
 combined prompt-memory worst case is the fragment budget (6000 by
-default, endpoint repeat included) plus the 1500-char prefetch cap.
+default, endpoint repeat included) plus the 1500-char prefetch cap —
+plus, in merged mode with a project store (#1367), the project
+allowance (`min(2000, prompt_char_budget)`, 2000 by default), for a
+9500-char worst case.
 `memory.endpoint_repeat` repeats the single highest-scored shown entry
 once at the very end of the fragment, so the most important memory is
 both grouped by category and last; the repeat counts against the
