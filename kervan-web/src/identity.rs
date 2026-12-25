@@ -12,7 +12,17 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
+
+/// Shared never-set flag so the non-cancellable wrappers reuse one code
+/// path. Private behind an accessor: a write to it would silently cancel
+/// every non-cancellable walk in the process (#1329 review).
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn never_cancelled() -> &'static AtomicBool {
+    &NEVER_CANCELLED
+}
 
 pub const STALENESS_INTERVAL: Duration = Duration::from_secs(60);
 /// Cap on files named in a staleness warning before the rest fold into a count.
@@ -63,9 +73,30 @@ pub(crate) fn newer_sources_bounded(
     max_depth: usize,
     max_entries: usize,
 ) -> Vec<PathBuf> {
+    newer_sources_bounded_cancellable(
+        src_dir,
+        started_at,
+        max_depth,
+        max_entries,
+        never_cancelled(),
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable form of [`newer_sources_bounded`] (#1329): `None` means the
+/// walk stopped early because `cancel` was set — a partial scan must not be
+/// mistaken for "nothing is newer". Checked once per directory entry so a
+/// shutdown-flagged walk stops between syscalls, not mid-`read_dir`.
+pub(crate) fn newer_sources_bounded_cancellable(
+    src_dir: &Path,
+    started_at: SystemTime,
+    max_depth: usize,
+    max_entries: usize,
+    cancel: &AtomicBool,
+) -> Option<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut visited = 0;
-    walk(
+    let completed = walk(
         src_dir,
         started_at,
         0,
@@ -73,11 +104,17 @@ pub(crate) fn newer_sources_bounded(
         max_entries,
         &mut visited,
         &mut found,
+        cancel,
     );
+    if !completed {
+        return None;
+    }
     found.sort();
-    found
+    Some(found)
 }
 
+/// Returns `false` when `cancel` aborted the walk before it finished.
+#[allow(clippy::too_many_arguments)]
 fn walk(
     dir: &Path,
     started_at: SystemTime,
@@ -86,13 +123,22 @@ fn walk(
     max_entries: usize,
     visited: &mut usize,
     found: &mut Vec<PathBuf>,
-) {
+    cancel: &AtomicBool,
+) -> bool {
+    // Check before touching the filesystem: an empty or unreadable tree must
+    // still report "cancelled", not a completed empty scan (#1329 review).
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return true;
     };
     for entry in entries.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         if *visited >= max_entries {
-            return;
+            return true;
         }
         *visited += 1;
         let path = entry.path();
@@ -100,8 +146,8 @@ fn walk(
             continue;
         };
         if kind.is_dir() {
-            if depth < max_depth {
-                walk(
+            if depth < max_depth
+                && !walk(
                     &path,
                     started_at,
                     depth + 1,
@@ -109,7 +155,10 @@ fn walk(
                     max_entries,
                     visited,
                     found,
-                );
+                    cancel,
+                )
+            {
+                return false;
             }
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
             if let Ok(true) = entry
@@ -121,6 +170,7 @@ fn walk(
             }
         }
     }
+    true
 }
 
 /// Mtime of `path`, or `None` when missing/unreadable. The staleness cause
@@ -142,44 +192,87 @@ pub(crate) fn newest_mtime_under_bounded(
     max_depth: usize,
     max_entries: usize,
 ) -> Option<SystemTime> {
+    newest_mtime_under_bounded_cancellable(dir, max_depth, max_entries, never_cancelled()).flatten()
+}
+
+/// Cancellable form of [`newest_mtime_under_bounded`] (#1329): the outer
+/// `None` means the walk was aborted by `cancel` (the scan is incomplete, so
+/// the inner "no file" answer is not trustworthy); `Some(newest)` is the
+/// completed walk's result.
+pub(crate) fn newest_mtime_under_bounded_cancellable(
+    dir: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    cancel: &AtomicBool,
+) -> Option<Option<SystemTime>> {
     let mut newest: Option<SystemTime> = None;
     let mut visited = 0;
-    fn visit(
-        dir: &Path,
-        depth: usize,
-        max_depth: usize,
-        max_entries: usize,
-        visited: &mut usize,
-        newest: &mut Option<SystemTime>,
-    ) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+    let completed = visit(
+        dir,
+        0,
+        max_depth,
+        max_entries,
+        &mut visited,
+        &mut newest,
+        cancel,
+    );
+    completed.then_some(newest)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_entries: usize,
+    visited: &mut usize,
+    newest: &mut Option<SystemTime>,
+    cancel: &AtomicBool,
+) -> bool {
+    // Check before touching the filesystem: an empty or unreadable tree must
+    // still report "cancelled", not a completed empty scan (#1329 review).
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        if *visited >= max_entries {
+            return true;
+        }
+        *visited += 1;
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
         };
-        for entry in entries.flatten() {
-            if *visited >= max_entries {
-                return;
+        if kind.is_dir() {
+            if depth < max_depth
+                && !visit(
+                    &path,
+                    depth + 1,
+                    max_depth,
+                    max_entries,
+                    visited,
+                    newest,
+                    cancel,
+                )
+            {
+                return false;
             }
-            *visited += 1;
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                if depth < max_depth {
-                    visit(&path, depth + 1, max_depth, max_entries, visited, newest);
-                }
-            } else if kind.is_file() {
-                let modified = entry.metadata().and_then(|meta| meta.modified());
-                if let Ok(modified) = modified {
-                    if newest.is_none_or(|current| modified > current) {
-                        *newest = Some(modified);
-                    }
+        } else if kind.is_file() {
+            let modified = entry.metadata().and_then(|meta| meta.modified());
+            if let Ok(modified) = modified {
+                if newest.is_none_or(|current| modified > current) {
+                    *newest = Some(modified);
                 }
             }
         }
     }
-    visit(dir, 0, max_depth, max_entries, &mut visited, &mut newest);
-    newest
+    true
 }
 
 pub use crate::staleness_watch::{

@@ -1,11 +1,15 @@
 //! `kervan-web` entry point: parse flags, log identity, bind, serve, drain.
 
 use kervan_web::{
-    auth_session, banner, cli, http_handlers::GatewayState, identity, server, shutdown,
+    auth_session, banner, cli,
+    http_handlers::GatewayState,
+    identity, server, shutdown,
+    staleness_loop::{arm_stop_on_shutdown, spawn_staleness_watch, StopSignal},
     static_serve,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -59,22 +63,32 @@ async fn main() -> ExitCode {
     if let Some(warning) = watch.check() {
         tracing::warn!("{warning}");
     }
-    tokio::spawn(watch_forever(watch));
+    // #1329: the watch loop runs on a dedicated detached OS thread (not the
+    // Tokio blocking pool) so a walk stuck on an unresponsive mount can never
+    // stall runtime drop past the drain cap. `watch_stop` wakes the thread and
+    // flags the bounded walks cooperatively.
+    let watch_stop = Arc::new(StopSignal::new());
+    if let Err(error) = spawn_staleness_watch(watch, watch_stop.clone()) {
+        tracing::warn!("[web] could not start staleness watch: {error}");
+    }
 
     let signal_listener = match shutdown::SignalListener::new() {
         Ok(listener) => listener,
         Err(error) => {
+            watch_stop.stop();
             tracing::error!("[web] could not install signal handlers: {error}");
             return ExitCode::FAILURE;
         }
     };
     let (guard, sender) = shutdown::channel();
     tokio::spawn(signal_listener.listen(sender));
+    arm_stop_on_shutdown(guard.clone(), watch_stop.clone());
 
     let listener = match tokio::net::TcpListener::bind((options.host.as_str(), options.port)).await
     {
         Ok(listener) => listener,
         Err(error) => {
+            watch_stop.stop();
             tracing::error!(
                 "[web] could not bind {}:{}: {error}",
                 options.host,
@@ -124,7 +138,7 @@ async fn main() -> ExitCode {
         .with_allowed_roots(allowed_roots);
     let connections = server::Connections::default();
     let router = server::router_with_connections(state, guard.clone(), connections.clone());
-    match server::serve_with_state(listener, guard, router, connections).await {
+    let code = match server::serve_with_state(listener, guard, router, connections).await {
         Ok(force_cap_fired) => {
             if force_cap_fired {
                 tracing::warn!(
@@ -138,29 +152,10 @@ async fn main() -> ExitCode {
             tracing::error!("[web] server stopped: {error}");
             ExitCode::FAILURE
         }
-    }
-}
-
-async fn watch_forever(mut watch: identity::StalenessWatch) {
-    let mut ticker = tokio::time::interval(identity::STALENESS_INTERVAL);
-    ticker.tick().await;
-    loop {
-        ticker.tick().await;
-        let (returned, warning) = match tokio::task::spawn_blocking(move || {
-            let warning = watch.check();
-            (watch, warning)
-        })
-        .await
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                tracing::warn!("[web] staleness watch task failed: {error}");
-                break;
-            }
-        };
-        watch = returned;
-        if let Some(warning) = warning {
-            tracing::warn!("{warning}");
-        }
-    }
+    };
+    // Deterministic stop on the main future's own path: the spawned arming
+    // task above may never be polled when the drain coincides with runtime
+    // drop, so the flag cannot rely on it alone (#1329 review P0-2).
+    watch_stop.stop();
+    code
 }

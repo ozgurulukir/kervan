@@ -41,6 +41,7 @@ pub mod session_cookie;
 pub mod session_turns;
 pub mod shutdown;
 pub mod sink;
+pub mod staleness_loop;
 pub mod staleness_watch;
 pub mod static_assets;
 pub mod static_serve;
