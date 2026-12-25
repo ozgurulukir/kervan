@@ -180,6 +180,8 @@ fn interactive_channels(
         trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         allow_skill_scripts: false,
         skill_script_dirs: None,
+        auto_grant_worktree_root: false,
+        worktree_root: None,
     };
     (PermissionChannels::new(bridge, event_tx), event_rx)
 }

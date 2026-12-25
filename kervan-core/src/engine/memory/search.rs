@@ -3,6 +3,7 @@
 //! Provides query term extraction, importance-weighted scoring,
 //! and category/incident filtering.
 
+use super::temporal;
 use super::{MemoryCategory, MemoryEntry};
 
 /// Weight of entry importance relative to the query-match ratio when scoring.
@@ -42,6 +43,10 @@ pub fn entry_score(content_lower: &str, terms: &[String], importance: f64) -> Op
 }
 
 /// Score and rank memory entries matching query and optional category filter.
+///
+/// Archive filtering only — the pre-bi-temporal behavior. Prefer
+/// [`score_entries_with_temporal`] from store-backed callers so the
+/// `memory.temporal_enabled` gate applies (#1361).
 pub fn score_entries(
     entries: &[MemoryEntry],
     query: &str,
@@ -49,14 +54,29 @@ pub fn score_entries(
     incident_only: bool,
     limit: usize,
 ) -> Vec<(f64, MemoryEntry)> {
+    score_entries_with_temporal(entries, query, category, incident_only, limit, false)
+}
+
+/// [`score_entries`] with bi-temporal filtering: when `temporal_enabled`,
+/// entries whose validity window has closed are excluded alongside
+/// archived ones. Disabled, the output is identical to [`score_entries`].
+pub fn score_entries_with_temporal(
+    entries: &[MemoryEntry],
+    query: &str,
+    category: Option<MemoryCategory>,
+    incident_only: bool,
+    limit: usize,
+    temporal_enabled: bool,
+) -> Vec<(f64, MemoryEntry)> {
     let terms = query_terms(query);
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
+    let now_iso = chrono::Utc::now().to_rfc3339();
 
     let mut scored: Vec<(f64, MemoryEntry)> = entries
         .iter()
-        .filter(|e| !e.archived)
+        .filter(|e| temporal::is_visible(e, &now_iso, temporal_enabled))
         .filter(|e| {
             if incident_only {
                 e.source.starts_with("incident:")

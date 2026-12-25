@@ -74,11 +74,15 @@ pub(crate) async fn build_team_permission_bridge(
                 .read()
                 .await
                 .headless_toolbelt_child(declared_toolbelt);
-            Some(permissions::PermissionBridge::headless(
+            let mut bridge = permissions::PermissionBridge::headless(
                 Arc::new(tokio::sync::RwLock::new(child)),
                 Arc::clone(granted_search_dirs),
                 Arc::clone(granted_write_dirs),
-            ))
+            );
+            // #1332: carry the worktree-scope knob (read once at startup, like
+            // `tool_permissions`). Inert unless team dispatch scopes an agent.
+            bridge.auto_grant_worktree_root = teams_config.auto_grant_worktree_root;
+            Some(bridge)
         }
         crate::config::TeamToolPermissions::Bypass => {
             let parent = permission_manager.read().await;
@@ -93,11 +97,13 @@ pub(crate) async fn build_team_permission_bridge(
             if let Some(root) = parent.state_root_write_protection_root() {
                 child.enable_state_root_write_protection(root.to_path_buf());
             }
-            Some(permissions::PermissionBridge::headless(
+            let mut bridge = permissions::PermissionBridge::headless(
                 Arc::new(tokio::sync::RwLock::new(child)),
                 Arc::clone(granted_search_dirs),
                 Arc::clone(granted_write_dirs),
-            ))
+            );
+            bridge.auto_grant_worktree_root = teams_config.auto_grant_worktree_root;
+            Some(bridge)
         }
     }
 }

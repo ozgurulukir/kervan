@@ -26,6 +26,11 @@ use manager::PermissionManager;
 /// `extra["permissions"]`), grown by interactive "Always allow" grants in the
 /// executor, and read by the tools themselves on every call — so grants apply
 /// to later calls without a restart.
+///
+/// A worktree-scoped headless bridge (#1332) gets its own FRESH cell
+/// (see [`PermissionBridge::for_worktree_root`]) carrying a copy of this list
+/// plus the agent's worktree root, so the grant lives exactly as long as
+/// that agent's engine and never leaks into the daemon-wide list.
 pub type GrantedSearchDirs = Arc<std::sync::RwLock<Vec<std::path::PathBuf>>>;
 
 /// Live allow-list of extra directories the FileWrite/FileEdit tools may
@@ -81,6 +86,19 @@ pub struct PermissionBridge {
     /// `None` = no cell wired (library/test callers): the allowance is
     /// inert.
     pub skill_script_dirs: Option<crate::tools::builtins::SkillScriptDirs>,
+    /// #1332: `teams.auto_grant_worktree_root` (default false), stamped from
+    /// the global config at startup by `build_team_permission_bridge`. When
+    /// true, team dispatch scopes each worktree agent's bridge to its own
+    /// worktree root via [`PermissionBridge::for_worktree_root`]. Inert on
+    /// the interactive bridge and on the `read_only` policy (no bridge).
+    pub auto_grant_worktree_root: bool,
+    /// #1332: canonical root of the worktree this headless bridge is scoped
+    /// to, set ONLY by [`PermissionBridge::for_worktree_root`]. `None` for
+    /// the daemon's interactive bridge and for every unscoped headless
+    /// bridge, so the worktree-scope allowances keyed on it can never
+    /// widen them. Also names the agent's actual scope in headless denial
+    /// messages.
+    pub worktree_root: Option<std::path::PathBuf>,
 }
 
 impl PermissionBridge {
@@ -111,8 +129,110 @@ impl PermissionBridge {
             // main) stamps the real values.
             allow_skill_scripts: false,
             skill_script_dirs: None,
+            auto_grant_worktree_root: false,
+            worktree_root: None,
         }
     }
+
+    /// Derive a headless bridge whose permission scope is the worktree at
+    /// `root` (#1332): the agent's runtime grant for its own checkout.
+    ///
+    /// The granted read/write lists are copied into **fresh cells** — the
+    /// daemon-wide `Arc`s are never mutated, so no interactive session,
+    /// sibling agent or later run inherits this root. The canonical root is
+    /// appended to BOTH lists (distinct buckets preserved: the read list
+    /// gains it for Glob/Grep/FileRead, the write list for
+    /// FileWrite/FileEdit/NotebookEdit).
+    ///
+    /// Fail closed: a root that is empty, missing, not a directory or
+    /// unresolvable is an `Err(String)` — never a lexical guess. The manager
+    /// handle is shared (so live rules and mid-session grants still apply),
+    /// `interactive` stays `false`, and `trust_scope` / skill-script settings
+    /// are carried over. Step-0 `path_deny` + state-root protection, deny
+    /// rules and explicit `always_ask_rules` stay authoritative: this
+    /// constructor only adds a boundary grant; it removes no check.
+    ///
+    /// Runtime-only: nothing here is persisted to `config.json`.
+    pub fn for_worktree_root(&self, root: &std::path::Path) -> Result<Self, String> {
+        if root.as_os_str().is_empty() {
+            return Err("worktree root is empty".to_string());
+        }
+        // One canonical spelling for the scope root, both grant lists, and
+        // the denial note: the platform helper strips Windows verbatim
+        // prefixes at the source so grants and messages match (#1354).
+        let canonical = crate::platform::canonical::canonicalize_existing_prefix(root);
+        let meta = std::fs::metadata(&canonical).map_err(|e| {
+            format!(
+                "worktree root '{}' cannot be resolved: {}",
+                root.display(),
+                e
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "worktree root '{}' is not a directory",
+                root.display()
+            ));
+        }
+        // Copy the inherited grants into fresh cells — never mutate the
+        // shared daemon-wide Arcs.
+        let copied = |dirs: &std::sync::RwLock<Vec<std::path::PathBuf>>| {
+            let mut out = dirs.read().unwrap_or_else(|e| e.into_inner()).clone();
+            if !out.iter().any(|d| d == &canonical) {
+                out.push(canonical.clone());
+            }
+            Arc::new(std::sync::RwLock::new(out))
+        };
+        let mut scoped = Self::headless(
+            Arc::clone(&self.manager),
+            copied(&self.granted_dirs),
+            copied(&self.granted_write_dirs),
+        );
+        scoped.session_id = self.session_id.clone();
+        scoped.trust_scope = self.trust_scope;
+        scoped.allow_skill_scripts = self.allow_skill_scripts;
+        scoped.skill_script_dirs = self.skill_script_dirs.clone();
+        scoped.auto_grant_worktree_root = self.auto_grant_worktree_root;
+        scoped.worktree_root = Some(canonical);
+        Ok(scoped)
+    }
+}
+
+/// #1332: the worktree root a team sub-agent's cwd should be scoped to, or
+/// `None` when the agent does not run in its own worktree.
+///
+/// Returns the CANONICAL `agent_cwd` as the root, and only when it differs
+/// from the canonical launch cwd. In team dispatch that is exactly an
+/// isolated local worktree (the one dispatch creates per agent); a remote
+/// isolated agent keeps `agent_cwd == launch_cwd` because its worktree is
+/// created on the peer host, so it returns `None` — nothing is granted and
+/// those agents keep the unscoped headless semantics.
+pub fn worktree_scope_root(
+    launch_cwd: &std::path::Path,
+    agent_cwd: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    // Same canonical spelling as `for_worktree_root`'s grants and the denial
+    // note — verbatim prefixes stripped by one helper (#1354).
+    let launch = crate::platform::canonical::canonicalize_existing_prefix(launch_cwd);
+    let agent = crate::platform::canonical::canonicalize_existing_prefix(agent_cwd);
+    (agent != launch).then_some(agent)
+}
+
+/// #1332: derive the agent's worktree-scoped bridge in place, returning the
+/// canonical root it was scoped to. A `None` permission bridge (`read_only`)
+/// is untouched and returns `Ok(None)` — never a scoped bridge. Fails closed
+/// on an unresolvable root (the inner error message is returned verbatim).
+pub fn scope_bridge_to_worktree(
+    permission: &mut Option<PermissionBridge>,
+    root: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(bridge) = permission.as_ref() else {
+        return Ok(None);
+    };
+    let scoped = bridge.for_worktree_root(root)?;
+    let canonical = scoped.worktree_root.clone();
+    *permission = Some(scoped);
+    Ok(canonical)
 }
 
 /// Write the current permission rules to ~/.kervan/config.json
@@ -145,3 +265,6 @@ pub fn persist_context_to_config_at(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod worktree_scope_tests;

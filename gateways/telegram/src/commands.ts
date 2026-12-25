@@ -96,17 +96,22 @@ export function isRegisteredCommand(text: string): boolean {
 }
 
 /**
- * True when `text` is a slash command explicitly addressed to a different bot
- * (`/model@other_bot` in a group chat). When `botUsername` is unknown, fail
- * open so single-bot chats keep working.
+ * True when `text` is a slash command explicitly addressed to another bot
+ * (`/model@other_bot` in a group chat). When this bot's own `botUsername` is
+ * unknown and the command carries an `@` suffix, fail closed: we cannot prove
+ * the mention is ours, so the command is treated as addressed elsewhere
+ * (#1331) rather than risking another bot's command being executed here.
+ * Unsuffixed commands (`/model`) are never considered "for another bot", so
+ * they keep working even when the username could not be resolved.
  */
 export function isCommandForOtherBot(
   text: string,
   botUsername: string | undefined,
 ): boolean {
-  if (!botUsername) return false;
   const mention = extractBotMention(text);
-  return mention !== null && mention !== botUsername.toLowerCase();
+  if (mention === null) return false;
+  if (!botUsername) return true;
+  return mention !== botUsername.toLowerCase();
 }
 
 export interface TelegramMenuCommand {

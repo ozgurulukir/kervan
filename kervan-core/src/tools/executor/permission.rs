@@ -117,11 +117,39 @@ pub(super) fn resolve_ask_boundary(
             ));
             AskResolution::ProceedDirectly
         }
+        // #1332: inside its own worktree a worktree-scoped headless agent
+        // owns the whole cwd, so a fall-through Ask for a built-in write tool
+        // targeting it proceeds without a prompt — the tool's own validator
+        // still confines the write to cwd + grants (path_deny and the
+        // state-root floor stay in front). Identity comes from the `Tool`
+        // instance (`is_builtin_write_path_tool`), not a name table: shell
+        // tools, MCP tools, remote proxies and alias-registered look-alikes
+        // keep failing closed, and an explicit Ask rule (`force_prompt`)
+        // always wins.
+        None if !force_prompt
+            && tool.is_builtin_write_path_tool()
+            && in_worktree_write_scope(&permission.bridge, &context.cwd) =>
+        {
+            AskResolution::ProceedDirectly
+        }
         None => AskResolution::PromptRequired {
             search_grant: None,
             write_grant: None,
         },
     }
+}
+
+/// Whether this bridge is worktree-scoped to a root that covers `cwd`
+/// (#1332). `false` for every bridge without a `worktree_root`, so the
+/// interactive session and unscoped headless bridges are unaffected.
+fn in_worktree_write_scope(
+    bridge: &crate::permissions::PermissionBridge,
+    cwd: &std::path::Path,
+) -> bool {
+    let Some(root) = bridge.worktree_root.as_deref() else {
+        return false;
+    };
+    crate::mesh::extraction::canonicalize_existing_prefix(cwd).starts_with(root)
 }
 
 /// Execute a single tool call with permission checking.

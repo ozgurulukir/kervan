@@ -56,6 +56,41 @@ async fn inherit_shares_the_live_rules_and_is_not_interactive() {
     );
 }
 
+// --- Worktree-scoped runtime grants (#1332) ---
+
+#[tokio::test]
+async fn auto_grant_knob_is_stamped_onto_inherit_and_bypass_bridges() {
+    let empty_search = permissions::GrantedSearchDirs::default();
+    let empty_write = permissions::GrantedWriteDirs::default();
+    let (_gate, manager) = build_permission_state(&KervanConfig::default()).await;
+
+    for policy in [TeamToolPermissions::Inherit, TeamToolPermissions::Bypass] {
+        let mut teams = teams_with(policy);
+        teams.auto_grant_worktree_root = false;
+        let off = build_team_permission_bridge(&teams, &manager, &empty_search, &empty_write, &[])
+            .await
+            .expect("bridge");
+        assert!(!off.auto_grant_worktree_root, "default stays off");
+
+        teams.auto_grant_worktree_root = true;
+        let on = build_team_permission_bridge(&teams, &manager, &empty_search, &empty_write, &[])
+            .await
+            .expect("bridge");
+        assert!(on.auto_grant_worktree_root, "knob stamped from config");
+        // Nothing is scoped at startup: dispatch scopes per worktree agent.
+        assert!(on.worktree_root.is_none());
+    }
+
+    // read_only never creates a bridge, whatever the knob says.
+    let mut read_only = teams_with(TeamToolPermissions::ReadOnly);
+    read_only.auto_grant_worktree_root = true;
+    assert!(
+        build_team_permission_bridge(&read_only, &manager, &empty_search, &empty_write, &[],)
+            .await
+            .is_none()
+    );
+}
+
 // --- Headless toolbelt seeding (issue #164) ---
 
 #[tokio::test]

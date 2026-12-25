@@ -4,8 +4,12 @@
 //! the length ratchet. `identity` re-exports everything here, so existing
 //! `identity::*` paths (binary, tests) keep working unchanged.
 
-use crate::identity::{iso8601, modified_at, newer_sources, newest_mtime_under};
+use crate::identity::{
+    iso8601, modified_at, never_cancelled, newer_sources_bounded_cancellable,
+    newest_mtime_under_bounded_cancellable, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
+};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 /// One detected cause of "this process no longer matches what is on disk".
@@ -73,18 +77,53 @@ pub fn detect_stale_causes(
     ui_dir: Option<&Path>,
     started_at: SystemTime,
 ) -> Vec<StaleCause> {
+    detect_stale_causes_cancellable(src_dir, exe, ui_dir, started_at, never_cancelled())
+        .unwrap_or_default()
+}
+
+/// Cancellable form of [`detect_stale_causes`] (#1329): `None` means a walk
+/// was aborted by `cancel`, so the result is incomplete and must not be
+/// reported as either stale or fresh.
+pub(crate) fn detect_stale_causes_cancellable(
+    src_dir: &Path,
+    exe: Option<&Path>,
+    ui_dir: Option<&Path>,
+    started_at: SystemTime,
+    cancel: &AtomicBool,
+) -> Option<Vec<StaleCause>> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let mut causes = Vec::new();
-    let newer = newer_sources(src_dir, started_at);
+    let newer = newer_sources_bounded_cancellable(
+        src_dir,
+        started_at,
+        MAX_WALK_DEPTH,
+        MAX_WALK_ENTRIES,
+        cancel,
+    )?;
     if !newer.is_empty() {
         causes.push(StaleCause::Sources(newer));
+    }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
     }
     if let Some(exe) = exe {
         if let Some(modified) = modified_at(exe).filter(|m| *m > started_at) {
             causes.push(StaleCause::Executable(exe.to_path_buf(), modified));
         }
     }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     if let Some(ui_dir) = ui_dir {
-        if let Some(newest) = newest_mtime_under(ui_dir) {
+        let newest = newest_mtime_under_bounded_cancellable(
+            ui_dir,
+            MAX_WALK_DEPTH,
+            MAX_WALK_ENTRIES,
+            cancel,
+        )?;
+        if let Some(newest) = newest {
             if newest > started_at {
                 causes.push(StaleCause::UiAssets {
                     dir: ui_dir.to_path_buf(),
@@ -93,7 +132,7 @@ pub fn detect_stale_causes(
             }
         }
     }
-    causes
+    Some(causes)
 }
 
 /// Boot line naming every watch root and whether it resolved, so a missing
@@ -158,12 +197,20 @@ impl StalenessWatch {
     }
 
     pub fn check(&mut self) -> Option<String> {
-        let causes = detect_stale_causes(
+        self.check_cancellable(never_cancelled())
+    }
+
+    /// Cooperative-cancel form of [`Self::check`] (#1329). A cancelled walk
+    /// returns `None` without touching the debounce signature, so the next
+    /// run re-detects from scratch rather than treating partial work as fresh.
+    pub fn check_cancellable(&mut self, cancel: &AtomicBool) -> Option<String> {
+        let causes = detect_stale_causes_cancellable(
             &self.src_dir,
             self.exe.as_deref(),
             self.ui_dir.as_deref(),
             self.started_at,
-        );
+            cancel,
+        )?;
         if causes.is_empty() {
             // Forget the last set: the same artifact can be replaced again
             // and must warn again instead of being debounced forever (#1254).

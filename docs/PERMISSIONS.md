@@ -736,6 +736,35 @@ and is read at daemon startup only. Evolution review nudges remain
 interactive-only: a headless bridge resolves tool rules but never consumes
 the user's pending review.
 
+**Worktree-scoped runtime grants (`teams.auto_grant_worktree_root`, #1332):**
+a sub-agent whose cwd is its own worktree — in team dispatch that is an
+isolated local worktree, i.e. an agent cwd that differs canonically from
+the team's launch cwd — can be given that worktree as its permission scope. Off by default; when `true` AND `tool_permissions` is
+`inherit` or `bypass`, the agent's headless bridge is derived per agent
+(`PermissionBridge::for_worktree_root`) with **fresh** grant cells holding a
+copy of the inherited lists plus the canonical worktree root in both the
+search and the write bucket. Inside that root the built-in file tools
+(`FileRead`, `FileWrite`, `FileEdit`, `Glob`, `Grep`, `NotebookEditTool`)
+run without a prompt, so a sub-agent never has to fall back to a shell for
+edits in its own checkout. The grant is per-agent and runtime-only: the
+daemon-wide grant lists and `config.json` are never modified, the
+interactive session and sibling agents gain nothing, and dropping the
+agent's engine drops the grant. Everything else still decides first: step-0
+`path_deny` (`.env`, `.git`, `.ssh`), state-root instruction/config
+protection, deny rules, explicit `always_ask_rules` (a fall-through Ask only
+proceeds inside the scope; an operator-configured ask rule still fails
+closed headless), and the tools' own `..`/symlink containment. Paths outside
+the worktree stay denied, `Bash` and other non-path mutating tools keep
+failing closed on a fall-through Ask, and `read_only` never creates a scoped
+bridge. The fall-through write allowance is keyed on the built-in `Tool`
+instance (`is_builtin_write_path_tool`), never on the tool name, so MCP
+tools, remote proxies and alias-registered look-alikes named `FileWrite`
+still fail closed; a remote-dispatched agent (its worktree lives on the
+peer host, so its local cwd stays the launch cwd) is never scoped either.
+Headless denials name the scoped root so a model knows its real
+boundary. The key is privileged for `config.set` (`confirm: true`) and is
+not project-overridable.
+
 **Scope (#1087):** the same headless bridge governs every headless engine
 built from the kit — team sub-agents, background tasks (`TaskTool`
 starts and their `on_completion` wake follow-ups), and the shared

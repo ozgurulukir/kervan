@@ -22,6 +22,7 @@ pub(super) fn entry(
         recall_count: 0,
         last_recalled_at: None,
         archived: false,
+        ..Default::default()
     }
 }
 
