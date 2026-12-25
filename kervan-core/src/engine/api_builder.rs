@@ -1089,6 +1089,8 @@ mod compact_boundary_tests {
             auto_compact_threshold_ratio: 0.7,
             sessions_dir: None,
             api_timeout_secs: 300,
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            caller_node_urn: None,
         }
     }
 

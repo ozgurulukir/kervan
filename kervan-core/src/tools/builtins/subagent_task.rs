@@ -21,10 +21,11 @@ use crate::engine::team::executor::{TeamError, TeamExecutor};
 use crate::engine::team::policy::{default_max_turns, AgentPolicy, AgentResult};
 use crate::engine::team::worktree::WorktreeManager;
 use crate::tools::trait_def::{
-    JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
+    ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
 };
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -44,6 +45,10 @@ pub struct SubagentRunSpec {
     pub max_cost_usd: Option<f64>,
     pub max_tokens: Option<u64>,
     pub timeout_secs: Option<u64>,
+    pub allowed_tools: HashSet<String>,
+    pub denied_tools: HashSet<String>,
+    pub locality: ExecutionLocality,
+    pub caller_node_urn: Option<String>,
 }
 
 /// Execution seam so the wire path is testable without an LLM backend.
@@ -63,6 +68,38 @@ pub struct ExecutorSubagentRunner {
     pub tools: Vec<Arc<dyn Tool>>,
 }
 
+/// Derive a sandbox-scoped `HeadlessEngineKit` whose `PermissionBridge`
+/// grants read/write access ONLY to `cwd` (canonicalized if possible, fallback
+/// to `cwd`), stripping any host-wide `granted_dirs` and `granted_write_dirs`
+/// (such as `~/.kervan`, OS temp, or `additional_write_dirs`).
+fn sandbox_kit_for_cwd(kit: &HeadlessEngineKit, cwd: &std::path::Path) -> HeadlessEngineKit {
+    let mut scoped_kit = kit.clone();
+    if let Some(ref bridge) = kit.permission {
+        let scoped_cwd = crate::platform::canonical::canonicalize_existing_prefix(cwd);
+        let mut scoped_bridge = bridge.clone();
+        scoped_bridge.granted_dirs = Arc::new(std::sync::RwLock::new(vec![scoped_cwd.clone()]));
+        scoped_bridge.granted_write_dirs = Arc::new(std::sync::RwLock::new(vec![scoped_cwd]));
+        scoped_bridge.interactive = false;
+        scoped_kit.permission = Some(scoped_bridge);
+    }
+    scoped_kit
+}
+
+fn parse_tool_name_set(input: &Value, key: &str) -> HashSet<String> {
+    input
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[async_trait]
 impl SubagentRunner for ExecutorSubagentRunner {
     async fn run(
@@ -71,8 +108,8 @@ impl SubagentRunner for ExecutorSubagentRunner {
         abort_rx: watch::Receiver<bool>,
     ) -> Result<AgentResult, TeamError> {
         let policy = AgentPolicy {
-            allowed_tools: Default::default(),
-            denied_tools: Default::default(),
+            allowed_tools: spec.allowed_tools,
+            denied_tools: spec.denied_tools,
             max_turns: spec.max_turns,
             max_cost_usd: spec.max_cost_usd,
             max_tokens: spec.max_tokens,
@@ -80,6 +117,7 @@ impl SubagentRunner for ExecutorSubagentRunner {
                 .timeout_secs
                 .unwrap_or_else(default_remote_timeout_secs),
         };
+        let scoped_kit = sandbox_kit_for_cwd(&self.kit, &spec.cwd);
         TeamExecutor::execute_single_agent(
             self.api_client.clone(),
             self.tools.clone(),
@@ -89,7 +127,7 @@ impl SubagentRunner for ExecutorSubagentRunner {
             abort_rx,
             Some(policy),
             spec.agent_id,
-            self.kit.clone(),
+            scoped_kit,
             spec.role,
             spec.team_task,
             spec.session_id,
@@ -98,6 +136,8 @@ impl SubagentRunner for ExecutorSubagentRunner {
             // Inbound remote dispatch runs on the executing node without the
             // caller team's ledger; budget caps ride the per-agent policy.
             None,
+            spec.locality,
+            spec.caller_node_urn,
         )
         .await
     }
@@ -244,6 +284,16 @@ impl Tool for SubagentTaskTool {
                 "timeout_secs": {
                     "type": "integer",
                     "description": "Wall-clock timeout in seconds for the executing run."
+                },
+                "allowed_tools": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional tool whitelist enforced on the executing sub-agent (empty/omitted = inherit all allowed tools)."
+                },
+                "denied_tools": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional tool blacklist enforced on the executing sub-agent (takes precedence over allowed_tools)."
                 },
                 "node_affinity": {
                     "type": "string",
@@ -416,6 +466,10 @@ impl Tool for SubagentTaskTool {
             max_cost_usd: input.get("max_cost_usd").and_then(|v| v.as_f64()),
             max_tokens: input.get("max_tokens").and_then(|v| v.as_u64()),
             timeout_secs: input.get("timeout_secs").and_then(|v| v.as_u64()),
+            allowed_tools: parse_tool_name_set(&input, "allowed_tools"),
+            denied_tools: parse_tool_name_set(&input, "denied_tools"),
+            locality: context.locality.clone(),
+            caller_node_urn: context.caller_node_urn.clone(),
         };
 
         let abort_rx = (*context.abort_signal).clone();
@@ -811,5 +865,87 @@ mod tests {
             out.data.get("deliverables").is_none(),
             "missing list = no publication signal"
         );
+    }
+
+    #[tokio::test]
+    async fn test_subagent_task_propagates_tool_policy_and_locality() {
+        let runner = Arc::new(StubRunner {
+            seen: StdMutex::new(None),
+            result: AgentResult::success("agent-1", "ok".to_string()),
+        });
+        let tool = SubagentTaskTool::with_runner(runner.clone(), None);
+        let sandbox = TempDir::new().unwrap();
+        let remote_locality = ExecutionLocality::Remote {
+            node_urn: "urn:kervan:node:worker-1".to_string(),
+            node_alias: "worker-1".to_string(),
+            owner_pubkey_hex: "deadbeef".to_string(),
+        };
+        let ctx = ToolContext {
+            cwd: sandbox.path().to_path_buf(),
+            locality: remote_locality.clone(),
+            caller_node_urn: Some("urn:kervan:node:caller-1".to_string()),
+            ..Default::default()
+        };
+        let input = serde_json::json!({
+            "agent_id": "agent-policy",
+            "prompt": "run restricted",
+            "model": "test-model",
+            "allowed_tools": ["FileRead", "Grep"],
+            "denied_tools": ["Shell"],
+        });
+        let out = tool.call(input, &ctx, &NoopProgressSender).await.unwrap();
+        assert!(!out.is_error);
+
+        let seen = runner.seen.lock().unwrap().clone().expect("runner invoked");
+        assert!(seen.allowed_tools.contains("FileRead"));
+        assert!(seen.allowed_tools.contains("Grep"));
+        assert_eq!(seen.allowed_tools.len(), 2);
+        assert!(seen.denied_tools.contains("Shell"));
+        assert_eq!(seen.denied_tools.len(), 1);
+        assert_eq!(seen.locality, remote_locality);
+        assert_eq!(
+            seen.caller_node_urn.as_deref(),
+            Some("urn:kervan:node:caller-1")
+        );
+    }
+
+    #[test]
+    fn test_sandbox_kit_for_cwd_strips_host_wide_grants() {
+        let sandbox = TempDir::new().unwrap();
+        let host_state = TempDir::new().unwrap();
+        let host_temp = TempDir::new().unwrap();
+        let manager = Arc::new(tokio::sync::RwLock::new(
+            crate::permissions::manager::PermissionManager::new(
+                crate::permissions::manager::ToolPermissionContext::default(),
+            ),
+        ));
+        let host_read = Arc::new(std::sync::RwLock::new(vec![
+            host_state.path().to_path_buf(),
+            host_temp.path().to_path_buf(),
+        ]));
+        let host_write = Arc::new(std::sync::RwLock::new(vec![
+            host_state.path().to_path_buf(),
+            host_temp.path().to_path_buf(),
+        ]));
+        let mut kit = HeadlessEngineKit::for_test();
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            manager,
+            host_read.clone(),
+            host_write.clone(),
+        ));
+
+        let scoped = sandbox_kit_for_cwd(&kit, sandbox.path());
+        let scoped_bridge = scoped.permission.expect("scoped bridge present");
+        let expected_cwd = crate::platform::canonical::canonicalize_existing_prefix(sandbox.path());
+
+        let scoped_read = scoped_bridge.granted_dirs.read().unwrap().clone();
+        let scoped_write = scoped_bridge.granted_write_dirs.read().unwrap().clone();
+        assert_eq!(scoped_read, vec![expected_cwd.clone()]);
+        assert_eq!(scoped_write, vec![expected_cwd]);
+        assert!(!scoped_bridge.interactive);
+
+        // Original host-wide grants must remain untouched.
+        assert_eq!(host_read.read().unwrap().len(), 2);
+        assert_eq!(host_write.read().unwrap().len(), 2);
     }
 }

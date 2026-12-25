@@ -172,6 +172,8 @@ mod tests {
             "session",
             "worker",
             None,
+            crate::tools::trait_def::ExecutionLocality::Local,
+            None,
         );
         let engine = crate::engine::query_engine::QueryEngine::new(config);
         assert!(!engine.is_aborted());

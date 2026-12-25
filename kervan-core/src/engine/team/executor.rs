@@ -456,7 +456,12 @@ fn subagent_engine_config(
     resolved_session_id: &str,
     role_label: &str,
     team_id_for_record: Option<String>,
+    locality: crate::tools::trait_def::ExecutionLocality,
+    caller_node_urn: Option<String>,
 ) -> QueryEngineConfig {
+    let mut services = EngineServices::from_kit(kit);
+    services.locality = locality;
+    services.caller_node_urn = caller_node_urn;
     QueryEngineConfig {
         tool_registry: None,
         cwd,
@@ -493,7 +498,7 @@ fn subagent_engine_config(
         // lets sub-agents use tools covered by the operator's allow
         // rules or bypass, while an uncovered Ask still fails closed
         // instead of prompting.
-        services: EngineServices::from_kit(kit),
+        services,
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }
@@ -2640,6 +2645,8 @@ impl TeamExecutor {
         team_id: Option<String>,
         event_tx: Option<broadcast::Sender<TeamEvent>>,
         budget: Option<&TeamBudgetGuard>,
+        locality: crate::tools::trait_def::ExecutionLocality,
+        caller_node_urn: Option<String>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -2717,6 +2724,8 @@ impl TeamExecutor {
             &resolved_session_id,
             &role_label,
             team_id_for_record,
+            locality,
+            caller_node_urn,
         );
 
         let mut engine = QueryEngine::new(config);
@@ -3851,6 +3860,8 @@ mod tests {
             Some("team-test".to_string()),
             None,
             None,
+            crate::tools::trait_def::ExecutionLocality::Local,
+            None,
         )
         .await;
 
@@ -4605,6 +4616,8 @@ mod team_budget_tests {
             "team-run-123:builder",
             "builder",
             Some("team-run-123".to_string()),
+            crate::tools::trait_def::ExecutionLocality::Local,
+            None,
         );
 
         assert_eq!(config.team_id.as_deref(), Some("team-run-123"));
@@ -4627,6 +4640,8 @@ mod team_budget_tests {
             "You are a sub-agent".to_string(),
             "solo",
             "explorer",
+            None,
+            crate::tools::trait_def::ExecutionLocality::Local,
             None,
         );
         assert!(solo.team_id.is_none());

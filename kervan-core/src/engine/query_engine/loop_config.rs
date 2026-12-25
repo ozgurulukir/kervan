@@ -58,6 +58,11 @@ pub struct EngineServices {
     /// then the project trio); tests inject a loader that never touches
     /// the real `~/.kervan/AGENTS.md`, so engine construction stays hermetic.
     pub project_instructions_loader: Option<ProjectInstructionsLoader>,
+    /// Execution locality propagated into `QueryLoopConfig` -> `ToolContext`
+    /// so nested tool calls preserve remote provenance.
+    pub locality: crate::tools::trait_def::ExecutionLocality,
+    /// Originating caller node URN when dispatched across the mesh.
+    pub caller_node_urn: Option<String>,
 }
 
 impl EngineServices {
@@ -79,6 +84,8 @@ impl EngineServices {
             permission: kit.permission.clone(),
             sessions_dir: kit.sessions_dir.clone(),
             project_instructions_loader: None,
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            caller_node_urn: None,
         }
     }
 
@@ -390,6 +397,8 @@ impl QueryLoopConfig {
             evolution: config.services.evolution.clone(),
             sessions_dir: config.services.sessions_dir.clone(),
             api_timeout_secs: config.api_timeout_secs,
+            locality: config.services.locality.clone(),
+            caller_node_urn: config.services.caller_node_urn.clone(),
         }
     }
 }

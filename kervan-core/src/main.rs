@@ -447,6 +447,8 @@ fn build_shared_engine(
             // Production loader (None seam): the state-root global layer
             // plus the project trio, loaded at construction (#1098).
             project_instructions_loader: None,
+            locality: kervan_core::tools::trait_def::ExecutionLocality::Local,
+            caller_node_urn: None,
         },
         api_timeout_secs: cfg.network.api_timeout_secs,
     })

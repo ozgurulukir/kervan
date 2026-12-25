@@ -133,6 +133,8 @@ pub async fn execute_remote_subagent(
             "max_cost_usd": policy.and_then(|p| p.max_cost_usd),
             "max_tokens": policy.and_then(|p| p.max_tokens),
             "timeout_secs": policy.map(|p| p.timeout_secs),
+            "allowed_tools": policy.map(|p| &p.allowed_tools),
+            "denied_tools": policy.map(|p| &p.denied_tools),
             "node_affinity": agent.node_affinity,
             "required_capabilities": agent.required_capabilities,
             "deliverables": deliverables,
@@ -563,8 +565,10 @@ mod tests {
             .collect();
         let expected: std::collections::BTreeSet<&str> = [
             "agent_id",
+            "allowed_tools",
             "cwd",
             "deliverables",
+            "denied_tools",
             "isolate_worktrees",
             "max_cost_usd",
             "max_tokens",
@@ -584,6 +588,83 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(keys, expected, "subagent_task wire keys must match exactly");
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_forwards_policy_tool_lists() {
+        struct CapturingDispatcher {
+            identity: NodeIdentity,
+            captured: std::sync::Mutex<Option<serde_json::Value>>,
+        }
+
+        #[async_trait::async_trait]
+        impl RemoteToolDispatcher for CapturingDispatcher {
+            async fn dispatch(
+                &self,
+                _target_node_urn: &str,
+                request: MetaToolRpcRequest,
+            ) -> Result<MetaToolRpcResponse, ToolError> {
+                *self.captured.lock().expect("capture lock") = Some(request.input);
+                let result = ToolResult {
+                    data: serde_json::json!({ "output": "ok" }),
+                    is_error: false,
+                };
+                let payload = serde_json::to_vec(&result).unwrap();
+                let attestation =
+                    ToolAttestationEnvelope::sign(&request.call_id, &self.identity, &payload)
+                        .unwrap();
+                Ok(MetaToolRpcResponse {
+                    call_id: request.call_id,
+                    result,
+                    attestation,
+                })
+            }
+        }
+
+        let identity = NodeIdentity::generate(Some("policy-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let captured = Arc::new(CapturingDispatcher {
+            identity,
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("p1", "policy test");
+        let mut policy =
+            AgentPolicy::from_team_policy(&crate::engine::team::policy::TeamPolicy::default());
+        policy.allowed_tools.insert("FileRead".to_string());
+        policy.denied_tools.insert("Shell".to_string());
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+
+        execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher: Arc::clone(&captured) as Arc<dyn RemoteToolDispatcher>,
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: Some(&policy),
+            deliverables: Vec::new(),
+            catalog: None,
+            abort_rx,
+        })
+        .await
+        .expect("signed round trip");
+
+        let input = captured
+            .captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("request captured");
+        assert_eq!(input["allowed_tools"], serde_json::json!(["FileRead"]));
+        assert_eq!(input["denied_tools"], serde_json::json!(["Shell"]));
     }
 
     #[tokio::test]
