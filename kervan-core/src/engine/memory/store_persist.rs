@@ -69,6 +69,10 @@ impl super::store::MemoryStore {
         predecessor_ids: &[String],
     ) -> Result<AddOutcome, MemoryError> {
         let now_iso = chrono::Utc::now().to_rfc3339();
+        // `supersedes` holds a single id, so with several predecessors
+        // (e.g. manual appends left two active versions) only the last
+        // is linked back; every predecessor is still closed with
+        // `superseded_by` pointing at the successor.
         if let Some(last) = predecessor_ids.last() {
             link_successor(&mut new_entry, last);
         }

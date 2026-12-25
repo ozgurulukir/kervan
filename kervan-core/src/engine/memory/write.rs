@@ -77,6 +77,30 @@ impl WriteOutcomeKind {
     }
 }
 
+/// Maximum persisted topic-key length, in chars. A topic is an
+/// identifier, not prose: the cap bounds how much one write can bloat
+/// every whole-file rewrite of `memory.jsonl`.
+pub const MAX_TOPIC_KEY_CHARS: usize = 512;
+
+/// Validate a topic key before it is persisted (#1362 review): the
+/// same memory-content scan that gates `content` (credential shapes,
+/// invisible Unicode, prompt-injection phrasing), plus a length cap
+/// and a control-character ban. A model-supplied topic must not smuggle
+/// a secret or an unbounded string into `memory.jsonl` /
+/// `memory_audit.jsonl` past the content gate.
+pub fn validate_topic_key(topic: &str) -> Result<(), String> {
+    if topic.chars().count() > MAX_TOPIC_KEY_CHARS {
+        return Err(format!(
+            "topic_key exceeds {MAX_TOPIC_KEY_CHARS} characters"
+        ));
+    }
+    if topic.chars().any(|c| c.is_control()) {
+        return Err("topic_key contains control characters".to_string());
+    }
+    crate::engine::security::validate_memory_content(topic)
+        .map_err(|e| format!("topic_key rejected by memory security scan: {e}"))
+}
+
 /// Normalize a caller-supplied topic key: surrounding whitespace is
 /// trimmed and an empty key means "no topic".
 pub fn normalize_topic_key(topic_key: Option<String>) -> Option<String> {
@@ -121,25 +145,31 @@ pub fn supersede_allowed(
     temporal_enabled && (structured || policy == MemoryWritePolicy::Assist)
 }
 
-/// Active entries a topic write competes with: same category, open
-/// validity window, not archived, and matching the topic — either by
-/// stored `topic_key`, or (structured writes only) by exact `source`.
-/// The source clause catches rows loaded before #1362 whose stored
-/// topic was derived with the deliverable sub-index stripped, and
-/// keeps distinct deliverable decisions (`:#1`, `:#2`, …) apart: each
-/// decision's full source is its write topic, so one decision never
-/// supersedes its sibling.
+/// Entries a topic write competes with: same category, not archived,
+/// matching the topic — either by stored `topic_key`, or (structured
+/// writes only) by exact `source`. The source clause catches rows
+/// loaded before #1362 whose stored topic was derived with the
+/// deliverable sub-index stripped, and keeps distinct deliverable
+/// decisions (`:#1`, `:#2`, …) apart: each decision's full source is
+/// its write topic, so one decision never supersedes its sibling.
+///
+/// With `temporal_enabled` on, only open-window entries compete. With
+/// it off, closed rows are still visible to every read path, so they
+/// compete too — the same visibility rule the legacy topicless dedup
+/// applies; otherwise re-writing content identical to a closed-but-
+/// visible entry would append a duplicate instead of no-opping.
 pub fn active_topic_candidates<'a>(
     entries: &'a [MemoryEntry],
     topic: &str,
     category: &MemoryCategory,
     structured_source: Option<&str>,
+    temporal_enabled: bool,
 ) -> Vec<&'a MemoryEntry> {
     entries
         .iter()
         .filter(|e| {
             !e.archived
-                && is_open(e)
+                && (!temporal_enabled || is_open(e))
                 && e.category == *category
                 && (e.topic_key.as_deref() == Some(topic)
                     || structured_source == Some(e.source.as_str()))

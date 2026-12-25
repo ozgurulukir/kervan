@@ -440,6 +440,47 @@ async fn test_credential_content_is_counted_as_rejected_and_persists_nothing() {
     );
 }
 
+/// The extractor no longer pre-validates: the store is the single
+/// security gate, so its audited `rejected` line is the production
+/// deliverable path's rejection record (#1362 review, B3).
+#[tokio::test]
+async fn test_extractor_rejection_lands_in_audit_trail() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    let poisoned = RFC_FIXTURE.replace(
+        "We will apply exponential decay with a configurable per-day rate.",
+        "We will hardcode the key sk-abcdef1234567890abcdef12 in the config.",
+    );
+    let summary = process_and_upsert_deliverable_decisions(
+        &poisoned,
+        "urn:kervan:artifact:rfc-summary-poisoned",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+    assert_eq!(summary.rejected, 1);
+    assert_eq!(summary.failed, 0);
+
+    let body = std::fs::read_to_string(tmp.path().join("memory_audit.jsonl"))
+        .expect("the rejection must be audited");
+    let lines: Vec<serde_json::Value> = body
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("audit line is JSON"))
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["outcome"], "rejected");
+    assert_eq!(
+        lines[0]["topic_key"],
+        "deliverable:urn:kervan:artifact:rfc-summary-poisoned"
+    );
+    assert!(lines[0].get("entry_id").is_none());
+    assert!(
+        !body.contains("sk-abcdef"),
+        "the audit trail never carries content or secrets"
+    );
+}
+
 /// Regression (grilled follow-up to the #287 provenance fix): the
 /// `kervan-team catalog extract-decisions` CLI used to mint a different
 /// provenance key than the harvest pipeline (raw catalog URN / bare

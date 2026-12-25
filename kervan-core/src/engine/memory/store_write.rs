@@ -12,8 +12,8 @@
 use super::store::{AddOutcome, MemoryCategory, MemoryEntry, MemoryError};
 use super::temporal::is_open;
 use super::write::{
-    active_topic_candidates, effective_topic_key, supersede_allowed, MemoryWritePolicy,
-    WriteOutcomeKind,
+    active_topic_candidates, effective_topic_key, supersede_allowed, validate_topic_key,
+    MemoryWritePolicy, WriteOutcomeKind,
 };
 use crate::engine::security::validate_memory_content;
 
@@ -78,7 +78,8 @@ impl super::store::MemoryStore {
     /// `memory.write_policy = assist` with `temporal_enabled` on, and
     /// appends alongside it under `manual`. No usable topic keeps the
     /// legacy append + exact-content dedup. Topic-carrying writes
-    /// refuse on a degraded store.
+    /// refuse on a degraded store, and the topic key itself must pass
+    /// the memory security scan (see `validate_topic_key`).
     pub async fn add_with_topic(
         &self,
         content: String,
@@ -103,13 +104,27 @@ impl super::store::MemoryStore {
     ) -> Result<AddOutcome, MemoryError> {
         let topic = effective_topic_key(topic_key.as_deref(), &source);
         let audit = WriteAudit::new(self, topic.clone(), &source, &category);
+        let config = self.decay_config();
+        // Validation and every audit line run inside the persist lock,
+        // so a concurrent `switch_project` cannot misfile a rejection
+        // into the wrong project's audit trail.
+        let _persist = self.persist.lock().await;
+        // The topic is persisted verbatim in `memory.jsonl` and the
+        // audit trail, so it passes the same security scan as content
+        // (plus a length/control-char cap) before anything is stored.
+        // A rejected topic is never written to the audit either.
+        if let Some(t) = &topic {
+            if let Err(reason) = validate_topic_key(t) {
+                WriteAudit::new(self, None, &source, &category)
+                    .log(WriteOutcomeKind::Rejected, None)
+                    .await;
+                return Err(MemoryError::Rejected(reason));
+            }
+        }
         if let Err(e) = validate_memory_content(&content) {
             audit.log(WriteOutcomeKind::Rejected, None).await;
             return Err(MemoryError::Rejected(e.to_string()));
         }
-
-        let config = self.decay_config();
-        let _persist = self.persist.lock().await;
 
         // A topic write promises dedup/supersede against disk; a
         // degraded store cannot see the disk, so it refuses instead
@@ -125,7 +140,13 @@ impl super::store::MemoryStore {
             let entries = self.entries.lock().await;
             match &topic {
                 Some(topic) => {
-                    let cands = active_topic_candidates(&entries, topic, &category, None);
+                    let cands = active_topic_candidates(
+                        &entries,
+                        topic,
+                        &category,
+                        None,
+                        config.temporal_enabled,
+                    );
                     let noop = cands
                         .iter()
                         .find(|e| e.content == content)

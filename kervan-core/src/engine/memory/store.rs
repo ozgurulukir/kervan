@@ -603,7 +603,7 @@ impl MemoryStore {
 
     fn parse_entries(content: &str, path: &std::path::Path) -> Vec<MemoryEntry> {
         let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen_visible = std::collections::HashSet::new();
         for (line_no, line) in content.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
@@ -614,16 +614,18 @@ impl MemoryStore {
                     // the structured source prefix in memory only — the
                     // file is not rewritten on load (#1361).
                     super::temporal::normalize_loaded_entry(&mut e);
-                    // Order-preserving dedup: an exact-content duplicate (e.g.
-                    // from the pre-store MemoryTool that appended blindly)
-                    // renders twice in every prompt; keep the first occurrence.
-                    if !seen.insert(e.content.clone()) {
+                    // Keep the first visible occurrence per content;
+                    // closed/archived history must not suppress a revert.
+                    if seen_visible.contains(&e.content) {
                         warn!(
                             "WARNING: duplicate memory entry at line {} in {} skipped",
                             line_no,
                             path.display()
                         );
                         continue;
+                    }
+                    if !e.archived && super::temporal::is_open(&e) {
+                        seen_visible.insert(e.content.clone());
                     }
                     entries.push(e);
                 }
@@ -719,15 +721,13 @@ impl MemoryStore {
     /// every whole-file rewrite would publish a snapshot that is not the
     /// operator's data — neither promise survives a store whose in-memory index
     /// cannot see what is on disk, so both refuse
-    /// ([`Self::refuse_degraded_rewrite`]). A blind append is different: writing
-    /// one more line never republishes the entries the failed load could not
-    /// read, so `add` / [`Self::add_with_importance`] keep working and the
-    /// memory added while degraded survives (#667).
+    /// ([`Self::refuse_degraded_rewrite`]). A blind append is different: it never
+    /// republishes unreadable entries, so topicless appends keep working (#667);
+    /// topic-carrying writes refuse instead (#1362).
     ///
     /// The cost of that exemption is exact-content dedup: an append cannot see
-    /// a duplicate sitting on the unreadable disk, so it adds a second line and
-    /// reports `created: true`. The duplicate is dropped at the next load, where
-    /// `parse_entries` de-duplicates by content in file order.
+    /// a duplicate on the unreadable disk, so it adds a second line, dropped at
+    /// the next load by `parse_entries`' visible-row dedup.
     pub async fn add(
         &self,
         content: String,

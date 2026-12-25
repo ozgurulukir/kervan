@@ -552,3 +552,168 @@ async fn audit_trail_records_each_outcome_without_content() {
         before
     );
 }
+
+#[tokio::test]
+async fn topic_revert_to_previous_content_survives_reload() {
+    // A→B→A on one topic: the revert successor carries the first
+    // version's content. Load-time dedup must not drop it as a
+    // duplicate of the closed first version (#1362 review, B1).
+    let (dir, store) = temp_store("memory.jsonl");
+    store.set_decay_config(config(true, MemoryWritePolicy::Assist));
+
+    let first = store
+        .add_with_topic(
+            "db port is 5433".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+    store
+        .add_with_topic(
+            "db port is 5434".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+    let reverted = store
+        .add_with_topic(
+            "db port is 5433".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reverted.kind, WriteOutcomeKind::Superseded);
+    assert_ne!(reverted.entry.id, first.entry.id);
+
+    let reloaded = MemoryStore::load_with_path(dir.path().join("memory.jsonl"));
+    // Default config (temporal off) lists the full kept history.
+    let all = reloaded.list().await;
+    assert_eq!(all.len(), 3, "closed predecessors and the revert all load");
+    assert!(all.iter().any(|e| e.id == reverted.entry.id));
+
+    reloaded.set_decay_config(config(true, MemoryWritePolicy::Assist));
+    let listed = reloaded.list().await;
+    assert_eq!(listed.len(), 1, "exactly one active version after reload");
+    assert_eq!(listed[0].id, reverted.entry.id);
+    assert_eq!(listed[0].content, "db port is 5433");
+}
+
+#[tokio::test]
+async fn topic_key_failing_security_scan_is_rejected_and_not_audited_verbatim() {
+    let (dir, store) = temp_store("memory.jsonl");
+    store.set_decay_config(config(true, MemoryWritePolicy::Assist));
+
+    // Credential-shaped topic: refused before persistence, and the
+    // audit line must not record the secret-shaped topic either.
+    let secret_topic = "sk-123456789012345678901234567890";
+    let err = store
+        .add_with_topic(
+            "perfectly benign content".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some(secret_topic.to_string()),
+        )
+        .await
+        .expect_err("a credential-shaped topic_key must be rejected");
+    assert!(matches!(err, MemoryError::Rejected(_)), "got {err:?}");
+    assert_eq!(store.list().await.len(), 0, "nothing persisted");
+
+    // Invisible-Unicode and overlong topics refuse the same way.
+    for bad in ["user:db\u{200b}port".to_string(), "t".repeat(513)] {
+        let err = store
+            .add_with_topic(
+                "perfectly benign content".to_string(),
+                MemoryCategory::Fact,
+                "auto".to_string(),
+                0.5,
+                Some(bad),
+            )
+            .await
+            .expect_err("an invalid topic_key must be rejected");
+        assert!(matches!(err, MemoryError::Rejected(_)), "got {err:?}");
+    }
+    assert_eq!(store.list().await.len(), 0);
+
+    let audit = audit_lines(&dir);
+    assert_eq!(audit.len(), 3);
+    for line in &audit {
+        assert_eq!(line["outcome"], "rejected");
+        assert!(
+            line.get("topic_key").is_none(),
+            "a rejected topic is never recorded: {line}"
+        );
+    }
+    let body = std::fs::read_to_string(dir.path().join("memory_audit.jsonl")).unwrap();
+    assert!(!body.contains("sk-1234"), "audit must not carry the secret");
+
+    // Structured writes take the same gate via their source-as-topic.
+    let err = store
+        .upsert_deliverable_decision(
+            "deliverable:sk-123456789012345678901234567890",
+            "Adopt the thing.".to_string(),
+            0.85,
+        )
+        .await
+        .expect_err("a credential-shaped structured topic must be rejected");
+    assert!(matches!(err, MemoryError::Rejected(_)), "got {err:?}");
+    assert_eq!(store.list().await.len(), 0);
+}
+
+#[tokio::test]
+async fn topic_noop_matches_closed_row_when_temporal_off() {
+    // With temporal filtering off, a closed row is still visible to
+    // reads, so rewriting its content under its topic no-ops instead
+    // of appending a duplicate (#1362 review, B4).
+    let (_dir, store) = temp_store("memory.jsonl");
+    store.set_decay_config(config(true, MemoryWritePolicy::Assist));
+    let first = store
+        .add_with_topic(
+            "db port is 5433".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+    store
+        .add_with_topic(
+            "db port is 5434".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+
+    store.set_decay_config(config(false, MemoryWritePolicy::Assist));
+    let again = store
+        .add_with_topic(
+            "db port is 5433".to_string(),
+            MemoryCategory::Fact,
+            "auto".to_string(),
+            0.5,
+            Some("user:db-port".to_string()),
+        )
+        .await
+        .unwrap();
+    assert!(!again.created, "identical to the closed-but-visible row");
+    assert_eq!(again.kind, WriteOutcomeKind::Noop);
+    assert_eq!(again.entry.id, first.entry.id);
+    assert_eq!(
+        store.list().await.len(),
+        2,
+        "temporal-off listing shows both rows, no duplicate appended"
+    );
+}

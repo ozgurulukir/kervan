@@ -11,7 +11,7 @@
 use super::store::{AddOutcome, MemoryCategory, MemoryEntry, MemoryError};
 use super::store_write::WriteAudit;
 use super::temporal::is_open;
-use super::write::{active_topic_candidates, WriteOutcomeKind};
+use super::write::{active_topic_candidates, validate_topic_key, WriteOutcomeKind};
 use crate::engine::security::validate_memory_content;
 
 impl super::store::MemoryStore {
@@ -64,13 +64,23 @@ impl super::store::MemoryStore {
     ) -> Result<AddOutcome, MemoryError> {
         let topic = Some(source.clone());
         let audit = WriteAudit::new(self, topic.clone(), &source, &category);
+        let config = self.decay_config();
+        // Validation and every audit line run inside the persist lock,
+        // so a concurrent `switch_project` cannot misfile a rejection
+        // into the wrong project's audit trail.
+        let _persist = self.persist.lock().await;
+        // The structured topic is the full `source`, persisted verbatim;
+        // it passes the same scan as operator topics before storage.
+        if let Err(reason) = validate_topic_key(&source) {
+            WriteAudit::new(self, None, &source, &category)
+                .log(WriteOutcomeKind::Rejected, None)
+                .await;
+            return Err(MemoryError::Rejected(reason));
+        }
         if let Err(e) = validate_memory_content(&content) {
             audit.log(WriteOutcomeKind::Rejected, None).await;
             return Err(MemoryError::Rejected(e.to_string()));
         }
-
-        let config = self.decay_config();
-        let _persist = self.persist.lock().await;
         if let Err(e) = self.refuse_degraded_rewrite().await {
             audit.log(WriteOutcomeKind::Rejected, None).await;
             return Err(e);
@@ -78,7 +88,13 @@ impl super::store::MemoryStore {
 
         let (noop_entry, candidates, legacy_target) = {
             let entries = self.entries.lock().await;
-            let cands = active_topic_candidates(&entries, &source, &category, Some(&source));
+            let cands = active_topic_candidates(
+                &entries,
+                &source,
+                &category,
+                Some(&source),
+                config.temporal_enabled,
+            );
             let noop = cands
                 .iter()
                 .find(|e| e.content == content)

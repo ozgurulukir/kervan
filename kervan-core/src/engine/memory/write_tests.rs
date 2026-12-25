@@ -102,7 +102,7 @@ fn active_candidates_match_topic_category_and_open_window() {
     other_topic.topic_key = Some("user:other".to_string());
 
     let entries = vec![active, wrong_category, closed, archived, other_topic];
-    let got = active_topic_candidates(&entries, "user:db-port", &MemoryCategory::Fact, None);
+    let got = active_topic_candidates(&entries, "user:db-port", &MemoryCategory::Fact, None, true);
     assert_eq!(
         got.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
         vec!["a1"],
@@ -128,6 +128,7 @@ fn active_candidates_structured_source_clause_catches_legacy_rows() {
         "deliverable:artifact:local:proj-a.md:#1",
         &MemoryCategory::Decision,
         Some("deliverable:artifact:local:proj-a.md:#1"),
+        true,
     );
     assert_eq!(
         got.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
@@ -142,6 +143,42 @@ fn active_candidates_structured_source_clause_catches_legacy_rows() {
         "deliverable:artifact:local:proj-a.md:#1",
         &MemoryCategory::Decision,
         None,
+        true,
     );
     assert!(got.is_empty());
+}
+
+#[test]
+fn active_candidates_include_closed_rows_when_temporal_off() {
+    // With temporal filtering off, closed rows are still visible to
+    // reads, so a topic rewrite identical to a closed row must no-op
+    // against it instead of appending a duplicate (#1362 review).
+    let mut closed = entry("c1", "port 5432", MemoryCategory::Fact);
+    closed.topic_key = Some("user:db-port".to_string());
+    closed.valid_until = Some("2020-01-01T00:00:00+00:00".to_string());
+    let entries = vec![closed];
+
+    let got = active_topic_candidates(&entries, "user:db-port", &MemoryCategory::Fact, None, false);
+    assert_eq!(
+        got.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["c1"],
+        "temporal off: the closed-but-visible row is a candidate"
+    );
+    let got = active_topic_candidates(&entries, "user:db-port", &MemoryCategory::Fact, None, true);
+    assert!(got.is_empty(), "temporal on: closed rows never compete");
+}
+
+#[test]
+fn validate_topic_key_applies_content_scan_and_caps() {
+    assert!(validate_topic_key("user:db-port").is_ok());
+    assert!(validate_topic_key("deliverable:artifact:local:proj-a.md:#1").is_ok());
+    // Credential-shaped topics are refused by the same scan as content.
+    assert!(validate_topic_key("sk-123456789012345678901234567890").is_err());
+    // Invisible Unicode and control characters are refused.
+    assert!(validate_topic_key("user:db\u{200b}port").is_err());
+    assert!(validate_topic_key("user:db\nport").is_err());
+    // Length cap bounds whole-file-rewrite bloat.
+    let too_long = "t".repeat(MAX_TOPIC_KEY_CHARS + 1);
+    assert!(validate_topic_key(&too_long).is_err());
+    assert!(validate_topic_key(&"t".repeat(MAX_TOPIC_KEY_CHARS)).is_ok());
 }

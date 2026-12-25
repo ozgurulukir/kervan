@@ -8,8 +8,7 @@ use std::path::Path;
 
 use crate::discovery::frontmatter::parse_lenient;
 use crate::engine::frontmatter_strict::split_closed_frontmatter;
-use crate::engine::memory::store::MemoryStore;
-use crate::engine::security::validate_memory_content;
+use crate::engine::memory::store::{MemoryError, MemoryStore};
 
 /// A parsed architectural decision record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,17 +553,8 @@ pub async fn process_and_upsert_deliverable_decisions(
             continue;
         }
 
-        // Validate content against memory security rules before attempting persistence
-        if let Err(e) = validate_memory_content(&memory_content) {
-            crate::log_lifecycle!(
-                warn,
-                "[decision-extractor] Warning: rejected decision from '{}': {}",
-                urn,
-                e
-            );
-            summary.rejected += 1;
-            continue;
-        }
+        // No pre-validation here: the store is the single security gate
+        // and audits its rejection (#1362); `Rejected` maps below.
 
         // Sub-index source if multiple decisions exist in a single document
         let decision_source = if decisions.len() > 1 {
@@ -588,6 +578,15 @@ pub async fn process_and_upsert_deliverable_decisions(
                 } else {
                     summary.updated += 1;
                 }
+            }
+            Err(e) if matches!(e, MemoryError::Rejected(_)) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[decision-extractor] Warning: rejected decision from '{}': {}",
+                    urn,
+                    e
+                );
+                summary.rejected += 1;
             }
             Err(e) => {
                 crate::log_lifecycle!(
