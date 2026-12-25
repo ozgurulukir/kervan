@@ -353,6 +353,10 @@ async fn write_outside_the_worktree_stays_denied_and_names_the_scope() {
         msg.contains(&canonical.display().to_string()),
         "the denial must name the worktree root: {msg}"
     );
+    assert!(
+        msg.contains("default write boundary"),
+        "the scope note must not claim an exhaustive grant: {msg}"
+    );
 }
 
 #[tokio::test]

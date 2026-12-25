@@ -42,11 +42,13 @@ pub(super) async fn prompt_and_resolve_ask(
         } else {
             "Cover it with an allow rule (permissions.always_allow_rules)"
         };
-        // #1332: name the agent's actual scope so a model knows where it may
-        // write without asking — the canonical worktree root, when scoped.
+        // #1332: name the agent's actual scope so a model knows the default
+        // write boundary without claiming an exhaustive grant — path deny
+        // rules, state-root protection and explicit Ask rules still apply,
+        // and allow rules can reach outside it.
         let scope_note = match permission.bridge.worktree_root.as_deref() {
             Some(root) => format!(
-                " This sub-agent is worktree-scoped to '{}': paths inside that root are granted, paths outside it are denied.",
+                " This sub-agent is worktree-scoped to '{}': that root is its default write boundary (path deny rules and explicit Ask rules still apply; paths outside it require an explicit grant).",
                 root.display()
             ),
             None => String::new(),
