@@ -125,7 +125,7 @@ impl MemoryStore {
         // cannot render the old version in one block and the new
         // version in the other.
         let entries = self.entries.lock().await.clone();
-        let fragment = fragment_from_entries(&entries, &config);
+        let fragment = fragment_from_entries(&entries, &config, FragmentSection::LongTerm);
         let prefetch = if config.relevant_prefetch {
             match query {
                 Some(q) if !q.trim().is_empty() => {
@@ -168,11 +168,37 @@ impl MemoryStore {
         config: &DecayConfig,
     ) -> Option<PromptFragment> {
         let entries = self.entries.lock().await.clone();
-        fragment_from_entries(&entries, config)
+        fragment_from_entries(&entries, config, FragmentSection::LongTerm)
+    }
+
+    /// Project-section variant (#1367): rendered under `## Project memory`
+    /// with `###` category groups, for the merged global+project fragment
+    /// in `merged_prompt.rs`. The caller passes the project allowance as
+    /// `config.prompt_char_budget`; endpoint repeat never applies here —
+    /// it closes the global section.
+    pub(crate) async fn build_project_prompt_fragment_with(
+        &self,
+        config: &DecayConfig,
+    ) -> Option<PromptFragment> {
+        let entries = self.entries.lock().await.clone();
+        fragment_from_entries(&entries, config, FragmentSection::Project)
     }
 }
 
-fn fragment_from_entries(entries: &[MemoryEntry], config: &DecayConfig) -> Option<PromptFragment> {
+/// Which prompt section a fragment renders as (#1367): the long-term
+/// section keeps the byte-identical pre-merge shape; the project section
+/// nests under the merged fragment's `## Project memory` heading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FragmentSection {
+    LongTerm,
+    Project,
+}
+
+fn fragment_from_entries(
+    entries: &[MemoryEntry],
+    config: &DecayConfig,
+    section: FragmentSection,
+) -> Option<PromptFragment> {
     // Validity filtering is config-gated: disabled, `is_visible` is
     // exactly the pre-temporal `!archived` test (#1361).
     let now_iso = chrono::Utc::now().to_rfc3339();
@@ -216,7 +242,7 @@ fn fragment_from_entries(entries: &[MemoryEntry], config: &DecayConfig) -> Optio
     // skip the repeat when even the top entry alone leaves no
     // room — the header meter below must stay truthful.
     let mut endpoint_line: Option<String> = None;
-    if config.endpoint_repeat {
+    if config.endpoint_repeat && section == FragmentSection::LongTerm {
         if let Some(top) = selected.first().copied() {
             let repeat_len = top.content.chars().count() + 2; // "- " prefix
             while selected.len() > 1 && used + repeat_len > config.prompt_char_budget {
@@ -233,7 +259,11 @@ fn fragment_from_entries(entries: &[MemoryEntry], config: &DecayConfig) -> Optio
     let shown_ids: Vec<String> = selected.iter().map(|e| e.id.clone()).collect();
 
     let mut parts = Vec::new();
-    parts.push(format!(
+    // The project section (#1367) carries no usage meter of its own: the
+    // merged fragment's global header meters the global budget, and the
+    // project allowance is a fixed documented cap (merged_prompt.rs).
+    parts.push(match section {
+        FragmentSection::LongTerm => format!(
             "# Long-term Memory [{}/{} memories · {}/{} chars]\n\n\
              The following are facts, preferences, and decisions remembered from previous conversations. \
              Use them to provide personalized responses.\n",
@@ -241,13 +271,25 @@ fn fragment_from_entries(entries: &[MemoryEntry], config: &DecayConfig) -> Optio
             ranked.len(),
             used,
             config.prompt_char_budget
-        ));
+        ),
+        FragmentSection::Project => {
+            "## Project memory\n\n\
+             The following are facts, preferences, and decisions remembered from previous \
+             conversations in this workspace.\n"
+                .to_string()
+        }
+    });
 
     // Render selected entries grouped by category, in canonical order.
+    // Project entries nest one level deeper under their section heading.
+    let (fact_t, pref_t, dec_t) = match section {
+        FragmentSection::LongTerm => ("## Facts", "## Preferences", "## Decisions"),
+        FragmentSection::Project => ("### Facts", "### Preferences", "### Decisions"),
+    };
     for (category, title) in [
-        (MemoryCategory::Fact, "## Facts"),
-        (MemoryCategory::Preference, "## Preferences"),
-        (MemoryCategory::Decision, "## Decisions"),
+        (MemoryCategory::Fact, fact_t),
+        (MemoryCategory::Preference, pref_t),
+        (MemoryCategory::Decision, dec_t),
     ] {
         let group: Vec<&&super::store::MemoryEntry> =
             selected.iter().filter(|e| e.category == category).collect();

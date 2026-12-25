@@ -36,6 +36,12 @@ pub struct EngineServices {
     pub tool_result_store: Option<Arc<crate::engine::tool_result_store::ToolResultStore>>,
     /// Long-term memory store; `None` = no memory injection.
     pub memory_store: Option<Arc<crate::engine::memory::MemoryStore>>,
+    /// Memory registry for the merged global+project prompt fragment
+    /// (#1367). When set, prompt assembly resolves global + the store
+    /// for this engine's cwd through it (a distinct `memory_store`
+    /// spawn override wins as the project source); when `None`, the
+    /// single `memory_store` above is the only prompt source.
+    pub memory_stores: Option<Arc<crate::engine::memory::MemoryStoreRegistry>>,
     /// Permission bridge for this engine. Only the daemon's interactive
     /// session carries an interactive bridge (uncovered asks prompt a
     /// human); headless bridges (teams.tool_permissions inherit/bypass)
@@ -69,6 +75,7 @@ impl EngineServices {
             file_cache: kit.file_cache.clone(),
             tool_result_store: kit.tool_result_store.clone(),
             memory_store: kit.memory_store.clone(),
+            memory_stores: kit.memory_stores.clone(),
             permission: kit.permission.clone(),
             sessions_dir: kit.sessions_dir.clone(),
             project_instructions_loader: None,
@@ -153,6 +160,90 @@ impl CachedInstructions {
     }
 }
 
+/// Append the live long-term-memory prompt blocks to `prompt` (#1363,
+/// #1367). With a registry, the merged global+project fragment is
+/// resolved for the engine cwd — a distinct `memory_store` (interactive
+/// session store or spawn-time override) wins as the project source,
+/// preserving within-run freshness for stores the caller already
+/// writes through; the registry default is the global source. Without
+/// one, the single `memory_store` is the only source, byte-identical
+/// to before. Prefetch scores against the latest genuine user message;
+/// team sub-agents built from the kit reach this same seam via
+/// `EngineServices::from_kit`.
+async fn append_memory_prompt(
+    prompt: Option<String>,
+    services: &EngineServices,
+    cwd: &std::path::Path,
+    messages: &[crate::models::message::Message],
+) -> Option<String> {
+    fn append(prompt: Option<String>, text: String) -> Option<String> {
+        match prompt {
+            Some(base) => Some(format!("{base}\n\n{text}")),
+            None => Some(text),
+        }
+    }
+    if let Some(registry) = &services.memory_stores {
+        let global = registry.default_store();
+        let project = match &services.memory_store {
+            Some(store) if !Arc::ptr_eq(store, &global) => Arc::clone(store),
+            _ => registry.store_for(cwd),
+        };
+        let query = if global.decay_config().relevant_prefetch {
+            crate::engine::memory::latest_user_query(messages)
+        } else {
+            None
+        };
+        if let Some(merged) =
+            crate::engine::memory::build_merged_prompt_memory(&global, &project, query.as_deref())
+                .await
+        {
+            let prompt = match merged.append_text {
+                Some(text) => append(prompt, text),
+                None => prompt,
+            };
+            // Reinforce prompt-shown entries (#1363), gated off by
+            // default, each on the store that holds it: `record_recall`'s
+            // debounce coalesces a burst of turns into one trailing
+            // rewrite, and a degraded store drops the boost.
+            let global_cfg = global.decay_config();
+            if global_cfg.prompt_recall_boost {
+                if !merged.global_shown_ids.is_empty() {
+                    global
+                        .record_recall(&merged.global_shown_ids, &global_cfg)
+                        .await;
+                }
+                if !merged.project_shown_ids.is_empty() {
+                    let project_cfg = project.decay_config();
+                    project
+                        .record_recall(&merged.project_shown_ids, &project_cfg)
+                        .await;
+                }
+            }
+            return prompt;
+        }
+        return prompt;
+    }
+    if let Some(store) = &services.memory_store {
+        let query = if store.decay_config().relevant_prefetch {
+            crate::engine::memory::latest_user_query(messages)
+        } else {
+            None
+        };
+        if let Some(memory) = store.build_prompt_memory(query.as_deref()).await {
+            let prompt = match memory.append_text() {
+                Some(text) => append(prompt, text),
+                None => prompt,
+            };
+            let decay_cfg = store.decay_config();
+            if decay_cfg.prompt_recall_boost && !memory.shown_ids.is_empty() {
+                store.record_recall(&memory.shown_ids, &decay_cfg).await;
+            }
+            return prompt;
+        }
+    }
+    prompt
+}
+
 /// Per-query inputs to `QueryLoopConfig::from_engine` that are not
 /// derivable from the engine at submit time (#962).
 pub struct PerQueryParams {
@@ -221,32 +312,9 @@ impl QueryLoopConfig {
             // between changes.
             append_system_prompt: {
                 let mut prompt = config.append_system_prompt.clone();
-                if let Some(store) = &config.services.memory_store {
-                    // Prefetch scores against the latest genuine user
-                    // message (#1363); team sub-agents built from the kit
-                    // reach this same seam via `EngineServices::from_kit`.
-                    let query = if store.decay_config().relevant_prefetch {
-                        crate::engine::memory::latest_user_query(&engine.messages)
-                    } else {
-                        None
-                    };
-                    if let Some(memory) = store.build_prompt_memory(query.as_deref()).await {
-                        if let Some(text) = memory.append_text() {
-                            prompt = match prompt {
-                                Some(base) => Some(format!("{base}\n\n{text}")),
-                                None => Some(text),
-                            };
-                        }
-                        // Reinforce prompt-shown entries (#1363), gated
-                        // off by default: `record_recall`'s debounce
-                        // coalesces a burst of turns into one trailing
-                        // rewrite, and a degraded store drops the boost.
-                        let decay_cfg = store.decay_config();
-                        if decay_cfg.prompt_recall_boost && !memory.shown_ids.is_empty() {
-                            store.record_recall(&memory.shown_ids, &decay_cfg).await;
-                        }
-                    }
-                }
+                prompt =
+                    append_memory_prompt(prompt, &config.services, &config.cwd, &engine.messages)
+                        .await;
                 if let Some(evolution) = &config.services.evolution {
                     // Nudges are consumed interactively only: headless
                     // engines must never steal the user's pending review.

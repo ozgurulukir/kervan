@@ -673,6 +673,133 @@ async fn kit_built_engine_inherits_prompt_memory_behaviour() {
 }
 
 #[tokio::test]
+async fn kit_built_engine_sees_merged_global_and_project_fragment() {
+    // #1367 acceptance: a kit-built engine (team sub-agent shape) whose
+    // cwd has a project `.kervan/` sees the same merged global+project
+    // fragment as the parent interactive engine bound via `store_for`;
+    // a cwd without `.kervan/` folds to the global store unchanged.
+    use crate::engine::memory::MemoryEntry;
+    fn seed_entry(path: &std::path::Path, id: &str, content: &str) {
+        let entry = MemoryEntry {
+            id: id.to_string(),
+            content: content.to_string(),
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: "test".to_string(),
+            importance: 0.9,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+            ..Default::default()
+        };
+        std::fs::write(
+            path,
+            format!("{}\n", serde_json::to_string(&entry).unwrap()),
+        )
+        .expect("seed memory file");
+    }
+    fn hermetic_services() -> EngineServices {
+        let mut services = EngineServices::default();
+        services.project_instructions_loader =
+            base_config().services.project_instructions_loader.clone();
+        services
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let global_path = dir.path().join("global.jsonl");
+    seed_entry(&global_path, "g1", "global only fact about tea");
+    let global_store = Arc::new(MemoryStore::load_with_path(global_path.clone()));
+    let registry = Arc::new(
+        crate::engine::memory::MemoryStoreRegistry::with_default_path(
+            Arc::clone(&global_store),
+            global_path,
+        ),
+    );
+
+    let project_cwd = dir.path().join("project");
+    std::fs::create_dir_all(project_cwd.join(".kervan")).expect("project .kervan");
+    seed_entry(
+        &project_cwd.join(".kervan").join("memory.jsonl"),
+        "p1",
+        "project only fact about this repo",
+    );
+
+    // Kit-built engine: registry flows through `from_kit`.
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.memory_store = Some(Arc::clone(&global_store));
+    kit.memory_stores = Some(Arc::clone(&registry));
+    let mut kit_services = EngineServices::from_kit(&kit);
+    kit_services.project_instructions_loader = hermetic_services().project_instructions_loader;
+    assert!(
+        kit_services
+            .memory_stores
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(r, &registry)),
+        "kit memory registry must flow into engine services"
+    );
+    let mut kit_config = base_config();
+    kit_config.cwd = project_cwd.clone();
+    kit_config.services = kit_services;
+    let kit_engine = QueryEngine::new(kit_config);
+    let kit_prompt = QueryLoopConfig::from_engine(&kit_engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("kit prompt");
+    assert!(
+        kit_prompt.contains("global only fact about tea"),
+        "{kit_prompt}"
+    );
+    let project_at = kit_prompt
+        .find("## Project memory")
+        .expect("project section");
+    assert!(
+        kit_prompt[project_at..].contains("project only fact about this repo"),
+        "{kit_prompt}"
+    );
+
+    // Interactive engine bound to the session store: identical prompt.
+    let mut interactive_services = hermetic_services();
+    interactive_services.memory_store = Some(registry.store_for(&project_cwd));
+    interactive_services.memory_stores = Some(Arc::clone(&registry));
+    let mut interactive_config = base_config();
+    interactive_config.cwd = project_cwd.clone();
+    interactive_config.services = interactive_services;
+    let interactive_engine = QueryEngine::new(interactive_config);
+    let interactive_prompt = QueryLoopConfig::from_engine(&interactive_engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("interactive prompt");
+    assert_eq!(kit_prompt, interactive_prompt);
+
+    // Cwd without `.kervan/`: global only, no project section.
+    let bare_cwd = dir.path().join("bare");
+    std::fs::create_dir_all(&bare_cwd).expect("bare cwd");
+    let mut bare_services = hermetic_services();
+    bare_services.memory_store = Some(Arc::clone(&global_store));
+    bare_services.memory_stores = Some(Arc::clone(&registry));
+    let mut bare_config = base_config();
+    bare_config.cwd = bare_cwd;
+    bare_config.services = bare_services;
+    let bare_engine = QueryEngine::new(bare_config);
+    let bare_prompt = QueryLoopConfig::from_engine(&bare_engine, no_budget())
+        .await
+        .append_system_prompt
+        .expect("bare prompt");
+    assert!(
+        bare_prompt.contains("global only fact about tea"),
+        "{bare_prompt}"
+    );
+    assert!(
+        !bare_prompt.contains("## Project memory"),
+        "registry folding must stay global-only: {bare_prompt}"
+    );
+    assert!(
+        !bare_prompt.contains("project only fact about this repo"),
+        "{bare_prompt}"
+    );
+}
+
+#[tokio::test]
 async fn prompt_recall_boost_on_degraded_store_writes_nothing() {
     // #1363 Phase A on a degraded store, through the real `from_engine`
     // seam: the boost is dropped under the persist lock, so the

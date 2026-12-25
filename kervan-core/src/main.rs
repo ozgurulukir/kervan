@@ -429,6 +429,7 @@ fn build_shared_engine(
             file_cache: Some(Arc::clone(&shared.file_cache)),
             tool_result_store: shared.tool_result_store.clone(),
             memory_store: Some(session_memory_store),
+            memory_stores: Some(Arc::clone(&shared.memory_stores)),
             permission: Some(PermissionBridge {
                 manager: Arc::clone(&shared.permission_manager),
                 gate: shared.permission_gate.clone(),
@@ -1430,6 +1431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         telemetry: telemetry_collector.clone(),
         evolution: Some(Arc::clone(&evolution_engine)),
         memory_store: Some(Arc::clone(&memory_store)),
+        memory_stores: Some(Arc::clone(&memory_stores)),
         file_cache: Some(Arc::clone(&file_cache)),
         tool_result_store: tool_result_store.clone(),
         tool_health: Arc::clone(&tool_health),

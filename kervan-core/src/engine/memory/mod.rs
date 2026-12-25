@@ -17,6 +17,7 @@ pub mod decay;
 pub mod extractor;
 pub mod incidents;
 pub(crate) mod journal;
+pub mod merged_prompt;
 pub mod prompt_memory;
 pub mod registry;
 pub mod search;
@@ -37,6 +38,10 @@ pub use extractor::{
     ExtractedDecision,
 };
 pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use merged_prompt::{
+    build_merged_prompt_memory, project_prompt_char_budget, MergedPromptMemory,
+    PROJECT_PROMPT_CHAR_BUDGET,
+};
 pub use prompt_memory::{
     latest_user_query, PromptFragment, PromptMemory, RelevantPrefetch,
     RELEVANT_PREFETCH_CHAR_BUDGET, RELEVANT_PREFETCH_MIN_SCORE,
