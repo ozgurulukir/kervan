@@ -48,6 +48,20 @@ done
     path
 }
 
+/// `write_fake_server` plus a line per spawn in `log`, so a test can tell how
+/// many stdio children a reconcile actually launched.
+fn write_spawn_counting_server(dir: &Path, file: &str, log: &Path, tools: &[&str]) -> PathBuf {
+    let path = write_fake_server(dir, file, tools);
+    let body = std::fs::read_to_string(&path).unwrap();
+    let body = body.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\necho $$ >> '{}'\n", log.display()),
+        1,
+    );
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
 fn server_entry(name: &str, command: &Path) -> McpServerInfo {
     McpServerInfo {
         name: name.to_string(),
@@ -478,4 +492,86 @@ async fn stopping_a_connecting_slot_reaps_its_child() {
     }
     assert!(reaped, "child {pid} outlived the slot teardown (orphaned)");
     manager.shutdown_all().await;
+}
+
+/// #1333: concurrent `config.reload` RPCs must serialize on `reconcile_lock`.
+/// Without it both reconciles snapshot the same live slot, each stop it and
+/// each install a replacement; the loser's supervisor and stdio child leak
+/// for the lifetime of the daemon and its tool bucket can republish stale.
+#[tokio::test]
+async fn concurrent_reconciles_serialize_and_spawn_one_replacement() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let first_cmd = write_fake_server(dir.path(), "first.sh", &["alpha"]);
+    let spawn_log = dir.path().join("spawns.log");
+    let second_cmd = write_spawn_counting_server(dir.path(), "second.sh", &spawn_log, &["beta"]);
+    let cfg = test_cfg();
+    let manager =
+        ConnectionManager::start_all(vec![server_entry("s", &first_cmd)], cfg.clone(), None).await;
+    let registry = ToolRegistry::new(vec![]);
+    manager.attach_registry(registry.clone());
+    assert_eq!(manager.boot_and_register().await, 1);
+    wait_for_tools(&registry, &["mcp__s__alpha"], &[]).await;
+
+    let mut changed = server_entry("s", &second_cmd);
+    changed.args = vec!["--changed".to_string()];
+    let (left, right) = tokio::join!(
+        tokio::spawn({
+            let manager = Arc::clone(&manager);
+            let spec = changed.clone();
+            let cfg = cfg.clone();
+            async move { manager.reconcile(vec![spec], cfg).await }
+        }),
+        tokio::spawn({
+            let manager = Arc::clone(&manager);
+            let spec = changed;
+            async move { manager.reconcile(vec![spec], cfg).await }
+        }),
+    );
+    let mut reports = [left.unwrap(), right.unwrap()];
+    reports.sort_by_key(|r| std::cmp::Reverse(r.restarted.len()));
+    assert_eq!(reports[0].restarted, vec!["s".to_string()]);
+    assert_eq!(reports[1].unchanged, vec!["s".to_string()]);
+    assert!(
+        reports[1].restarted.is_empty() && reports[1].started.is_empty(),
+        "the second reconcile must observe the slot installed by the first: {reports:?}"
+    );
+
+    assert_eq!(
+        manager.slots.read().await.len(),
+        1,
+        "only one slot may exist"
+    );
+    assert_eq!(settle(&manager, "s").await.state, ServerRuntimeState::Ready);
+    wait_for_tools(&registry, &["mcp__s__beta"], &["mcp__s__alpha"]).await;
+
+    // The replacement child logs its pid as its first action; wait for the
+    // write to land before counting spawns (a leaked second child would add
+    // another line).
+    let mut spawns = String::new();
+    for _ in 0..300 {
+        spawns = std::fs::read_to_string(&spawn_log).unwrap_or_default();
+        if !spawns.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pids: Vec<u32> = spawns
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect();
+    assert_eq!(
+        pids.len(),
+        1,
+        "exactly one replacement child may spawn: {spawns:?}"
+    );
+
+    manager.shutdown_all().await;
+    let pid = pids[0];
+    for _ in 0..100 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("child {pid} outlived shutdown (leaked supervisor)");
 }

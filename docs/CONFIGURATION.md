@@ -318,8 +318,10 @@ removed or disabled ones are stopped with their tool bucket withdrawn, and an
 `mcp_enabled` flip applies live (`false` stops every server). A spec that
 cannot be applied live (unsupported transport, missing command or http(s)
 url) is kept visible as `skipped` in `listMcpServers` and named in the
-reload response's `non_reloadable_ignored` — a reload never reports a silent
-clean success for it. No daemon restart is needed.
+reload response's `non_reloadable_ignored` on the reload that introduces or
+changes it — a reload never reports a silent clean success for a newly
+invalid spec (a later reload with the spec unchanged reports it `unchanged`).
+No daemon restart is needed.
 
 ```json
 {

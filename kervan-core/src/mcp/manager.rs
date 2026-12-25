@@ -132,6 +132,8 @@ impl ServerSlot {
 }
 
 pub struct ConnectionManager {
+    /// Serializes `reconcile` and `shutdown_all` against concurrent reloads (#1333).
+    pub(super) reconcile_lock: tokio::sync::Mutex<()>,
     /// `pub(super)`: read/written by the live-reload reconciler (#1333).
     pub(super) slots: RwLock<HashMap<String, Arc<ServerSlot>>>,
     /// Reset on every Ready transition so transport-failure records
@@ -170,22 +172,26 @@ pub enum McpCallError {
 }
 
 impl ConnectionManager {
+    fn new(tool_health: Option<crate::engine::tool_health::ToolHealthHandle>) -> Arc<Self> {
+        Arc::new(Self {
+            reconcile_lock: tokio::sync::Mutex::new(()),
+            slots: RwLock::new(HashMap::new()),
+            tool_health,
+            registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+
     pub(super) fn lock_registry(
         &self,
     ) -> std::sync::MutexGuard<'_, Option<crate::tools::registry::ToolRegistryHandle>> {
         self.registry.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Empty manager: for tests of components that only need the handle
-    /// (their lookups miss and surface as "unknown server").
+    /// Empty manager for tests that only need the handle (lookups miss as "unknown server").
     #[cfg(test)]
     pub(crate) fn empty() -> Arc<Self> {
-        Arc::new(Self {
-            slots: RwLock::new(HashMap::new()),
-            tool_health: None,
-            registry: std::sync::Mutex::new(None),
-            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
-        })
+        Self::new(None)
     }
 
     /// Attach the engine's live tool registry. Slot catalogs publish into it
@@ -203,12 +209,7 @@ impl ConnectionManager {
         cfg: McpLaunchConfig,
         tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
     ) -> Arc<Self> {
-        let manager = Arc::new(Self {
-            slots: RwLock::new(HashMap::new()),
-            tool_health,
-            registry: std::sync::Mutex::new(None),
-            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
-        });
+        let manager = Self::new(tool_health);
         {
             let mut slots = manager.slots.write().await;
             for spec in servers {
@@ -444,9 +445,10 @@ impl ConnectionManager {
         self.status_map().await
     }
 
-    /// Kill every live child. Must run before `std::process::exit` (drops do
-    /// not fire there, so `kill_on_drop` would not).
+    /// Kill every live child before `std::process::exit` (drops do not fire
+    /// there, so `kill_on_drop` would not); serialized against `reconcile`.
     pub async fn shutdown_all(&self) {
+        let _guard = self.reconcile_lock.lock().await;
         let slots: Vec<Arc<ServerSlot>> = self.slots.read().await.values().cloned().collect();
         for slot in slots {
             let client = slot.lock_inner().client.clone();

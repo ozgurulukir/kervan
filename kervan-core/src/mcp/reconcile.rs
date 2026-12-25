@@ -51,8 +51,15 @@ impl ConnectionManager {
         servers: Vec<McpServerInfo>,
         cfg: McpLaunchConfig,
     ) -> ReconcileReport {
-        // Dedupe by name; later entries (lower-precedence scopes are appended
-        // last by discovery) win, matching boot's last-insert-wins map.
+        // Serialize concurrent `config.reload` RPCs (and recovery reloads) so
+        // only one caller can snapshot and replace a slot at a time; otherwise
+        // the loser overwrites the winner's slot in the map without stopping
+        // its supervisor or stdio child (#1333).
+        let _guard = self.reconcile_lock.lock().await;
+
+        // Defensive dedupe by name: discovery already dedupes first-wins by
+        // lowercased name, so no duplicates reach reconcile; if any do, keep
+        // the last entry deterministically rather than inserting twice.
         let mut incoming: BTreeMap<String, McpServerInfo> = BTreeMap::new();
         for spec in servers {
             incoming.insert(spec.name.clone(), spec);
