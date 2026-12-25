@@ -165,8 +165,10 @@ mod tests {
         let me = NodeIdentity::generate(Some("legs-me".to_string()));
         let peer = NodeIdentity::generate(Some("legs-peer".to_string()));
         let mesh_dir = tempfile::TempDir::new().expect("mesh state dir");
-        let mut mesh_config = MeshConfig::default();
-        mesh_config.state_dir = Some(mesh_dir.path().to_string_lossy().into_owned());
+        let mesh_config = MeshConfig {
+            state_dir: Some(mesh_dir.path().to_string_lossy().into_owned()),
+            ..MeshConfig::default()
+        };
         let catalog = Arc::new(CatalogStore::new_in_memory());
 
         // Seed phase: a first mailbox (journal store only, no logical leg)
