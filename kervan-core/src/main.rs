@@ -439,6 +439,8 @@ fn build_shared_engine(
                 trust_scope,
                 allow_skill_scripts: cfg.trust_gate.allow_skill_scripts,
                 skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
+                auto_grant_worktree_root: false,
+                worktree_root: None,
             }),
             sessions_dir: None,
             // Production loader (None seam): the state-root global layer

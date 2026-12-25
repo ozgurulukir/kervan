@@ -4,6 +4,9 @@
 //! module with a cross-platform public API and `#[cfg]`-split internals, so
 //! callers never branch on the target OS themselves.
 //!
+//! - [`canonical`] — canonical filesystem paths in operator spelling: strips
+//!   Windows verbatim `\\?\` prefixes at the source so grants, boundary
+//!   comparisons, denial messages, and dispatch pinning agree (#1354).
 //! - [`paths`] — daemon local-socket path/name resolution (`XDG_RUNTIME_DIR`
 //!   → temp fallback on unix, `%TEMP%\kervan-sockets` + `\\.\pipe\kervan-*`
 //!   named pipes on Windows).
@@ -15,6 +18,7 @@
 //! - [`process`] — subprocess constructors that suppress console window
 //!   allocation (`CREATE_NO_WINDOW`) on Windows.
 
+pub mod canonical;
 pub mod identity;
 pub mod ipc;
 #[cfg(windows)]

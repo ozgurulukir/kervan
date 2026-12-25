@@ -71,6 +71,10 @@ impl Tool for FileWriteTool {
         out_of_cwd_target(path, cwd, BoundaryAccess::Write).map(|t| (BoundaryAccess::Write, t))
     }
 
+    fn is_builtin_write_path_tool(&self) -> bool {
+        true
+    }
+
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
         false
     }

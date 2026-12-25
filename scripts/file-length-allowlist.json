@@ -44,8 +44,8 @@
     "reason": "#910 hermetic socket seam: RAII env-pin guard + override tests replace the manual XDG save/restore blocks; the catalog-status test now pins the endpoint too, so offline coverage extends to every daemon-dialing test in this file"
   },
   "kervan-core/src/config.rs": {
-    "max": 3088,
-    "reason": "wire_secret_values: the SSOT list feeding the telemetry WireScrubber (#897)"
+    "max": 3092,
+    "reason": "TeamsConfig.auto_grant_worktree_root field for worktree-scoped team permission grants (#1332)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -396,8 +396,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1820,
-    "reason": "install the configured exact-secret scrubber on the daemon search engine (#1187)"
+    "max": 1822,
+    "reason": "interactive PermissionBridge literal gains the worktree-scope fields (#1332)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -576,8 +576,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
-    "max": 595,
-    "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
+    "max": 599,
+    "reason": "is_builtin_write_path_tool impl for the notebook write tool #1332"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 433,
@@ -624,12 +624,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2530,
-    "reason": "headless temp-scratch admission test and actionable boundary denial messages (#1082 #1087)"
+    "max": 2532,
+    "reason": "test PermissionBridge literal gains the worktree-scope fields (#1332)"
   },
   "kervan-core/src/tools/trait_def.rs": {
-    "max": 344,
-    "reason": "write-boundary remedy names the default temp scratch boundary (#1082)"
+    "max": 354,
+    "reason": "is_builtin_write_path_tool marker trait method gates the worktree-scope auto-proceed #1332"
   },
   "kervan-core/src/trust_cli.rs": {
     "max": 371,

@@ -503,6 +503,9 @@ pub struct TeamsConfig {
     /// Permission policy for team sub-agents' tool calls (see [`TeamToolPermissions`]).
     #[serde(default)]
     pub tool_permissions: TeamToolPermissions,
+    /// #1332: runtime permission grant of each sub-agent's own worktree root (see `docs/TEAMS.md`).
+    #[serde(default)]
+    pub auto_grant_worktree_root: bool,
     /// Lean sub-agent context (default true): team sub-agents receive a
     /// names-only skill list append prompt instead of the
     /// main agent's full inherited prompt, which also carries the
@@ -550,6 +553,7 @@ impl Default for TeamsConfig {
             git_author: None,
             git_merge_strategy: GitMergeStrategy::default(),
             tool_permissions: TeamToolPermissions::ReadOnly,
+            auto_grant_worktree_root: false,
             lean_subagent_context: default_true(),
             telemetry_emit: default_true(),
             max_upstream_chars: default_teams_max_upstream_chars(),

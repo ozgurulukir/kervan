@@ -84,6 +84,8 @@ async fn file_write(
         trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
         allow_skill_scripts: false,
         skill_script_dirs: None,
+        auto_grant_worktree_root: false,
+        worktree_root: None,
     };
     let channels = PermissionChannels::new(bridge, event_tx);
     let tool = FileWriteTool::new(vec![]);
