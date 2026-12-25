@@ -169,9 +169,9 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
         // *at invocation time* — the only observable proof that the hook's
         // `$HOME/.cargo/bin` fallback really extends PATH.
         name === "cargo"
-          ? `if command -v cargo-nextest >/dev/null 2>&1; then printf '%s\\n' "${REACHABLE}" >> '${log}'; else printf '%s\\n' "${ABSENT}" >> '${log}'; fi`
+          ? `if command -v cargo-nextest >/dev/null 2>&1; then printf '%s\\n' "${REACHABLE}" >> ${quote(log)}; else printf '%s\\n' "${ABSENT}" >> ${quote(log)}; fi`
           : null,
-        `printf '%s\\n' "${name} $*" >> '${log}'`,
+        `printf '%s\\n' "${name} $*" >> ${quote(log)}`,
         ...guards,
         "exit 0",
         "",
@@ -681,4 +681,22 @@ hookTest("an inherited GIT_DIR cannot commit into another repository", () => {
     "false",
     "the ambient GIT_DIR was written through",
   );
+});
+
+hookTest("a TMPDIR containing a quote does not break the shim fixture", () => {
+  // The generated shims redirect to the argv log through a POSIX single-quoted
+  // path; an unescaped `'` in TMPDIR used to break the fixture (#1358 review).
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-quote-"));
+  fixtures.push(root);
+  const quotedTmp = path.join(root, "it's here");
+  fs.mkdirSync(quotedTmp);
+  withEnv({ TMPDIR: quotedTmp }, () => {
+    const { repo, base } = repoWithBase();
+    const tip = repo.commit("rust", {
+      "kervan-core/src/thing.rs": "fn f() {}\n",
+    });
+    const { status, stdout, invocations } = repo.push(tip, base);
+    assert.equal(status, 0, stdout);
+    assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+  });
 });

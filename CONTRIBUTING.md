@@ -113,9 +113,12 @@ bash.
 
 A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
 `cargo clippy`, `rustfmt`, and `shellcheck` on staged files automatically.
-`cargo check` is not repeated there: `cargo clippy` type-checks the crate with
-the same flags, and the duplicate pass cost 29 s warm (#1356); it stays in
-`npm run check`, `verify-all` and CI. `npm run verify-all` is the superset gate:
+A staged `ts`/`tsx` file typechecks the workspace it belongs to, and the whole
+tree only when it matches no listed workspace, sits outside the repo, or is a
+`ts-ipc` file (every gateway typechecks against `kervan-ipc`). `cargo check` is
+not repeated there: `cargo clippy` type-checks the crate with the same flags,
+and the duplicate pass cost 29 s warm (#1356); it stays in `npm run check`,
+`verify-all` and CI. `npm run verify-all` is the superset gate:
 it also runs the `scripts/*.test.mjs` tooling self-tests, the file/function-length
 ratchets, the version-sync check, and shellcheck over _every_ tracked script, not
 only the staged ones.
@@ -128,10 +131,7 @@ manifests, `Makefile`, `rust-toolchain.toml`, `.nvmrc`, `CONTRIBUTING.md`,
 `lint-staged.config.js` — four of those suites are whole-tree scanners, so only a
 docs-shaped push is free),
 the `kervan-ipc` suite for TS/JS, and the Rust suite for Rust (`cargo nextest run`
-when `cargo-nextest` is installed, else `cargo test`). A staged `ts`/`tsx` file
-typechecks the workspace it belongs to, and the whole tree only when it matches no
-listed workspace, sits outside the repo, or is a `ts-ipc` file (every gateway
-typechecks against `kervan-ipc`).
+when `cargo-nextest` is installed, else `cargo test`).
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS/Windows platform smoke, and TypeScript typecheck + ESLint +

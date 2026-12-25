@@ -14,10 +14,10 @@
 #     time, and they are the checks that were missing when real failures
 #     shipped: an integration test asserting on behaviour that had moved on (a
 #     policy constant flipped from Worker to Director; a validator that started
-#     refusing the symlink the catalog itself creates). clippy and check are
-#     structurally blind to those. `npm run verify-all` is the superset gate that
-#     runs this suite and the ratchet too; the point of having them here is that
-#     they run before the push leaves the machine.
+#     refusing the symlink the catalog itself creates). clippy and static checks
+#     are structurally blind to those. `npm run verify-all` is the superset gate
+#     that runs this suite and the ratchet too; the point of having them here is
+#     that they run before the push leaves the machine.
 #
 # Deliberately NOT re-running eslint/typecheck here. They already run per staged
 # file at commit time. The self-tests are gated on the push touching their own
