@@ -94,6 +94,7 @@ async fn search_returns_ranked_matches_without_mutating_store() {
             recall_count: 0,
             last_recalled_at: None,
             archived: true,
+            ..Default::default()
         })
         .await;
 

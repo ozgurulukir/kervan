@@ -72,8 +72,9 @@ pub enum MemoryError {
     Degraded { reason: String, path: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryCategory {
+    #[default]
     #[serde(rename = "fact")]
     Fact,
     #[serde(rename = "preference")]
@@ -95,7 +96,7 @@ impl std::fmt::Display for MemoryCategory {
 /// Default importance for new memories
 const DEFAULT_IMPORTANCE: f64 = 0.5;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: String,
     pub content: String,
@@ -119,6 +120,24 @@ pub struct MemoryEntry {
     /// Archived memories are moved to a separate storage file.
     #[serde(default)]
     pub archived: bool,
+    /// Bi-temporal topic key (e.g. `deliverable:<urn>`, `incident:<key>`),
+    /// derived from `source` on load when absent; `None` for unstructured
+    /// sources (`auto`, `user`). See `temporal::derive_topic_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    /// ISO8601 start of validity; empty means `created_at`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub valid_from: String,
+    /// ISO8601 end of validity; `None` (or empty) means still active.
+    /// Set when a successor supersedes this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    /// Id of the previous entry this one supersedes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// Id of the next entry that superseded this one, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 fn default_importance() -> f64 {
@@ -578,7 +597,11 @@ impl MemoryStore {
                 continue;
             }
             match serde_json::from_str::<MemoryEntry>(line) {
-                Ok(e) => {
+                Ok(mut e) => {
+                    // Pre-temporal rows carry no topic_key: derive it from
+                    // the structured source prefix in memory only — the
+                    // file is not rewritten on load (#1361).
+                    super::temporal::normalize_loaded_entry(&mut e);
                     // Order-preserving dedup: an exact-content duplicate (e.g.
                     // from the pre-store MemoryTool that appended blindly)
                     // renders twice in every prompt; keep the first occurrence.
@@ -728,17 +751,7 @@ impl MemoryStore {
     ) -> Result<AddOutcome, MemoryError> {
         validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            content,
-            category,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source,
-            importance: importance.clamp(0.0, 1.0),
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+        let entry = MemoryEntry::new(content, category, source, importance);
 
         // Lock order: persist → entries (same as every whole-file rewrite).
         let _persist = self.persist.lock().await;
@@ -871,17 +884,12 @@ impl MemoryStore {
             });
         }
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+        let entry = MemoryEntry::new(
             content,
-            category: MemoryCategory::Decision,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source: source.to_string(),
-            importance: importance.clamp(0.0, 1.0),
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+            MemoryCategory::Decision,
+            source.to_string(),
+            importance,
+        );
 
         let serialized_line = serde_json::to_string(&entry)?;
         entries.push(entry.clone());
@@ -988,17 +996,7 @@ impl MemoryStore {
             });
         }
 
-        let entry = MemoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            content,
-            category: MemoryCategory::Fact,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source,
-            importance: 0.85,
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        };
+        let entry = MemoryEntry::new(content, MemoryCategory::Fact, source, 0.85);
 
         let serialized_line = serde_json::to_string(&entry)?;
         entries.push(entry.clone());
@@ -1041,9 +1039,17 @@ impl MemoryStore {
         }
     }
 
-    /// List all memories.
+    /// List all memories visible under the store's temporal config.
+    ///
+    /// With `memory.temporal_enabled` at its default `false` this is every
+    /// entry, exactly as before bi-temporal fields existed. When enabled,
+    /// temporally closed entries (`valid_until` in the past) are excluded;
+    /// the `archived` flag is orthogonal and never affects this listing.
+    /// This backs the memory-listing IPC, so the surface inherits the
+    /// filter without a second implementation.
     pub async fn list(&self) -> Vec<MemoryEntry> {
-        self.entries.lock().await.clone()
+        let entries = self.entries.lock().await.clone();
+        super::temporal::filter_temporally_active(entries, self.decay_config().temporal_enabled)
     }
 
     /// Search memory entries with importance-weighted scoring and optional category or incident filtering.
@@ -1055,7 +1061,14 @@ impl MemoryStore {
         limit: usize,
     ) -> Vec<(f64, MemoryEntry)> {
         let entries = self.list().await;
-        super::search::score_entries(&entries, query, category, incident_only, limit)
+        super::search::score_entries_with_temporal(
+            &entries,
+            query,
+            category,
+            incident_only,
+            limit,
+            self.decay_config().temporal_enabled,
+        )
     }
 
     /// Delete a memory by ID prefix.
@@ -1144,9 +1157,15 @@ impl MemoryStore {
     /// Config-injectable variant of [`build_prompt_fragment`] (test seam).
     pub async fn build_prompt_fragment_with(&self, config: &DecayConfig) -> Option<String> {
         let entries = self.entries.lock().await;
+        // Validity filtering is config-gated: disabled, `is_visible` is
+        // exactly the pre-temporal `!archived` test (#1361).
+        let now_iso = chrono::Utc::now().to_rfc3339();
         let candidates: Vec<&MemoryEntry> = entries
             .iter()
-            .filter(|e| !e.archived && !e.content.trim().is_empty())
+            .filter(|e| {
+                super::temporal::is_visible(e, &now_iso, config.temporal_enabled)
+                    && !e.content.trim().is_empty()
+            })
             .collect();
         if candidates.is_empty() {
             return None;
@@ -1900,3 +1919,7 @@ mod degraded_rewrite_tests;
 #[cfg(test)]
 #[path = "store_atomicity_tests.rs"]
 mod atomicity_tests;
+
+#[cfg(test)]
+#[path = "store_temporal_tests.rs"]
+mod temporal_tests;

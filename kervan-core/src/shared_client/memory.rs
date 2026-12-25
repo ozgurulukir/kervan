@@ -300,6 +300,7 @@ mod tests {
             recall_count: 0,
             last_recalled_at: None,
             archived: true,
+            ..Default::default()
         }
     }
 

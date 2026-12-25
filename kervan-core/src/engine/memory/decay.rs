@@ -95,6 +95,13 @@ pub struct DecayConfig {
     /// Default: enabled, decisions persisted with importance 0.85.
     #[serde(default)]
     pub decision_extraction: DecisionExtractionConfig,
+
+    /// Whether bi-temporal validity filtering hides superseded entries
+    /// from memory read paths (prompt fragment, search, listing).
+    /// Default: false — validity fields are persisted but not enforced,
+    /// so reads behave exactly as before bi-temporal fields existed.
+    #[serde(default)]
+    pub temporal_enabled: bool,
 }
 
 fn default_decay_rate() -> f64 {
@@ -133,6 +140,7 @@ impl Default for DecayConfig {
             cleanup_interval_hours: DEFAULT_CLEANUP_INTERVAL_HOURS,
             prompt_char_budget: DEFAULT_PROMPT_CHAR_BUDGET,
             decision_extraction: DecisionExtractionConfig::default(),
+            temporal_enabled: false,
         }
     }
 }
@@ -371,17 +379,14 @@ mod tests {
     use crate::engine::memory::store::MemoryCategory;
 
     fn create_test_memory(importance: f64) -> MemoryEntry {
-        MemoryEntry {
-            id: "test-id".to_string(),
-            content: "test content".to_string(),
-            category: MemoryCategory::Fact,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source: "test".to_string(),
+        let mut e = MemoryEntry::new(
+            "test content".to_string(),
+            MemoryCategory::Fact,
+            "test".to_string(),
             importance,
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        }
+        );
+        e.id = "test-id".to_string();
+        e
     }
 
     #[test]
@@ -507,17 +512,14 @@ mod tests {
 
     #[test]
     fn test_apply_decay_marks_for_archive() {
-        let mut memories = vec![MemoryEntry {
-            id: "old".to_string(),
-            content: "old memory".to_string(),
-            category: MemoryCategory::Fact,
-            created_at: "2020-01-01T00:00:00Z".to_string(), // Very old
-            source: "test".to_string(),
-            importance: 0.5,
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        }];
+        let mut memories = vec![MemoryEntry::new(
+            "old memory".to_string(),
+            MemoryCategory::Fact,
+            "test".to_string(),
+            0.5,
+        )];
+        memories[0].id = "old".to_string();
+        memories[0].created_at = "2020-01-01T00:00:00Z".to_string(); // Very old
         let config = DecayConfig::default();
         let to_archive = apply_decay(&mut memories, &config);
 
@@ -528,17 +530,15 @@ mod tests {
 
     #[test]
     fn test_apply_decay_skips_archived() {
-        let mut memories = vec![MemoryEntry {
-            id: "already-archived".to_string(),
-            content: "archived memory".to_string(),
-            category: MemoryCategory::Fact,
-            created_at: "2020-01-01T00:00:00Z".to_string(),
-            source: "test".to_string(),
-            importance: 0.01, // Very low
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: true, // Already archived
-        }];
+        let mut memories = vec![MemoryEntry::new(
+            "archived memory".to_string(),
+            MemoryCategory::Fact,
+            "test".to_string(),
+            0.01, // Very low
+        )];
+        memories[0].id = "already-archived".to_string();
+        memories[0].created_at = "2020-01-01T00:00:00Z".to_string();
+        memories[0].archived = true; // Already archived
         let config = DecayConfig::default();
         let to_archive = apply_decay(&mut memories, &config);
 
@@ -561,6 +561,7 @@ mod tests {
                 enabled: false,
                 min_importance: 0.6,
             },
+            temporal_enabled: true,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();

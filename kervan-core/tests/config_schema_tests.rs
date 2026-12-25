@@ -78,6 +78,7 @@ async fn test_schema_typing_full_roundtrip() {
             enabled: false,
             min_importance: 0.6,
         },
+        temporal_enabled: false,
     };
 
     let gateways_cfg = GatewaysConfig {
@@ -333,6 +334,7 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         cleanup_interval_hours: 6,
         prompt_char_budget: 4000,
         decision_extraction: DecisionExtractionConfig::default(),
+        temporal_enabled: false,
     };
     store.set_decay_config(custom_decay.clone());
 
