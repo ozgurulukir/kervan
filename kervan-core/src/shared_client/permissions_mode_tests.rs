@@ -1,7 +1,7 @@
 //! Wire-level coverage for `permissions.setMode` (#681).
 //!
 //! The parser has its own unit tests, but a tested parser is not a tested
-//! wire (`docs/WIRE-OR-REMOVE.md`): the defect this pins is the *decision*
+//! wire (`docs/policies/wire-or-remove.md`): the defect this pins is the *decision*
 //! silently substituting `Default` and reporting success. Persistence is
 //! injected, so these assert both halves — the mode does not move and config
 //! is not written — without touching a socket or the real `~/.kervan`.

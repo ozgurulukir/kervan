@@ -503,7 +503,7 @@ pub struct TeamsConfig {
     /// Permission policy for team sub-agents' tool calls (see [`TeamToolPermissions`]).
     #[serde(default)]
     pub tool_permissions: TeamToolPermissions,
-    /// #1332: runtime permission grant of each sub-agent's own worktree root (see `docs/TEAMS.md`).
+    /// #1332: runtime permission grant of each sub-agent's own worktree root (see `docs/teams/README.md`).
     #[serde(default)]
     pub auto_grant_worktree_root: bool,
     /// Lean sub-agent context (default true): team sub-agents receive a

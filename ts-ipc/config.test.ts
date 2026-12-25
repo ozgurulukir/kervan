@@ -101,7 +101,7 @@ test("loadConfig strict mode throws on corrupt JSON for overwrite guards (#554)"
 
 test("createDefaultConfig defaults match the daemon's authoritative config values", () => {
   const cfg = createDefaultConfig();
-  // The daemon owns these knobs (config.rs / docs/CONFIGURATION.md). Persisting
+  // The daemon owns these knobs (config.rs / docs/configuration/README.md). Persisting
   // a smaller value here would silently tighten its caps on the next load.
   assert.equal(cfg.tool_output_threshold_chars, 200_000);
   assert.equal(cfg.project_instructions_max_total_bytes, 16 * 1024);

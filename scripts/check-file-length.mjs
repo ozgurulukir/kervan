@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// File-length ratchet — policy: docs/FILE-LENGTH.md
+// File-length ratchet — policy: docs/policies/file-length.md
 //
 // Every tracked production source file (*.rs, *.ts, *.tsx, *.js, *.mjs,
 // *.cjs, *.sh, *.ps1 — excluding *.test.*, *_tests.rs / tests.rs companions,
@@ -485,7 +485,7 @@ export const USAGE = `Usage:
   node scripts/check-file-length.mjs --override <path> --reason "<why> (#NNN)"
   node scripts/check-file-length.mjs --raise-budget <n> --reason "<why> (#NNN)"
 
-Policy: docs/FILE-LENGTH.md`;
+Policy: docs/policies/file-length.md`;
 
 // ---------------------------------------------------------------------------
 // Filesystem plumbing (injectable so tests never touch the real baseline)
@@ -870,7 +870,7 @@ export function runCli(argv = [], options = {}) {
     if (failures.length > 0) {
       lines.push("File-length check failed:");
       for (const f of failures) lines.push(formatFailure(f));
-      lines.push("", "Policy and the escape hatches: docs/FILE-LENGTH.md");
+      lines.push("", "Policy and the escape hatches: docs/policies/file-length.md");
     }
     if (!status.ok) {
       if (lines.length > 0) lines.push("");
@@ -888,7 +888,7 @@ export function runCli(argv = [], options = {}) {
   if (legacy.length > 0)
     stdout.push(
       `note: ${legacy.length} allowlist ${legacy.length === 1 ? "entry is" : "entries are"} still ` +
-        `on the legacy plain-number shape — no reason recorded (docs/FILE-LENGTH.md).`,
+        `on the legacy plain-number shape — no reason recorded (docs/policies/file-length.md).`,
     );
   const stale = staleEntries({ allowlist, sourceFiles, maxLines: MAX_LINES });
   if (stale.length > 0) {

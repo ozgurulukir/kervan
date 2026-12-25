@@ -174,7 +174,7 @@ export function toConnectPath(socketPath: string): string {
  * `KERVAN_SOCKET_DIR` is deliberately **not** honored here: the Rust daemon
  * that binds this socket keeps the Linux fixed path `$XDG_RUNTIME_DIR`-rooted
  * regardless of the override (`kervan-core/src/platform/paths.rs:83-99`,
- * `docs/INTERNALS.md`, `docs/CONFIGURATION.md`). Honoring it in the TS mirror
+ * `docs/internals/README.md`, `docs/configuration/README.md`). Honoring it in the TS mirror
  * would fabricate a rendezvous nobody listens on — doctor would print Idle
  * while the daemon answers, and clients would dial a dead path. The override
  * only moves `getSocketDir()` (per-cwd hash sockets + discovery metadata);

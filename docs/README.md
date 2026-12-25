@@ -1,27 +1,45 @@
-# Kervan Documentation Index
+# Kervan Documentation
 
-This directory contains the user manuals, architectural references, and operational guides for Kervan.
+Welcome to the Kervan wiki. Pages are grouped by namespace; each namespace has a start page that lists its topics in reading order.
 
-## Guides & Reference
+## Namespaces
 
-- [Usage Guide](USAGE.md) — Installation, first-run tutorial, and daily workflows
-- [Features & Commands](FEATURES.md) — Comprehensive command reference and capabilities walkthrough
-- [Multi-Agent Teams](TEAMS.md) — DAG workflows, multi-agent teams, hybrid cockpit, and `/team` slash commands
-- [Event-Driven Wake-Ups](EVENT-WAKEUPS.md) — wake subscriptions that spawn sessions from daemon events, webhooks, and completion hooks
-- [SmartUI](SMARTUI.md) — rich in-chat UI components with live data binding for the web gateway
-- [Configuration Reference](CONFIGURATION.md) — Configuration schema, model profiles, and environment variables
-- [Permission System](PERMISSIONS.md) — Fine-grained tool permissions, auto-allow rules, and channels
-- [Engine Internals](INTERNALS.md) — Architecture, query loop, tool execution, and memory persistence
-- [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
-- [File-Length Policy](FILE-LENGTH.md) — The 300-line ratchet, the `--override` escape hatch, and the global line budget
-- [Function-Length Policy](FUNCTION-LENGTH.md) — The enforced 300-line per-function ratchet, the grandfathered allowlist, and the remaining long-function debt
-- [Wire-or-Remove Policy](WIRE-OR-REMOVE.md) — The five ordered outcomes for dead-but-useful code, what "wired" means, and the reservation rule
-- [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
-- [Security Findings Disposition](SECURITY_FINDINGS_DISPOSITION.md) — Triage record of the 2026-10-10 Mimosa deep scan: fixed, false-positive, and accepted-risk findings
-- [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist
+- [Usage](usage/README.md) — Usage Guide — install, run, configure, and use Kervan day to day.
+- [Features](features/README.md) — Features & Command Reference — capabilities and command surfaces.
+- [Configuration](configuration/README.md) — Configuration Reference — schemas, hierarchy, and hot-reload.
+- [Permissions](permissions/README.md) — Permission System — rules, guards, and operator consent.
+- [Teams](teams/README.md) — Multi-Agent Teams — DAGs, workbench, and fleet orchestration.
+- [Internals](internals/README.md) — Engine Internals — architecture, memory, mesh, and catalog.
+- [SmartUI](smartui/README.md) — SmartUI — in-chat rich UI components for the web gateway.
+- [Operations](operations/README.md) — Operations — runbook, release process, wake-ups, security findings.
+- [Policies](policies/README.md) — Engineering Policies — file/function length and wire-or-remove.
+- [Reference](reference/README.md) — Reference — codebase tour and interim-state notes.
+- [History](history/README.md) — History — archived audits, research, and interim artifacts.
 
----
+## Legacy paths (redirects)
+
+Old flat documentation paths remain as short redirect stubs so external links and bookmarks keep working:
+
+- [CONFIGURATION.md](CONFIGURATION.md)
+- [EVENT-WAKEUPS.md](EVENT-WAKEUPS.md)
+- [FEATURES.md](FEATURES.md)
+- [FILE-LENGTH.md](FILE-LENGTH.md)
+- [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md)
+- [IMPORTANT_FILES.md](IMPORTANT_FILES.md)
+- [INTERNALS.md](INTERNALS.md)
+- [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md)
+- [PERMISSIONS.md](PERMISSIONS.md)
+- [RELEASE.md](RELEASE.md)
+- [SECURITY_FINDINGS_DISPOSITION.md](SECURITY_FINDINGS_DISPOSITION.md)
+- [SMARTUI.md](SMARTUI.md)
+- [TEAMS.md](TEAMS.md)
+- [USAGE.md](USAGE.md)
+- [WIRE-OR-REMOVE.md](WIRE-OR-REMOVE.md)
+- [mesh-cas-interim-state.md](mesh-cas-interim-state.md)
+- [mesh-mailbox-interim-state.md](mesh-mailbox-interim-state.md)
 
 ## See also
 
 - [Root README](../README.md)
+- [Contributing](../CONTRIBUTING.md)
+- [Security](../SECURITY.md)

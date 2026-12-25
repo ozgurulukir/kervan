@@ -3,7 +3,7 @@ use super::*;
 
 /// Stable per-project session id for the daemon's main engine:
 /// `{cwd_hash}-main`.  Deterministic, so it needs no scanning and never
-/// adopts a client surface's session (see docs/INTERNALS.md); a legacy
+/// adopts a client surface's session (see docs/internals/README.md); a legacy
 /// 8-char-hash `-main` session is migrated forward on boot.
 pub(crate) fn resolve_session_id(cwd_str: &str) -> String {
     resolve_session_id_in(

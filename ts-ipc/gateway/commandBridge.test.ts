@@ -1298,13 +1298,13 @@ describe("Gateway CommandBridge", () => {
     assert.match(showRes!, /claude-3-5-sonnet/);
   });
 
-  it("slash-command parity: all documented slash commands in docs/USAGE.md are registered or explicitly CLI-only", () => {
+  it("slash-command parity: all documented slash commands in docs/usage/slash-commands.md are registered or explicitly CLI-only", () => {
     const usagePath = fileURLToPath(
-      new URL("../../docs/USAGE.md", import.meta.url),
+      new URL("../../docs/usage/slash-commands.md", import.meta.url),
     );
     assert.ok(
       fs.existsSync(usagePath),
-      `docs/USAGE.md must exist at ${usagePath} for the parity check`,
+      `docs/usage/slash-commands.md must exist at ${usagePath} for the parity check`,
     );
     // Normalize CRLF so the section regex holds on Windows checkouts too.
     const content = fs.readFileSync(usagePath, "utf8").replace(/\r\n/g, "\n");
@@ -1315,7 +1315,7 @@ describe("Gateway CommandBridge", () => {
     );
     assert.ok(
       sectionMatch,
-      "Should find Useful Slash Commands section in docs/USAGE.md",
+      "Should find Useful Slash Commands section in docs/usage/slash-commands.md",
     );
 
     const lines = sectionMatch[1].split("\n");
@@ -1348,7 +1348,7 @@ describe("Gateway CommandBridge", () => {
         // Must be registered in gateway command bridge
         assert.ok(
           registered,
-          `Documented command ${cmd} must be registered in CANONICAL_COMMAND_REGISTRY or marked (CLI-only) in docs/USAGE.md`,
+          `Documented command ${cmd} must be registered in CANONICAL_COMMAND_REGISTRY or marked (CLI-only) in docs/usage/slash-commands.md`,
         );
       }
     }

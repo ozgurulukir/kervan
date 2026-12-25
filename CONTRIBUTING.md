@@ -2,7 +2,7 @@
 
 Thanks for your interest in Kervan! This document covers how to build, test,
 and submit changes. For architecture and deeper development conventions, see
-[`AGENTS.md`](AGENTS.md) and [`docs/INTERNALS.md`](docs/INTERNALS.md).
+[`AGENTS.md`](AGENTS.md) and [`docs/internals/README.md`](docs/internals/README.md).
 
 ## Repository Layout
 
@@ -168,7 +168,7 @@ relevant gates pass locally before pushing.
 - Tests are hermetic: injected tempdir seams only, never the real
   `~/.kervan`; regression tests accompany bug fixes.
 - Wire-or-remove: apply the five ordered arms in `AGENTS.md` §4 and
-  [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md), first match wins; wire
+  [`docs/policies/wire-or-remove.md`](docs/policies/wire-or-remove.md), first match wins; wire
   is the fallback only when arms 1–4 do not apply. A "reserved" note only
   counts when it predates the PR, the item is compiler-reachable, and
   removing it would break configuration a user already persists.
@@ -179,7 +179,7 @@ relevant gates pass locally before pushing.
 - File-length ratchet: production source files stay at or under 300 lines, and
   the checked-in allowlist may only shrink. Growing a file needs an explicit
   `--override` with a reason, and the allowlist total is capped by a global
-  budget — see [`docs/FILE-LENGTH.md`](docs/FILE-LENGTH.md) for the three
+  budget — see [`docs/policies/file-length.md`](docs/policies/file-length.md) for the three
   commands and what to do when a file genuinely has to get bigger.
 
 ## Reporting Vulnerabilities

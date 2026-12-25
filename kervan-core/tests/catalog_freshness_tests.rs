@@ -17,7 +17,7 @@ fn test_matches_scope() {
     assert!(matches_scope("Cargo.lock", &scopes));
     assert!(matches_scope("package.json", &scopes));
     assert!(!matches_scope("README.md", &scopes));
-    assert!(!matches_scope("docs/INTERNALS.md", &scopes));
+    assert!(!matches_scope("docs/internals/README.md", &scopes));
 }
 
 #[tokio::test]

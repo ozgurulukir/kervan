@@ -349,7 +349,7 @@ echo "      \"primary_profile\": \"glm52\","
 # shows the trust card, the operator grants, done. Headless starts instead
 # fail closed with `kervan trust add` remediation until the workspace is
 # trusted — see SECURITY.md "Workspace Trust Model" and
-# docs/OPERATIONS_RUNBOOK.md "Enabling the Trust Gate".
+# docs/operations/trust-gate-and-dependabot.md "Enabling the Trust Gate".
 echo "      \"trust_gate\": { \"enabled\": true } }"
 echo ""
 echo "  Workspace trust: the gate starts ENABLED once the config template above is adopted."
@@ -366,5 +366,5 @@ echo "    macOS:   cp deploy/launchd/com.kervan.daemon.plist ~/Library/LaunchAge
 echo "             launchctl load ~/Library/LaunchAgents/com.kervan.daemon.plist"
 echo "    Windows: PowerShell -File deploy/windows/install.ps1"
 echo ""
-echo "  Docs: ~/.kervan/docs/USAGE.md | ~/.kervan/docs/TEAMS.md"
+echo "  Docs: ~/.kervan/docs/usage/README.md | ~/.kervan/docs/teams/README.md"
 echo "═══════════════════════════════════════"

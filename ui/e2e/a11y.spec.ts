@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
  * no serious or critical violations on the resting shell or with
  * a management panel open. Moderate/minor findings stay visible in
  * the report but do not fail the gate — the token palette has
- * known below-AA pairs under operator review (docs/INTERNALS.md).
+ * known below-AA pairs under operator review (docs/internals/README.md).
  */
 async function seriousOrCritical(page: Page) {
   const results = await new AxeBuilder({ page }).analyze();

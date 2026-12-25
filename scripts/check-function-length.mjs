@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Function-length ratchet — policy: docs/FUNCTION-LENGTH.md
+// Function-length ratchet — policy: docs/policies/function-length.md
 //
 // Complements the file-length ratchet (scripts/check-file-length.mjs): a file
 // can be under 300 lines while one function inside it is 900. This check uses
@@ -553,7 +553,7 @@ export const USAGE = `Usage:
   node scripts/check-function-length.mjs --override <key> --reason "<why> (#NNN)"
   node scripts/check-function-length.mjs --threshold <n>  # override the 300-line limit
 
-Policy: docs/FUNCTION-LENGTH.md`;
+Policy: docs/policies/function-length.md`;
 
 export function runCli(argv = [], options = {}) {
   const cwd = options.cwd ?? process.cwd();
@@ -682,7 +682,7 @@ export function runCli(argv = [], options = {}) {
       stderr.push(
         `  - ${f.key}: ${f.lines} lines (${f.file}:${f.line}) — ` +
           (f.kind === "unlisted"
-            ? `over the ${maxLines}-line limit and not allowlisted. Split it, or record an exception (docs/FUNCTION-LENGTH.md).`
+            ? `over the ${maxLines}-line limit and not allowlisted. Split it, or record an exception (docs/policies/function-length.md).`
             : `allowlisted at ${f.allowed} (ratchet violation, grew by ${f.shortfall}). Shrink it back or record the growth.`),
       );
     }

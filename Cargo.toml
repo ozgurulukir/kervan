@@ -11,7 +11,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 # Release builds abort on panic; a panic in any spawned task takes the whole
-# process down. The trade-off is documented in docs/RELEASE.md.
+# process down. The trade-off is documented in docs/operations/release-policy.md.
 panic = "abort"
 strip = "symbols"
 # Keep integer-overflow checks in the shipped binary (#474): the test suite

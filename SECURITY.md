@@ -129,7 +129,7 @@ Known gap, stated rather than implied: a **remote** mesh sub-agent task is
 governed by the tenant boundary (`RemoteNodeCapability::allows_project` plus
 worktree containment), not by this gate, so a `read-only` scope is not yet
 enforced on work dispatched to a peer node. Mechanics are in
-[INTERNALS.md](docs/INTERNALS.md) §14.
+[Workspace Trust Gate](docs/internals/trust-gate.md) (§14).
 
 ### Scopes
 
@@ -191,10 +191,10 @@ reload. `kervan trust add|list|revoke`, `kervan config reload`,
 reachable in an untrusted or moved workspace, which is exactly what makes a
 move recoverable; `KERVAN_TRUST_WORKSPACE=1` is a daemon-startup one-shot
 only and has no effect on CLI invocations. Mechanics, gate points, and the structured deny envelope
-are documented in [INTERNALS.md](docs/INTERNALS.md) §14; the `trust_gate.*`
-config keys are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); enabling
-the gate on an existing fleet is a runbook procedure in
-[docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
+are documented in [Workspace Trust Gate](docs/internals/trust-gate.md) (§14); the
+`trust_gate.*` config keys are in the [Configuration Reference](docs/configuration/README.md);
+enabling the gate on an existing fleet is a runbook procedure in
+[Enabling the Trust Gate](docs/operations/trust-gate-and-dependabot.md).
 
 ## Expectations
 
@@ -204,4 +204,4 @@ Credit is gladly given in the fix commit or advisory if you want it.
 
 The repository's recorded security-audit dispositions (what was found, fixed,
 or accepted as risk) are documented in
-[`docs/SECURITY_FINDINGS_DISPOSITION.md`](docs/SECURITY_FINDINGS_DISPOSITION.md).
+[`docs/operations/security-findings.md`](docs/operations/security-findings.md).

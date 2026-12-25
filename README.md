@@ -10,23 +10,23 @@
 
 **Using Kervan**
 
-- [Usage guide](docs/USAGE.md) — install, first run, daily workflow
-- [Features & command reference](docs/FEATURES.md) — feature walkthrough, CLI/Telegram commands, cron examples
-- [Configuration reference](docs/CONFIGURATION.md) — `config.json`, model profiles, knobs
-- [Permission system](docs/PERMISSIONS.md) — tool permissions, channels, ask timeout, grants
-- [Multi-agent teams](docs/TEAMS.md) — DAG workflows, multi-agent teams, multi-project fleet dispatch, hybrid cockpit, slash commands
-- [Event-driven wake-ups](docs/EVENT-WAKEUPS.md) — event subscriptions, webhook triggers, completion hooks
-- [SmartUI](docs/SMARTUI.md) — rich in-chat UI components with live data binding for the web gateway
+- [Usage guide](docs/usage/README.md) — install, first run, daily workflow
+- [Features & command reference](docs/features/README.md) — feature walkthrough, CLI/Telegram commands, cron examples
+- [Configuration reference](docs/configuration/README.md) — `config.json`, model profiles, knobs
+- [Permission system](docs/permissions/README.md) — tool permissions, channels, ask timeout, grants
+- [Multi-agent teams](docs/teams/README.md) — DAG workflows, multi-agent teams, multi-project fleet dispatch, hybrid cockpit, slash commands
+- [Event-driven wake-ups](docs/operations/event-wakeups.md) — event subscriptions, webhook triggers, completion hooks
+- [SmartUI](docs/smartui/README.md) — rich in-chat UI components with live data binding for the web gateway
 
 **How it works**
 
-- [Engine internals](docs/INTERNALS.md) — query loop, tool execution, memory architecture
-- [Important files tour](docs/IMPORTANT_FILES.md) — annotated map of the codebase
+- [Engine internals](docs/internals/README.md) — query loop, tool execution, memory architecture
+- [Important files tour](docs/reference/important-files.md) — annotated map of the codebase
 
 **Operating**
 
-- [Operations runbook](docs/OPERATIONS_RUNBOOK.md) — running, monitoring, troubleshooting
-- [Release process](docs/RELEASE.md) — versioning and release flow
+- [Operations runbook](docs/operations/runbook-startup.md) — running, monitoring, troubleshooting
+- [Release process](docs/operations/release-policy.md) — versioning and release flow
 - [Security & trust model](SECURITY.md) — workspace trust model, vulnerability reporting
 - [Contributing](CONTRIBUTING.md) — workflow and conventions
 - [Changelog](CHANGELOG.md) — notable changes per release
@@ -54,7 +54,7 @@ Kervan can retain selected knowledge about you and your projects over time. Self
 - **Safety** — tool permission gate, sandboxed execution (Bubblewrap/Docker), prompt-injection detection, workspace trust gate
 - **Self-evolution (experimental)** — trajectory recording, skill auto-generation and improvement, DPO/RLHF-ready training-data export
 
-Detailed feature walkthrough and command reference: [docs/FEATURES.md](docs/FEATURES.md).
+Detailed feature walkthrough and command reference: [Features & Command Reference](docs/features/README.md).
 
 ## Monorepo Layout & Workspace Map
 
@@ -88,10 +88,10 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | WhatsApp        | Supported    | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                                                                                 |
 | Feishu          | Supported    | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required.                                                           |
 | Web             | Supported    | Local browser chat UI (`ui/`) served by the Rust Axum gateway (`kervan-web/`), with inline SmartUI cards, right-side split panels, and the catalog graph view.                                                                                                                                                                                             |
-| Desktop         | Experimental | Tauri v2 shell (`kervan-desktop/`) loading the same `ui/` bundle over direct UDS/named-pipe IPC to `kervan-core` (no `kervan-web` service needed). CI builds `deb`/`rpm`, `app`/`dmg`, and `msi`/`nsis` bundles in [`.github/workflows/desktop.yml`](.github/workflows/desktop.yml). See [`docs/USAGE.md`](docs/USAGE.md#desktop-shell-experimental-1240). |
+| Desktop         | Experimental | Tauri v2 shell (`kervan-desktop/`) loading the same `ui/` bundle over direct UDS/named-pipe IPC to `kervan-core` (no `kervan-web` service needed). CI builds `deb`/`rpm`, `app`/`dmg`, and `msi`/`nsis` bundles in [`.github/workflows/desktop.yml`](.github/workflows/desktop.yml). See [Desktop Shell](docs/usage/desktop-shell.md).                     |
 | Linux           | Supported    | Rust daemon and Unix-socket IPC; CI check and test coverage runs on Ubuntu.                                                                                                                                                                                                                                                                                |
 | macOS           | Supported    | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                                                                                 |
-| Windows         | Supported    | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).               |
+| Windows         | Supported    | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/usage/README.md`](docs/usage/README.md) and [`deploy/windows/README.md`](deploy/windows/README.md). |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
@@ -100,7 +100,7 @@ explicit trust decision — the workspace trust model (registry, scopes,
 fail-closed guarantees) is documented in
 [SECURITY.md](SECURITY.md#workspace-trust-model), and enabling the gate on an
 existing fleet is a runbook procedure in
-[docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md#enabling-the-trust-gate).
+[Enabling the Trust Gate](docs/operations/trust-gate-and-dependabot.md#enabling-the-trust-gate).
 
 ## Installation & Getting Started
 
@@ -266,7 +266,7 @@ mid-copy;
 (`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account
 trade-offs, logs and troubleshooting:
 [`deploy/windows/README.md`](deploy/windows/README.md) and
-[`docs/USAGE.md`](docs/USAGE.md#windows-native).
+[Windows installation](docs/usage/installation.md#windows-native).
 
 > **Windows service install is not exercised by CI.** The platform smoke matrix
 > covers `macos-latest` and `windows-latest` (Linux is covered by the `check`
@@ -342,7 +342,7 @@ npm test
 make check-all
 ```
 
-Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Full reference: [Configuration Reference](docs/configuration/README.md).
 
 ## Architecture
 
@@ -386,7 +386,7 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 Key design: **one global daemon process manages all projects**. Each project directory gets its own session with independent conversation history and memory. Multiple CLI terminals and Telegram can connect simultaneously — each routed to the correct project session by its working directory. Optional **Fleet Mesh** peers extend the same primitives across machines: remote team dispatch, agent mailbox, federated search, and artifact transfer.
 
 For a deep dive into the query engine, tool execution, permission
-system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
+system, and memory architecture, see [Engine Internals](docs/internals/README.md).
 
 ## Conventions
 
@@ -394,7 +394,7 @@ system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 - TypeScript: prettier + eslint; each workspace package typechecks with `tsc --noEmit`.
 - Tests live next to the code: `*.test.ts` (node:test via tsx) for TS, `cargo test` for Rust.
 
-Annotated tour: [docs/IMPORTANT_FILES.md](docs/IMPORTANT_FILES.md).
+Annotated tour: [Important Files](docs/reference/important-files.md).
 
 ## License, Contributing & Security
 

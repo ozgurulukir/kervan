@@ -66,7 +66,7 @@ pub fn default_timeout_secs() -> u64 {
     900 // 15 minutes — room for test suites and builds, not just single tool calls
 }
 
-/// Shared by the config baseline and the executor's no-policy fallback ($5 — see docs/TEAMS.md).
+/// Shared by the config baseline and the executor's no-policy fallback ($5 — see docs/teams/README.md).
 pub fn default_max_cost_per_agent() -> Option<f64> {
     Some(5.0)
 }

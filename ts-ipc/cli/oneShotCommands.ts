@@ -8,7 +8,7 @@
  *    dispatch to `cli.ts` and forgetting the help line (or the reverse) was
  *    invisible. [`ONE_SHOT_COMMANDS`] is now the single source of that list:
  *    `printHelp()` only renders it, and `oneShotCommands.test.ts` pins it
- *    against the dispatch chain in `cli.ts` and against `docs/USAGE.md`.
+ *    against the dispatch chain in `cli.ts` and against `docs/usage/`.
  * 2. The generic `-h/--help` catch-all in `cli.ts` ran *before* the subcommand
  *    dispatches, so `kervan skills --help` answered with the TOP-LEVEL help.
  *    [`wantsHelp`] plus [`oneShotHelpText`] let a known subcommand answer its

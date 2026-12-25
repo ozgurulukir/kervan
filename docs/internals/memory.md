@@ -1,0 +1,217 @@
+# Memory Mechanism
+
+[Home](../../README.md) > [internals](./README.md) > **Memory Mechanism**
+
+## Contents
+
+- [Long-Term Memory (`memory.jsonl`)](#long-term-memory-memoryjsonl)
+- [Auto-Decision Extraction from Deliverables (`extractor.rs`)](#auto-decision-extraction-from-deliverables-extractorrs)
+- [Episodic Staleness & Incident Memory Cases (`incidents.rs`)](#episodic-staleness--incident-memory-cases-incidentsrs)
+
+## 1. 🧠 Memory Mechanism
+
+Kervan has two complementary memory layers: **Long-Term Memory** (cross-session facts/preferences) and **Session Memory** (rolling summary within a conversation).
+
+### Long-Term Memory (`memory.jsonl`)
+
+| Aspect         | Detail                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`) |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)            |
+| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                   |
+| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt             |
+| **Recall**     | `MemorySearch` tool — keyword search over the store; hits get a decay recall boost           |
+| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                             |
+
+When the daemon starts, `MemoryStore::load()` reads the global
+`~/.kervan/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
+block that becomes part of the `append_system_prompt` injected into every
+conversation turn. Project-level `<project>/.kervan/memory.jsonl` is supported
+by the store API but is not currently loaded into the prompt.
+
+**Bounded prompt fragment:** the fragment does NOT dump the whole store.
+Entries are ranked by decayed importance (`importance × decay_rate^days`) and
+rendered within a character budget (`memory.prompt_char_budget`, default
+6000). The header carries a usage meter (`[3/21 memories · 480/6000 chars]`),
+and when entries don't fit, a trailing note points the model at the
+`MemorySearch` tool. Exact-content duplicates are dropped at load time.
+
+**Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. This change delivers the schema and read side only: write-side supersede decisions (closing a previous version at `valid_until` and linking the pair via `supersedes`/`superseded_by` instead of overwriting it) are not wired yet and land in the companion write-path issue. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `false`): while disabled, the prompt fragment, `MemorySearch`, and listings behave byte-identically to before these fields existed; when enabled, they hide entries whose validity window has closed (or not yet opened) and show only entries with an open window. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
+
+**Degraded loads refuse to rewrite:** a non-`NotFound` read error
+(`EACCES`, `EISDIR`, a corrupt mount) does not yield a silently-empty store. The
+store comes back _degraded_ — `degraded_reason()` names the failure — and every
+operation that would publish the in-memory snapshot over the file refuses instead
+of erasing the real `memory.jsonl`. Each path reports the refusal in its own
+vocabulary, and the differences matter:
+
+| operation                                        | outcome while degraded                                                                                                     |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                       |
+| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found` |
+| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                        |
+| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                      |
+| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update             |
+| `restore_from_archive`                           | allowed — appends one restored line, never republishes                                                                     |
+| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero        |
+
+Policy: **dedup-promising operations refuse on a degraded store, because the
+in-memory index cannot see what is on disk and would duplicate; plain appends are
+allowed, because appending one line never republishes existing entries.** So
+`add` / `add_with_importance` (i.e. `memory_add`) keep working — the new line
+lands in the file the load could not parse — while the upserts, which must find
+an existing entry to update, are refused even for what looks like an insert.
+Every guard is re-checked _inside_ the `persist` critical section, so a
+`switch_project` that fails to read the new project's file cannot slip a rewrite
+between the check and the mutation.
+
+The marker is cleared only by a successful `switch_project` or by a restart:
+there is no runtime reload, so a repaired file is not picked up until one of
+those two happens. `try_archive_memories` rolls its own in-memory push back when
+the archive write fails, and `archive_low_importance` restores the exact
+pre-archive snapshot (order included) rather than appending the removed entries at
+the end.
+
+**Archive writes fail loudly (#1189):** `memory_archive.jsonl` reads preserve
+`NotFound` as empty but surface every other read error and every malformed line
+instead of dropping it; such a load degrades the archive and all rewrites refuse
+rather than publishing a partial snapshot. Archive mutations (`archive_memory`,
+`restore_memory`, `delete_archived`, `clear`, `cleanup`) write first and restore
+the exact pre-write state on failure, returning the error. `archive_by_id`
+archives before removing from the active store and undoes both halves if either
+write fails; `upsert_incident` and `restore_from_archive` likewise roll back the
+update/insert/restore on a failed write. Rewrites use a unique sibling temp
+(pid + timestamp + counter), `create_new`, fsync, atomic rename and temp cleanup
+on failure, so concurrent writers cannot collide. When `archive_low_importance`
+finds nothing to archive, it also rolls back the in-place decay rather than
+leaving it only in memory.
+
+**Two-file moves are journaled (#1245):** `archive_low_importance`,
+`archive_by_id` and (on a clean store) `restore_from_archive` move an entry
+between `memory.jsonl` and `memory_archive.jsonl` — two files, no cross-file
+transaction. Before either half is persisted, the exact pre-operation
+entries of both files are written to `memory_two_file.journal.json` beside
+the active file (unique temp + rename + sync; deleting it is the commit
+point). A failed write rolls both halves back to those pre-images — full
+snapshots, so a retention eviction the archive write already persisted is
+restored too, which delete-the-new-IDs undo could not do. If the rollback
+itself fails (double failure), the journal stays on disk as the durable
+recovery marker, the returned error names its path, and the next load of
+either store replays it before reading; a journal that cannot be written
+aborts the move before anything moves. On a degraded store `restore_from_archive`
+keeps the legacy append + compensating undo, because journaling a failed
+read's snapshot would republish that emptiness on recovery.
+
+**Idempotent maintenance decay (#1189):** `apply_decay` writes the decayed
+importance and advances the same recency anchor (`last_recalled_at`) that
+`days_since_anchor` reads, so an immediate second maintenance pass is a no-op
+(two consecutive applications equal one, including for never-recalled entries).
+Prompt ranking's `decayed_score` shares that anchor and therefore does not decay
+an already-decayed stored value again. `days_since_anchor` returns fractional
+days (`elapsed_seconds / 86400`), so a sub-daily `cleanup_interval_hours`
+(e.g. 7) decays continuously as `decay_rate^(elapsed_hours/24)` in both
+maintenance and ranking instead of skipping every pass within 24h (#1246).
+
+**Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
+in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,
+so credentials/injection text never enter the store), deduplicated (an exact
+re-save is idempotent), and visible to the prompt fragment without a restart.
+All disk writes and rewrites use asynchronous `tokio::fs` with atomic temporary-file
+rename (unique sibling temp name) and owner-only (0600) permissions. In-memory locks
+are released before disk I/O, preventing thread pool stalls and lock contention.
+Hand-editing `memory.jsonl` while the daemon runs requires a restart to be seen.
+
+**Live recall:** `MemorySearch` gives the model keyword search over everything
+that didn't fit (or wasn't worth always-on injection). Matches are scored by
+keyword coverage + importance, and every returned entry is recorded as a
+recall (`recall_count`, `last_recalled_at`, importance boost) — the signal
+that keeps frequently-used memories off the age-only decay→archive path.
+
+**Write-path etiquette (MemoryTool):** `content` (one declarative sentence),
+`category`, and an optional `importance` (0.0–1.0, default 0.5) — importance
+ranks entries in the fragment and slows their decay.
+
+### Auto-Decision Extraction from Deliverables (`extractor.rs`)
+
+To prevent loss of architectural context between sub-agent sessions, Kervan automatically extracts decisions from team deliverables (ADRs, RFCs, technical blueprints) into long-term memory:
+
+1. **Detection Heuristics:**
+   - **Path Patterns:** Matches `docs/adr/`, `docs/rfcs/`, `docs/architecture/`, `rfc-*.md`, `adr-*.md`, or `*architecture*.md`.
+   - **YAML Frontmatter:** Parses `type: adr | rfc | architecture | decision` or `category: architecture | decision`.
+   - **Content Headers:** Detects MADR/Nygard headers (`## Context`, `## Decision`, `## Consequences`) or `## Key Decisions`.
+2. **Pipeline Integration:**
+   - On artifact persistence in `engine::team::deliverables::maybe_persist_agent_artifact`, deliverables matching architectural patterns are asynchronously parsed by `DecisionExtractor`.
+   - Extracted decisions are formatted as token-bounded declarative statements (`[Title] Decision. Context: ... Consequences: ...`) and upserted via `store.upsert_deliverable_decision()` with `category: MemoryCategory::Decision` and provenance `source: "deliverable:<urn>"`.
+   - The provenance URN is derived from the deliverable's canonical pointer identity (project + agent + pointer rel path), not the versioned artifact file (which embeds a per-persist timestamp) — revisions of the same fixed-target deliverable therefore share one provenance key, while same-stem deliverables in different directories stay distinct.
+   - Both writers mint the key through one shared function (`engine::memory::decision_provenance_urn`): the harvest pipeline passes the pointer rel path directly, and `catalog extract-decisions` rebuilds it from the catalog entry's `pointer_path` metadata + provenance (`decision_provenance_urn_from_entry`) so manual re-extraction updates the pipeline's record instead of duplicating it. Entries without pointer provenance (mesh CAS publications, layer scans, legacy imports) fall back to the raw catalog URN; ad-hoc file paths key on the path as given inside the `local:` namespace.
+   - The pipeline is gated by `memory.decision_extraction` in the config: `enabled: false` skips extraction entirely, and `min_importance` (default 0.85, clamped to 0.0–1.0) sets the importance assigned to persisted decisions.
+3. **Idempotency & Revision Updates:**
+   - Exact-content matches are idempotent no-ops (`created: false`).
+   - If a deliverable is revised with an updated decision under the same title or source URN, the existing entry is updated in-place (updating content, timestamp, and bumping `recall_count`) without generating duplicate entries.
+4. **Retrieval & Toolbelt:**
+   - **Sub-Agents:** Query decisions specifically using `MemorySearchTool` with optional `"category": "decision"`, receiving full source provenance in returned results.
+   - **Operators:** Inspect project decisions via CLI:
+
+     ```bash
+     kervan-team decisions list [--project <slug>] [--category <cat>] [--json]
+     kervan-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
+     ```
+
+     Subcommand flags fail closed: unknown flags and stray positional arguments are rejected with the accepted-flag list (a typo'd `--dryrun` used to be silently ignored and run the real persist). Value-taking flags are equally fail closed: a flag passed where a value belongs (`--project --dry-run`) is rejected instead of being eaten as the value — which used to resolve the DEFAULT memory store and still run the real persist — and `tail --from` requires a valid sequence number instead of silently tailing from the beginning (numeric flags such as `--limit` and `--keep` equally reject non-numeric values instead of silently defaulting). The success line reports truthful store outcomes (`created` / `updated` / `skipped`), with `rejected` (memory content validation) and `failed` (store write errors) called out separately instead of counting raw extractions as persisted; the success glyph (✓) appears only when something actually persisted — a zero-persist run that still parsed decisions shows ⚠️, and a run where the CLI preview found decisions but the pipeline summary reports zero extracted (the `memory.decision_extraction.enabled = false` config gate) says so explicitly.
+
+### Episodic Staleness & Incident Memory Cases (`incidents.rs`)
+
+When upstream deliverables change, the reactive freshness projection and catalog event bus propagate staleness (`Status: Red`). To preserve historical incident context and prevent repetitive breakage patterns across agent sessions, Kervan synthesizes structured episodic incident memories:
+
+1. **Incident Case Synthesis (`IncidentSynthesizer`):**
+   - **Upstream Invalidation:** Triggered when `CatalogStore::invalidate_recursive` or `FederatedCatalog` invalidates downstream dependents. Formatted as `[STALENESS-CASE] Upstream '{trigger_urn}' invalidated downstream '{affected_urn}'.`
+   - **Task Build/Test Failures:** Triggered when an agent in `TeamExecutor` fails while dependent deliverables are marked stale/dirty. Formatted as `[INCIDENT] Task '{agent_id}: {task_name}' failed against stale dependencies.`
+   - Incorporates causal propagation lineage from `CausalityGraph::describe_breakage_path(&why)`.
+2. **Deduplication & Flap Dampening (`IncidentFlapFilter`):**
+   - In-memory flap filter prevents spamming `memory.jsonl` during rapid consecutive invalidations (e.g. 10 invalidations within 60s/300s window record exactly 1 incident).
+   - Keys are composite hashes of `(trigger_urn, affected_urn, symptom_hash)`.
+3. **Storage & Recall:**
+   - Persists in the affected workspace's `MemoryStore` under `category: MemoryCategory::Fact` with `importance: 0.85` and `source: "incident:<dedup_key>"`.
+   - Idempotent upsert via `store.upsert_incident()` updates content and bumps recall if already known.
+   - Readily retrievable by agents via `MemorySearchTool` queries (e.g. "why did web-client fail?", "have we encountered this breakage before?").
+
+### Session Memory (`session_memory.rs`)
+
+A per-session rolling summary that persists across the lifetime of a session — like meeting notes that get refined over time.
+
+| Aspect               | Detail                                                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Storage**          | `~/.kervan/sessions/{session_id}.memory.md`                                                                                                                                                 |
+| **First update**     | Triggers at **6 messages** (if summary is empty)                                                                                                                                            |
+| **Refresh interval** | Every **10 messages** after the last update                                                                                                                                                 |
+| **Stall protection** | The interval baseline re-anchors when history shrinks (compaction used to freeze updates for the rest of the session)                                                                       |
+| **Trigger sites**    | After tool-call turns AND on text-only final turns                                                                                                                                          |
+| **Concurrency**      | Single in-flight summariser (atomic gate): iterations inside the update window skip spawning, so duplicate billed calls can't pile up and out-of-order completion can't rewind the baseline |
+| **Thread safety**    | `std::sync::Mutex` — safe to share via `Arc<SessionMemory>`                                                                                                                                 |
+| **Persistence**      | Written to disk on every `update()` call                                                                                                                                                    |
+
+**How it's used:**
+
+1. **Free compaction** — `session_memory_compact()` uses the existing summary to replace old messages without any API call (keeps up to last 10 messages via the shared token-aware split, requires an actual estimated-token drop, and shares the tool_use/tool_result pairing guard with the API-driven path: the retained window never starts between an assistant tool_use message and its tool_result turn, #638)
+2. **Dynamic reminder** — injected into `<system-reminder>` alongside git status, once per **user turn**; tool-result continuation turns inside a task don't re-receive it (re-appending it after every tool call made the model re-acknowledge the same summary each turn)
+3. **Session resume** — **surface-scoped**: a session only ever resumes its own transcript (`{cwd_hash}-{surface}` exact match first, then the same surface's newest), never another surface's; snapshot restores seed the summary only when the session's own `.memory.md` is empty, so stale snapshot copies can't overwrite fresher files
+
+**Freshness marker:** when the summary is more than **10 messages** behind the
+live history, the dynamic reminder adds a `# Summary Freshness` note ("last
+updated N messages ago; later work may be missing") so the model weighs it as
+a snapshot instead of current fact. Right after a restore the age is unknown,
+so no note is shown rather than a misleading one.
+
+**Summary freshness:** the summarizer input keeps the **most recent ~40K chars**
+of the conversation (so the summary tracks current work rather than freezing
+on the session's opening minutes), and each tool-result block inside it is
+elided to a verbatim 400-char head (`[...N chars elided]`) — raw tool JSON
+used to crowd the actual conversation out of the 40K window. The summary
+itself follows a fixed section layout (**Task Overview / Current State / Key
+Discoveries / Next Steps / Context to Preserve**) with a copy-literals-
+verbatim rule, so exact identifiers, paths and error messages survive
+compaction.
+
+---
+
+Previous: [Kervan Internals: How the Engine Works](workspace.md) | [Index](./README.md) | Next: [Context Mechanism](context.md)

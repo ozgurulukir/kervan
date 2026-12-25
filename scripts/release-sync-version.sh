@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release-sync-version.sh — stamp the single-source version across the
-# monorepo (see docs/RELEASE.md, "Version Policy").
+# monorepo (see docs/operations/release-policy.md, "Version Policy").
 #
 # kervan-core/Cargo.toml is the ONE version source. This script reads it,
 # stamps the sibling Rust manifests and the root Cargo.lock (all workspace

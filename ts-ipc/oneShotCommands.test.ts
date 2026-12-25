@@ -9,7 +9,7 @@
  *    <shell>`, which PR #391 hid instead of wiring up — and miss the ones that
  *    were added later. The list now comes from `ONE_SHOT_COMMANDS`, and these
  *    tests compare it against the dispatch chain in `cli.ts` and against
- *    `docs/USAGE.md`. #392 finished the job the other way round: `completion`
+ *    `docs/usage/`. #392 finished the job the other way round: `completion`
  *    is implemented and is asserted to be advertised, not hidden.
  * 2. The generic `-h/--help` catch-all ran before the subcommand dispatches, so
  *    `kervan skills --help` printed the top-level help. The fix is an ORDERING
@@ -45,11 +45,14 @@ const TOP_LEVEL_MARKERS = [/EXAMPLES:/, /Kervan v\d/, /-p, --prompt <text>/];
 const cliSource = (): string =>
   fs.readFileSync(fileURLToPath(new URL("./cli.ts", import.meta.url)), "utf8");
 
-const usageDoc = (): string =>
-  fs.readFileSync(
-    fileURLToPath(new URL("../docs/USAGE.md", import.meta.url)),
-    "utf8",
-  );
+const usageDoc = (): string => {
+  const usageDir = fileURLToPath(new URL("../docs/usage/", import.meta.url));
+  return fs
+    .readdirSync(usageDir)
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => fs.readFileSync(`${usageDir}${name}`, "utf8"))
+    .join("\n");
+};
 
 describe("`kervan --help` command list (#390)", () => {
   it("renders one row per one-shot command, in table order", () => {
@@ -96,7 +99,7 @@ describe("`kervan --help` command list (#390)", () => {
     // listed in `globalCommands.ts` with no dispatch, so `kervan completion
     // bash` hit the #370 safety net and exited 2, and help was edited to hide
     // it. It is now implemented (`cli/completion.ts`), dispatched before the
-    // generic help fallback, documented in docs/USAGE.md and pinned here.
+    // generic help fallback, documented in docs/usage/ and pinned here.
     const names = ONE_SHOT_COMMANDS.map((command) => command.name);
     assert.ok(names.includes("completion"));
     const rows = plain(renderOneShotCommands().join("\n"));
@@ -253,13 +256,13 @@ describe("one-shot command list parity (#390)", () => {
     assert.deepEqual(undeclared, [], "in the help table but not dispatched");
   });
 
-  it("is documented in docs/USAGE.md", () => {
+  it("is documented in docs/usage/", () => {
     const doc = usageDoc();
     for (const command of ONE_SHOT_COMMANDS) {
       assert.match(
         doc,
         new RegExp(`kervan ${command.name}\\b`),
-        `docs/USAGE.md must document 'kervan ${command.name}'`,
+        `docs/usage/ must document 'kervan ${command.name}'`,
       );
     }
   });

@@ -126,7 +126,7 @@ describe("check mode", () => {
     assert.equal(result.exitCode, 1);
     assert.match(result.stderr, /big\.ts: 368 lines, allowlisted at 350/);
     assert.match(result.stderr, /shortfall 18/);
-    assert.match(result.stderr, /docs\/FILE-LENGTH\.md/);
+    assert.match(result.stderr, /docs\/policies\/file-length\.md/);
   });
 
   test("reports a new over-limit file as unlisted", () => {
