@@ -126,6 +126,10 @@ pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     // with the team, is unbounded by the agent policy and missing from the
     // team rollup. Governance requires sub-agents not to start one.
     "TaskTool",
+    // CronTool and WakeTool likewise spawn out-of-team persistent sessions
+    // outside team budget, policy, and abort control.
+    "CronTool",
+    "WakeTool",
 ];
 
 /// Result of a team execution.
@@ -3813,7 +3817,9 @@ mod tests {
                 "Evolve",
                 // #450 finding 4: background tasks live outside team
                 // governance — sub-agents must not start one.
-                "TaskTool"
+                "TaskTool",
+                "CronTool",
+                "WakeTool",
             ]
         );
     }

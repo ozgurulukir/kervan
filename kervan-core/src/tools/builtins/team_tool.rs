@@ -28,6 +28,7 @@ pub struct TeamTool {
     kit: crate::engine::kit::HeadlessEngineKit,
     config: TeamsConfig,
     project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
+    trust_gate_cell: Option<crate::tools::builtins::SkillTrustCell>,
 }
 
 impl TeamTool {
@@ -43,6 +44,7 @@ impl TeamTool {
             kit,
             config: TeamsConfig::default(),
             project_registry: None,
+            trust_gate_cell: None,
         }
     }
 
@@ -58,7 +60,22 @@ impl TeamTool {
             kit,
             config: TeamsConfig::default(),
             project_registry: None,
+            trust_gate_cell: None,
         }
+    }
+
+    /// Attach a shared live trust-gate cell so `TeamTool::call` evaluates
+    /// workspace trust on the target cwd and stamps `TrustScopeStatus` onto
+    /// the `TeamExecutor` (and observes `config reload` updates).
+    pub fn with_trust_gate_cell(mut self, cell: crate::tools::builtins::SkillTrustCell) -> Self {
+        self.trust_gate_cell = Some(cell);
+        self
+    }
+
+    /// Attach a static trust-gate configuration (primarily for tests).
+    pub fn with_trust_gate(mut self, gate: crate::engine::trust::TrustGateConfig) -> Self {
+        self.trust_gate_cell = Some(crate::tools::builtins::trust_cell(Some(gate)));
+        self
     }
 
     /// Set a custom teams configuration.
@@ -617,9 +634,9 @@ impl Tool for TeamTool {
             return Ok(skipped);
         }
 
-        let subagent_tools =
-            self.tools
-                .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+        let subagent_tools = self
+            .tools
+            .resolve_without(crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS);
         let policy = build_team_policy(&self.config, &input);
 
         let (event_tx, event_rx) = tokio::sync::broadcast::channel(64);
@@ -655,6 +672,32 @@ impl Tool for TeamTool {
             }
         }
 
+        let trust_scope = if let Some(ref cell) = self.trust_gate_cell {
+            let gate_opt = cell.read().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(ref trust_gate) = gate_opt {
+                use crate::engine::trust::{self, GateOutcome, TrustScopeStatus};
+                match trust::gate(trust_gate, &cwd_path, false, false) {
+                    GateOutcome::ShadowPass { .. } => TrustScopeStatus::Unchecked,
+                    GateOutcome::Allow { scope, .. } => TrustScopeStatus::Trusted(scope),
+                    GateOutcome::NeedsPrompt {
+                        reason,
+                        canonical_path,
+                    } => {
+                        return Err(ToolError::ExecutionFailed(format!(
+                            "Workspace '{canonical_path}' is not trusted ({reason:?})"
+                        )));
+                    }
+                    GateOutcome::Block { message } => {
+                        return Err(ToolError::ExecutionFailed(message));
+                    }
+                }
+            } else {
+                crate::engine::trust::TrustScopeStatus::Unchecked
+            }
+        } else {
+            crate::engine::trust::TrustScopeStatus::Unchecked
+        };
+
         let mut executor = TeamExecutor::with_policy(
             Arc::clone(&self.api_client),
             subagent_tools,
@@ -663,6 +706,7 @@ impl Tool for TeamTool {
             policy,
             team_kit,
         )
+        .with_trust_scope(trust_scope)
         .with_telemetry_emit(self.config.telemetry_emit)
         .with_max_upstream_chars(self.config.max_upstream_chars)
         .with_event_sender(event_tx)
@@ -2606,5 +2650,57 @@ mod tests {
             .unwrap();
         assert_eq!(deliverables.len(), 1);
         assert_eq!(deliverables[0].as_str(), Some("docs/report.md"));
+    }
+
+    #[tokio::test]
+    async fn team_tool_trust_gate_blocks_untrusted_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let untrusted_ws = temp.path().join("untrusted-ws");
+        std::fs::create_dir_all(&untrusted_ws).unwrap();
+
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let gate = crate::engine::trust::TrustGateConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_trust_gate(gate);
+        let mut ctx = make_context();
+        ctx.cwd = untrusted_ws;
+
+        let input = serde_json::json!({
+            "task": "Audit untrusted repo",
+            "agents": [
+                {
+                    "id": "auditor",
+                    "prompt": "Run audit"
+                }
+            ]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let err = tool.call(input, &ctx, &NoopProgress).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("not trusted") || msg.contains("trust"),
+            "expected workspace trust denial, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn subagent_excluded_tools_includes_cron_and_wake() {
+        assert!(
+            crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS.contains(&"CronTool"),
+            "CronTool must be excluded from sub-agent toolsets"
+        );
+        assert!(
+            crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS.contains(&"WakeTool"),
+            "WakeTool must be excluded from sub-agent toolsets"
+        );
     }
 }
