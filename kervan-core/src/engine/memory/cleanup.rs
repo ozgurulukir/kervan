@@ -291,6 +291,9 @@ mod tests {
             decision_extraction: Default::default(),
             temporal_enabled: false,
             write_policy: Default::default(),
+            prompt_recall_boost: false,
+            relevant_prefetch: false,
+            endpoint_repeat: false,
         }
     }
 

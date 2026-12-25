@@ -17,6 +17,7 @@ pub mod decay;
 pub mod extractor;
 pub mod incidents;
 pub(crate) mod journal;
+pub mod prompt_memory;
 pub mod registry;
 pub mod search;
 pub mod store;
@@ -36,6 +37,10 @@ pub use extractor::{
     ExtractedDecision,
 };
 pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use prompt_memory::{
+    latest_user_query, PromptFragment, PromptMemory, RelevantPrefetch,
+    RELEVANT_PREFETCH_CHAR_BUDGET, RELEVANT_PREFETCH_MIN_SCORE,
+};
 pub use registry::MemoryStoreRegistry;
 pub use search::{entry_score, query_terms, score_entries, score_entries_with_temporal};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

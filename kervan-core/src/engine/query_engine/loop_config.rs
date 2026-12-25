@@ -222,11 +222,29 @@ impl QueryLoopConfig {
             append_system_prompt: {
                 let mut prompt = config.append_system_prompt.clone();
                 if let Some(store) = &config.services.memory_store {
-                    if let Some(frag) = store.build_prompt_fragment().await {
-                        prompt = match prompt {
-                            Some(base) => Some(format!("{base}\n\n{frag}")),
-                            None => Some(frag),
-                        };
+                    // Prefetch scores against the latest genuine user
+                    // message (#1363); team sub-agents built from the kit
+                    // reach this same seam via `EngineServices::from_kit`.
+                    let query = if store.decay_config().relevant_prefetch {
+                        crate::engine::memory::latest_user_query(&engine.messages)
+                    } else {
+                        None
+                    };
+                    if let Some(memory) = store.build_prompt_memory(query.as_deref()).await {
+                        if let Some(text) = memory.append_text() {
+                            prompt = match prompt {
+                                Some(base) => Some(format!("{base}\n\n{text}")),
+                                None => Some(text),
+                            };
+                        }
+                        // Reinforce prompt-shown entries (#1363), gated
+                        // off by default: `record_recall`'s debounce
+                        // coalesces a burst of turns into one trailing
+                        // rewrite, and a degraded store drops the boost.
+                        let decay_cfg = store.decay_config();
+                        if decay_cfg.prompt_recall_boost && !memory.shown_ids.is_empty() {
+                            store.record_recall(&memory.shown_ids, &decay_cfg).await;
+                        }
                     }
                 }
                 if let Some(evolution) = &config.services.evolution {

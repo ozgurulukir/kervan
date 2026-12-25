@@ -861,84 +861,12 @@ impl MemoryStore {
     }
 
     /// Config-injectable variant of [`build_prompt_fragment`] (test seam).
+    /// The implementation lives in `prompt_memory.rs` (#1363) so the
+    /// fragment, prefetch block, and shown-id accounting share one seam.
     pub async fn build_prompt_fragment_with(&self, config: &DecayConfig) -> Option<String> {
-        let entries = self.entries.lock().await;
-        // Validity filtering is config-gated: disabled, `is_visible` is
-        // exactly the pre-temporal `!archived` test (#1361).
-        let now_iso = chrono::Utc::now().to_rfc3339();
-        let candidates: Vec<&MemoryEntry> = entries
-            .iter()
-            .filter(|e| {
-                super::temporal::is_visible(e, &now_iso, config.temporal_enabled)
-                    && !e.content.trim().is_empty()
-            })
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-
-        // Rank by decayed importance (highest first; stable on ties so file
-        // order breaks them deterministically).
-        let mut ranked: Vec<(&MemoryEntry, f64)> = candidates
-            .iter()
-            .map(|e| (*e, decayed_score(e, config)))
-            .collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Greedy budget fill on the ranked order.
-        let mut selected: Vec<&MemoryEntry> = Vec::new();
-        let mut used = 0usize;
-        for (entry, _) in &ranked {
-            // Char (not byte) accounting so the budget means the same thing
-            // for CJK content, which costs ~3 bytes per char.
-            let line_len = entry.content.chars().count() + 2; // "- " prefix
-            if used + line_len > config.prompt_char_budget {
-                continue;
-            }
-            used += line_len;
-            selected.push(entry);
-        }
-        if selected.is_empty() {
-            return None;
-        }
-        let omitted = ranked.len() - selected.len();
-
-        let mut parts = Vec::new();
-        parts.push(format!(
-            "# Long-term Memory [{}/{} memories · {}/{} chars]\n\n\
-             The following are facts, preferences, and decisions remembered from previous conversations. \
-             Use them to provide personalized responses.\n",
-            selected.len(),
-            ranked.len(),
-            used,
-            config.prompt_char_budget
-        ));
-
-        // Render selected entries grouped by category, in canonical order.
-        for (category, title) in [
-            (MemoryCategory::Fact, "## Facts"),
-            (MemoryCategory::Preference, "## Preferences"),
-            (MemoryCategory::Decision, "## Decisions"),
-        ] {
-            let group: Vec<&&MemoryEntry> =
-                selected.iter().filter(|e| e.category == category).collect();
-            if group.is_empty() {
-                continue;
-            }
-            parts.push(title.to_string());
-            for e in group {
-                parts.push(format!("- {}", e.content));
-            }
-        }
-
-        if omitted > 0 {
-            parts.push(format!(
-                "\n[{} lower-priority memories not shown — recall them with the MemorySearch tool.]",
-                omitted
-            ));
-        }
-
-        Some(parts.join("\n"))
+        self.build_prompt_fragment_detailed_with(config)
+            .await
+            .map(|f| f.text)
     }
 
     /// Record a recall event for the given entry IDs.
@@ -968,7 +896,7 @@ impl MemoryStore {
             let mut entries = self.entries.lock().await;
             let mut changed = 0usize;
             for entry in entries.iter_mut() {
-                if ids.iter().any(|id| entry.id.starts_with(id.as_str())) {
+                if ids.contains(&entry.id) {
                     boost_on_recall(entry, config);
                     changed += 1;
                 }
@@ -1568,7 +1496,7 @@ pub fn parse_category(s: &str) -> MemoryCategory {
 /// ([`days_since_anchor`]) so ranking and archival can't drift apart. Because
 /// `apply_decay` advances that anchor after writing the decayed importance,
 /// a maintained entry is not decayed a second time here (#1189).
-fn decayed_score(entry: &MemoryEntry, config: &DecayConfig) -> f64 {
+pub(crate) fn decayed_score(entry: &MemoryEntry, config: &DecayConfig) -> f64 {
     decay_score(entry, days_since_anchor(entry), config)
 }
 

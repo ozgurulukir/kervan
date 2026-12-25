@@ -440,3 +440,291 @@ async fn instructions_clear_when_file_deleted_mid_session() {
     let second = QueryLoopConfig::from_engine(&engine, no_budget()).await;
     assert_eq!(second.project_instructions, None);
 }
+
+fn seed_memory_file(dir: &std::path::Path) -> std::path::PathBuf {
+    use crate::engine::memory::MemoryEntry;
+    let path = dir.join("memory.jsonl");
+    let mk = |id: &str, content: &str, importance: f64| MemoryEntry {
+        id: id.to_string(),
+        content: content.to_string(),
+        category: MemoryCategory::Fact,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        source: "test".to_string(),
+        importance,
+        recall_count: 0,
+        last_recalled_at: None,
+        archived: false,
+        ..Default::default()
+    };
+    let mut entries: Vec<MemoryEntry> = (0..3)
+        .map(|i| {
+            mk(
+                &format!("filler{i}"),
+                &format!(
+                    "filler record {i} {}",
+                    "alpha beta gamma delta epsilon zeta ".repeat(3)
+                ),
+                0.9,
+            )
+        })
+        .collect();
+    entries.push(mk(
+        "pg-target",
+        "Postgres port is 5433 on the staging cluster",
+        0.3,
+    ));
+    let body = entries
+        .iter()
+        .map(|e| serde_json::to_string(e).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, format!("{body}\n")).expect("seed memory file");
+    path
+}
+
+fn user_engine_message(text: &str) -> crate::models::message::Message {
+    use crate::models::message::{ApiUserMessage, Message, MessageContent};
+    Message {
+        uuid: "u1".to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::String(text.to_string()),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    }
+}
+
+#[tokio::test]
+async fn prompt_build_with_boost_off_leaves_memory_file_byte_identical() {
+    // #1363 default: all three flags off — building prompts across
+    // turns writes nothing and boosts nothing.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = seed_memory_file(dir.path());
+    let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    let mut config = base_config();
+    config.services.memory_store = Some(Arc::clone(&store));
+    let mut engine = QueryEngine::new(config);
+    engine.set_messages(vec![user_engine_message("postgres port")]);
+    let before = std::fs::read(&path).expect("seeded file");
+    for _ in 0..3 {
+        let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+        let prompt = loop_config.append_system_prompt.expect("prompt");
+        assert!(prompt.contains("filler record 0"), "{prompt}");
+        assert!(!prompt.contains("## Relevant memory"), "{prompt}");
+    }
+    assert_eq!(
+        std::fs::read(&path).expect("memory file"),
+        before,
+        "boost off (default) must leave memory.jsonl byte-identical"
+    );
+    for e in store.list().await {
+        assert_eq!(e.recall_count, 0);
+    }
+}
+
+#[tokio::test]
+async fn prompt_recall_boost_reinforces_shown_entries_within_one_coalesced_rewrite() {
+    // #1363 Phase A: boost on reinforces shown entries; repeated turns
+    // inside the coalesce window cause no immediate rewrites and at
+    // most one trailing rewrite (the #517/#545 debounce, reused).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = seed_memory_file(dir.path());
+    let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_recall_boost: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+    let mut config = base_config();
+    config.services.memory_store = Some(Arc::clone(&store));
+    let engine = QueryEngine::new(config);
+
+    // Turn 1: leading-edge write lands immediately.
+    let _ = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let after_first = std::fs::read(&path).expect("memory file");
+    let persisted: Vec<_> = MemoryStore::load_with_path(path.clone())
+        .list()
+        .await
+        .into_iter()
+        .filter(|e| e.id.starts_with("filler"))
+        .collect();
+    assert!(
+        persisted
+            .iter()
+            .all(|e| e.recall_count == 1 && e.last_recalled_at.is_some()),
+        "turn 1 must reinforce shown entries: {persisted:?}"
+    );
+
+    // Turns 2 and 3 inside the window: boosted in memory, but the file
+    // is untouched — the rewrites coalesce into one trailing write.
+    let _ = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let _ = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(
+        std::fs::read(&path).expect("memory file"),
+        after_first,
+        "in-window turns must not rewrite memory.jsonl"
+    );
+
+    // The single trailing write persists the final boost of the burst.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let reloaded = MemoryStore::load_with_path(path.clone()).list().await;
+        let fillers: Vec<_> = reloaded
+            .iter()
+            .filter(|e| e.id.starts_with("filler"))
+            .collect();
+        if fillers.iter().all(|e| e.recall_count == 3) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "trailing write never persisted the burst: {fillers:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn relevant_prefetch_renders_before_fragment_only_for_matching_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = seed_memory_file(dir.path());
+    let store = Arc::new(MemoryStore::load_with_path(path));
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_char_budget: 400,
+        relevant_prefetch: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+    let mut config = base_config();
+    config.services.memory_store = Some(Arc::clone(&store));
+    let mut engine = QueryEngine::new(config);
+    engine.set_messages(vec![user_engine_message("postgres port")]);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    let prefetch_at = prompt.find("## Relevant memory").expect("prefetch block");
+    let fragment_at = prompt.find("# Long-term Memory").expect("fragment");
+    assert!(
+        prefetch_at < fragment_at,
+        "prefetch directly before fragment: {prompt}"
+    );
+    assert!(prompt.contains("Postgres port is 5433"), "{prompt}");
+    assert_eq!(
+        prompt.matches("Postgres port is 5433").count(),
+        1,
+        "no double-render across blocks: {prompt}"
+    );
+
+    // Non-matching query: no block at all.
+    let mut engine = QueryEngine::new({
+        let mut c = base_config();
+        c.services.memory_store = Some(Arc::clone(&store));
+        c
+    });
+    engine.set_messages(vec![user_engine_message("kubernetes ingress tls")]);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(!prompt.contains("## Relevant memory"), "{prompt}");
+}
+
+#[tokio::test]
+async fn kit_built_engine_inherits_prompt_memory_behaviour() {
+    // #1363: team sub-agent engines built from the kit reach the same
+    // `from_engine` seam — boost and prefetch apply with no separate
+    // code path.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = seed_memory_file(dir.path());
+    let store = Arc::new(MemoryStore::load_with_path(path));
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_char_budget: 400,
+        relevant_prefetch: true,
+        prompt_recall_boost: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.memory_store = Some(Arc::clone(&store));
+    let services = EngineServices::from_kit(&kit);
+    assert!(
+        services
+            .memory_store
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &store)),
+        "kit memory store must flow into engine services"
+    );
+    let mut config = base_config();
+    config.services = services;
+    let mut engine = QueryEngine::new(config);
+    engine.set_messages(vec![user_engine_message("postgres port")]);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(prompt.contains("## Relevant memory"), "{prompt}");
+    assert!(prompt.contains("Postgres port is 5433"), "{prompt}");
+    let target = store
+        .list()
+        .await
+        .into_iter()
+        .find(|e| e.id == "pg-target")
+        .expect("target entry");
+    assert_eq!(
+        target.recall_count, 1,
+        "prefetch-shown entry is prompt-shown and reinforced"
+    );
+}
+
+#[tokio::test]
+async fn prompt_recall_boost_on_degraded_store_writes_nothing() {
+    // #1363 Phase A on a degraded store, through the real `from_engine`
+    // seam: the boost is dropped under the persist lock, so the
+    // operator's file stays byte-identical and no entry keeps a
+    // ranking it would lose at the next load.
+    use crate::engine::memory::MemoryEntry;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    // EISDIR seam: a directory at the memory path degrades the load.
+    std::fs::create_dir_all(&path).expect("dir at memory path");
+    let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    assert!(
+        store.degraded_reason().await.is_some(),
+        "the injected read failure must degrade the store"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    let seeded_path = seed_memory_file(dir.path());
+    assert_eq!(seeded_path, path);
+    let before = std::fs::read(&path).expect("seeded file");
+    // The degraded blind snapshot carries an entry in memory.
+    store
+        .seed_for_tests(MemoryEntry {
+            id: "filler0".to_string(),
+            content:
+                "filler record 0 alpha beta gamma delta epsilon zeta alpha beta gamma delta epsilon zeta alpha beta gamma delta epsilon zeta "
+                    .to_string(),
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: "test".to_string(),
+            importance: 0.9,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+            ..Default::default()
+        })
+        .await;
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_recall_boost: true,
+        ..crate::engine::memory::DecayConfig::default()
+    });
+    let mut config = base_config();
+    config.services.memory_store = Some(Arc::clone(&store));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(prompt.contains("filler record 0"), "{prompt}");
+    assert_eq!(
+        std::fs::read(&path).expect("memory file"),
+        before,
+        "degraded store must drop the prompt-recall boost without writing"
+    );
+    for e in store.list().await {
+        assert_eq!(e.recall_count, 0, "no boost reaches a degraded snapshot");
+    }
+}

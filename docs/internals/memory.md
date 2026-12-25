@@ -14,14 +14,14 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 
 ### Long-Term Memory (`memory.jsonl`)
 
-| Aspect         | Detail                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------- |
-| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`) |
-| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)            |
-| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                   |
-| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt             |
-| **Recall**     | `MemorySearch` tool — keyword search over the store; hits get a decay recall boost           |
-| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                             |
+| Aspect         | Detail                                                                                                                                                                                                                                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                        |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)                                                                                                                                                                   |
+| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
+| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt                                                                                                                                                                    |
+| **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
+| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                                                                                                                                                                                    |
 
 When the daemon starts, `MemoryStore::load()` reads the global
 `~/.kervan/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
@@ -35,6 +35,38 @@ rendered within a character budget (`memory.prompt_char_budget`, default
 6000). The header carries a usage meter (`[3/21 memories · 480/6000 chars]`),
 and when entries don't fit, a trailing note points the model at the
 `MemorySearch` tool. Exact-content duplicates are dropped at load time.
+
+**Prompt-shown reinforcement & query prefetch (#1363):** three opt-in
+read-path behaviours, all default `false` so a default prompt is
+byte-identical to before and building it writes nothing — prompt assembly
+lives in `engine/memory/prompt_memory.rs` and is reached once per query
+from `QueryLoopConfig::from_engine`, so team sub-agent engines built from
+the kit inherit the same behaviour with no separate code path.
+`memory.prompt_recall_boost` reinforces every entry actually shown in the
+prompt (main fragment and prefetch block) through `record_recall` after
+the fragment is built; the existing debounce/coalescing (#517/#545) bounds
+a burst of turns to one leading write plus one trailing rewrite, and a
+degraded store drops the boost without writing. `memory.relevant_prefetch`
+scores visible entries against the latest genuine user message
+(tool-result turns skipped) with the usual keyword scoring and renders
+hits above the 0.5 score threshold as a separate `## Relevant memory`
+block directly before the main fragment — ids already shown in the
+fragment are excluded (no double-render), no hit above threshold renders
+no block at all, and the block has its own smaller character budget
+(1500 chars) so it cannot starve curated fragment entries. The two
+budgets are independent caps, not a shared pool: with both on, the
+combined prompt-memory worst case is the fragment budget (6000 by
+default, endpoint repeat included) plus the 1500-char prefetch cap.
+`memory.endpoint_repeat` repeats the single highest-scored shown entry
+once at the very end of the fragment, so the most important memory is
+both grouped by category and last; the repeat counts against the
+fragment budget — lower-ranked shown entries are dropped to make room,
+and the repeat is skipped when even the top entry alone leaves no
+room, so the header meter stays truthful. Active-only filtering applies to both
+blocks: with `memory.temporal_enabled` on, superseded entries never
+surface in the fragment or the prefetch. `MemorySearch` stays strictly
+read-only throughout — searching never boosts, archives, or otherwise
+changes stored memories (#1194).
 
 **Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `false`): while disabled, the prompt fragment, `MemorySearch`, and listings behave byte-identically to before these fields existed; when enabled, they hide entries whose validity window has closed (or not yet opened) and show only entries with an open window. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
 

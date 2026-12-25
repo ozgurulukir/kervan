@@ -53,6 +53,35 @@ async fn switch_project_resets_recall_debounce() {
 }
 
 #[tokio::test]
+async fn record_recall_matches_ids_exactly_not_by_prefix() {
+    // A short/prefix id must not boost longer ids that merely start
+    // with it; production callers always pass full entry ids.
+    let (_dir, store) = temp_store("memory.jsonl");
+    store
+        .seed_for_tests(entry(
+            "filler0",
+            "first filler fact",
+            MemoryCategory::Fact,
+            0.5,
+        ))
+        .await;
+    store
+        .seed_for_tests(entry(
+            "filler1",
+            "second filler fact",
+            MemoryCategory::Fact,
+            0.5,
+        ))
+        .await;
+    store
+        .record_recall(&["filler".to_string()], &DecayConfig::default())
+        .await;
+    for e in store.list().await {
+        assert_eq!(e.recall_count, 0, "prefix id must not boost {}", e.id);
+    }
+}
+
+#[tokio::test]
 async fn record_recall_with_no_matches_skips_rewrite() {
     let (_dir, store) = temp_store("memory.jsonl");
     store

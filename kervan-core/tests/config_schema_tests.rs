@@ -80,6 +80,9 @@ async fn test_schema_typing_full_roundtrip() {
         },
         temporal_enabled: false,
         write_policy: Default::default(),
+        prompt_recall_boost: false,
+        relevant_prefetch: false,
+        endpoint_repeat: false,
     };
 
     let gateways_cfg = GatewaysConfig {
@@ -337,6 +340,9 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         decision_extraction: DecisionExtractionConfig::default(),
         temporal_enabled: false,
         write_policy: Default::default(),
+        prompt_recall_boost: false,
+        relevant_prefetch: false,
+        endpoint_repeat: false,
     };
     store.set_decay_config(custom_decay.clone());
 

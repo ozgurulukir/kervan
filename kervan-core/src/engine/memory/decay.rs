@@ -111,6 +111,24 @@ pub struct DecayConfig {
     /// Supersede closing additionally requires `temporal_enabled`.
     #[serde(default)]
     pub write_policy: MemoryWritePolicy,
+
+    /// Whether entries shown in the system prompt (main fragment and
+    /// relevant-prefetch block) are reinforced via `record_recall`
+    /// after the prompt is built (#1363). Default: false — building a
+    /// prompt writes nothing. `MemorySearch` never boosts (#1194).
+    #[serde(default)]
+    pub prompt_recall_boost: bool,
+
+    /// Whether query-relevant entries below the fragment cutoff are
+    /// prefetched into a `## Relevant memory` block before the main
+    /// fragment (#1363). Default: false — byte-identical prompt.
+    #[serde(default)]
+    pub relevant_prefetch: bool,
+
+    /// Whether the single highest-scored shown entry is repeated once
+    /// at the very end of the main fragment (#1363). Default: false.
+    #[serde(default)]
+    pub endpoint_repeat: bool,
 }
 
 fn default_decay_rate() -> f64 {
@@ -151,6 +169,9 @@ impl Default for DecayConfig {
             decision_extraction: DecisionExtractionConfig::default(),
             temporal_enabled: false,
             write_policy: MemoryWritePolicy::default(),
+            prompt_recall_boost: false,
+            relevant_prefetch: false,
+            endpoint_repeat: false,
         }
     }
 }
@@ -573,6 +594,9 @@ mod tests {
             },
             temporal_enabled: true,
             write_policy: MemoryWritePolicy::Assist,
+            prompt_recall_boost: true,
+            relevant_prefetch: true,
+            endpoint_repeat: true,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();
