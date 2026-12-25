@@ -289,6 +289,7 @@ mod tests {
             cleanup_interval_hours: 24,
             prompt_char_budget: 6000,
             decision_extraction: Default::default(),
+            temporal_enabled: false,
         }
     }
 
