@@ -207,6 +207,10 @@
     "max": 781,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
+  "kervan-core/src/engine/memory/prompt_memory.rs": {
+    "max": 342,
+    "reason": "prompt-memory assembly grows for #1363 review fixes: genuine-turn alignment, endpoint repeat counted in the fragment budget, one shared snapshot for fragment and prefetch (#1363)"
+  },
   "kervan-core/src/engine/memory/store.rs": {
     "max": 1563,
     "reason": "two-file memory journal with atomic incident/archive writes and recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
