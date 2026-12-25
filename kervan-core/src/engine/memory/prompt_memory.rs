@@ -1,0 +1,294 @@
+//! Prompt-facing memory assembly (#1363): main fragment, query-relevant
+//! prefetch block, and shown entry ids. All gated by `DecayConfig` flags
+//! defaulting off, so a default prompt is byte-identical to before and
+//! building it writes nothing. `MemorySearch` stays read-only (#1194).
+
+use serde_json::Value;
+
+use super::decay::DecayConfig;
+use super::search::score_entries_with_temporal;
+use super::store::{decayed_score, MemoryCategory, MemoryStore};
+use super::temporal;
+use crate::models::message::{Message, MessageContent};
+
+/// Character budget for the relevant-prefetch block (#1363): smaller
+/// than the fragment budget (6000) so a long relevant block cannot
+/// starve the curated fragment entries.
+pub const RELEVANT_PREFETCH_CHAR_BUDGET: usize = 1500;
+
+/// Minimum keyword score for a prefetch hit (#1363). Scores are
+/// `matched_terms / total_terms + 0.25 * importance`, so 0.5 demands
+/// roughly half the query terms (or a strong partial match on a short
+/// query) — below it the block abstains entirely.
+pub const RELEVANT_PREFETCH_MIN_SCORE: f64 = 0.5;
+
+/// The main prompt fragment plus the ids it showed, in ranked order.
+#[derive(Clone, Debug)]
+pub struct PromptFragment {
+    pub text: String,
+    pub shown_ids: Vec<String>,
+}
+
+/// The relevant-prefetch block plus the ids it showed, in score order.
+#[derive(Clone, Debug)]
+pub struct RelevantPrefetch {
+    pub text: String,
+    pub shown_ids: Vec<String>,
+}
+
+/// Everything prompt assembly needs from the store for one query:
+/// the optional prefetch block, the optional main fragment, and every
+/// shown entry id (fragment first, then prefetch, deduplicated).
+#[derive(Clone, Debug, Default)]
+pub struct PromptMemory {
+    pub prefetch: Option<RelevantPrefetch>,
+    pub fragment: Option<PromptFragment>,
+    pub shown_ids: Vec<String>,
+}
+
+impl PromptMemory {
+    /// The blocks in prompt order — prefetch directly before the main
+    /// fragment — or `None` when neither rendered.
+    pub fn append_text(&self) -> Option<String> {
+        let mut blocks = Vec::new();
+        if let Some(prefetch) = &self.prefetch {
+            blocks.push(prefetch.text.clone());
+        }
+        if let Some(fragment) = &self.fragment {
+            blocks.push(fragment.text.clone());
+        }
+        if blocks.is_empty() {
+            None
+        } else {
+            Some(blocks.join("\n\n"))
+        }
+    }
+}
+
+/// Text of the latest genuine user message (#1363). Tool-result turns
+/// are skipped; a latest genuine message without text abstains rather
+/// than scoring against a stale earlier question.
+pub fn latest_user_query(messages: &[Message]) -> Option<String> {
+    for msg in messages.iter().rev() {
+        let MessageContent::User { message, .. } = &msg.content else {
+            continue;
+        };
+        if crate::engine::failover::is_tool_result_turn(msg) {
+            continue;
+        }
+        let text = match &message.content {
+            Value::String(s) => s.clone(),
+            Value::Array(blocks) => blocks
+                .iter()
+                .filter_map(|b| {
+                    if b.get("type").and_then(|v| v.as_str()) == Some("text") {
+                        b.get("text").and_then(|v| v.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        if text.trim().is_empty() {
+            return None;
+        }
+        return Some(text);
+    }
+    None
+}
+
+impl MemoryStore {
+    /// Build both prompt blocks for one query (#1363), honouring
+    /// `endpoint_repeat`/`relevant_prefetch`. `None` when neither
+    /// renders, leaving the prompt byte-identical to no store.
+    pub async fn build_prompt_memory(&self, query: Option<&str>) -> Option<PromptMemory> {
+        let config = self.decay_config();
+        let fragment = self.build_prompt_fragment_detailed_with(&config).await;
+        let prefetch = if config.relevant_prefetch {
+            match query {
+                Some(q) if !q.trim().is_empty() => {
+                    let exclude: Vec<String> = fragment
+                        .as_ref()
+                        .map(|f| f.shown_ids.clone())
+                        .unwrap_or_default();
+                    self.build_relevant_prefetch_with(&config, q, &exclude)
+                        .await
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if fragment.is_none() && prefetch.is_none() {
+            return None;
+        }
+        let mut shown_ids: Vec<String> = fragment
+            .as_ref()
+            .map(|f| f.shown_ids.clone())
+            .unwrap_or_default();
+        if let Some(p) = &prefetch {
+            for id in &p.shown_ids {
+                if !shown_ids.contains(id) {
+                    shown_ids.push(id.clone());
+                }
+            }
+        }
+        Some(PromptMemory {
+            prefetch,
+            fragment,
+            shown_ids,
+        })
+    }
+
+    /// [`build_prompt_fragment_with`](MemoryStore::build_prompt_fragment_with)
+    /// plus the shown entry ids, in ranked order (#1363).
+    pub async fn build_prompt_fragment_detailed_with(
+        &self,
+        config: &DecayConfig,
+    ) -> Option<PromptFragment> {
+        let entries = self.entries.lock().await;
+        // Validity filtering is config-gated: disabled, `is_visible` is
+        // exactly the pre-temporal `!archived` test (#1361).
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let candidates: Vec<&super::store::MemoryEntry> = entries
+            .iter()
+            .filter(|e| {
+                temporal::is_visible(e, &now_iso, config.temporal_enabled)
+                    && !e.content.trim().is_empty()
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+
+        // Rank by decayed importance (highest first; stable on ties so file
+        // order breaks them deterministically).
+        let mut ranked: Vec<(&super::store::MemoryEntry, f64)> = candidates
+            .iter()
+            .map(|e| (*e, decayed_score(e, config)))
+            .collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        // Greedy budget fill on the ranked order.
+        let mut selected: Vec<&super::store::MemoryEntry> = Vec::new();
+        let mut used = 0usize;
+        for (entry, _) in &ranked {
+            // Char (not byte) accounting so the budget means the same thing
+            // for CJK content, which costs ~3 bytes per char.
+            let line_len = entry.content.chars().count() + 2; // "- " prefix
+            if used + line_len > config.prompt_char_budget {
+                continue;
+            }
+            used += line_len;
+            selected.push(entry);
+        }
+        if selected.is_empty() {
+            return None;
+        }
+        let omitted = ranked.len() - selected.len();
+        let shown_ids: Vec<String> = selected.iter().map(|e| e.id.clone()).collect();
+        // Highest-scored shown entry: the first selected in ranked order.
+        let top_shown = selected.first().copied();
+
+        let mut parts = Vec::new();
+        parts.push(format!(
+            "# Long-term Memory [{}/{} memories · {}/{} chars]\n\n\
+             The following are facts, preferences, and decisions remembered from previous conversations. \
+             Use them to provide personalized responses.\n",
+            selected.len(),
+            ranked.len(),
+            used,
+            config.prompt_char_budget
+        ));
+
+        // Render selected entries grouped by category, in canonical order.
+        for (category, title) in [
+            (MemoryCategory::Fact, "## Facts"),
+            (MemoryCategory::Preference, "## Preferences"),
+            (MemoryCategory::Decision, "## Decisions"),
+        ] {
+            let group: Vec<&&super::store::MemoryEntry> =
+                selected.iter().filter(|e| e.category == category).collect();
+            if group.is_empty() {
+                continue;
+            }
+            parts.push(title.to_string());
+            for e in group {
+                parts.push(format!("- {}", e.content));
+            }
+        }
+
+        if omitted > 0 {
+            parts.push(format!(
+                "\n[{} lower-priority memories not shown — recall them with the MemorySearch tool.]",
+                omitted
+            ));
+        }
+
+        // Endpoint redundancy (#1363): the most important shown entry
+        // also closes the fragment, so it is both grouped and last.
+        if config.endpoint_repeat {
+            if let Some(top) = top_shown {
+                parts.push(format!("- {}", top.content));
+            }
+        }
+
+        Some(PromptFragment {
+            text: parts.join("\n"),
+            shown_ids,
+        })
+    }
+
+    /// Query-relevant prefetch block (#1363): visible entries above
+    /// [`RELEVANT_PREFETCH_MIN_SCORE`], excluding fragment-shown ids,
+    /// within [`RELEVANT_PREFETCH_CHAR_BUDGET`]. `None` = abstain.
+    pub async fn build_relevant_prefetch_with(
+        &self,
+        config: &DecayConfig,
+        query: &str,
+        exclude_ids: &[String],
+    ) -> Option<RelevantPrefetch> {
+        let entries = self.entries.lock().await.clone();
+        let scored = score_entries_with_temporal(
+            &entries,
+            query,
+            None,
+            false,
+            usize::MAX,
+            config.temporal_enabled,
+        );
+        let mut shown_ids: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        for (score, entry) in &scored {
+            if *score <= RELEVANT_PREFETCH_MIN_SCORE {
+                continue;
+            }
+            if entry.content.trim().is_empty() || exclude_ids.iter().any(|id| id == &entry.id) {
+                continue;
+            }
+            let line_len = entry.content.chars().count() + 2; // "- " prefix
+            if used + line_len > RELEVANT_PREFETCH_CHAR_BUDGET {
+                continue;
+            }
+            used += line_len;
+            shown_ids.push(entry.id.clone());
+            lines.push(format!("- {}", entry.content));
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let mut parts = vec!["## Relevant memory".to_string()];
+        parts.extend(lines);
+        Some(RelevantPrefetch {
+            text: parts.join("\n"),
+            shown_ids,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "prompt_memory_tests.rs"]
+mod tests;
