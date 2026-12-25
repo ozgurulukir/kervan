@@ -196,19 +196,19 @@
     "reason": "two-file memory journal with crash-safe archive recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 420,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361)"
+    "max": 421,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy config field in test fixture (#1362)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 744,
-    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361)"
+    "max": 755,
+    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 782,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1925,
+    "max": 1635,
     "reason": "two-file memory journal with atomic incident/archive writes and recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
@@ -360,7 +360,7 @@
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/trust/registry.rs": {
-    "max": 648,
+    "max": 604,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/wake.rs": {
@@ -388,15 +388,15 @@
     "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 640,
-    "reason": "evolution.candidates variant (#1053)"
+    "max": 644,
+    "reason": "evolution.candidates variant (#1053); memoryAdd topic_key passthrough for topic-keyed writes (#1362)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 504,
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1822,
+    "max": 1795,
     "reason": "interactive PermissionBridge literal gains the worktree-scope fields (#1332)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -440,7 +440,7 @@
     "reason": "Combine #1197 structured-scrubbing split with #1194 read-only Ask bypass event kind (#1194 + #1197 merge)"
   },
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 471,
+    "max": 406,
     "reason": "dangling-symlink resolution and verbatim-prefix strip in canonicalize_existing_prefix (#1003 follow-up)"
   },
   "kervan-core/src/mesh/framing.rs": {
@@ -520,8 +520,8 @@
     "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/memory.rs": {
-    "max": 334,
-    "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361)"
+    "max": 335,
+    "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361); memoryAdd topic_key passthrough (#1362)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 347,
@@ -532,7 +532,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 737,
+    "max": 733,
     "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/trust.rs": {
@@ -716,8 +716,8 @@
     "reason": "evolution.candidates typed entry (#1053)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1060,
-    "reason": "EvolutionRateResult message field parity (#1071)"
+    "max": 1062,
+    "reason": "EvolutionRateResult message field parity (#1071); MemoryAddParams topic_key passthrough (#1362)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,
