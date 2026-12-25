@@ -290,6 +290,7 @@ mod tests {
             prompt_char_budget: 6000,
             decision_extraction: Default::default(),
             temporal_enabled: false,
+            write_policy: Default::default(),
         }
     }
 

@@ -36,7 +36,9 @@ rendered within a character budget (`memory.prompt_char_budget`, default
 and when entries don't fit, a trailing note points the model at the
 `MemorySearch` tool. Exact-content duplicates are dropped at load time.
 
-**Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. This change delivers the schema and read side only: write-side supersede decisions (closing a previous version at `valid_until` and linking the pair via `supersedes`/`superseded_by` instead of overwriting it) are not wired yet and land in the companion write-path issue. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `false`): while disabled, the prompt fragment, `MemorySearch`, and listings behave byte-identically to before these fields existed; when enabled, they hide entries whose validity window has closed (or not yet opened) and show only entries with an open window. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
+**Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `false`): while disabled, the prompt fragment, `MemorySearch`, and listings behave byte-identically to before these fields existed; when enabled, they hide entries whose validity window has closed (or not yet opened) and show only entries with an open window. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
+
+**Topic-keyed writes (dedup, supersede, audit):** writes are keyed by `(topic_key, category)` within a store. A write with no topic keeps the legacy behavior (append, exact-content dedup only). With a topic, identical active content is a no-op (`created: false`); changed content either supersedes — the previous active entry is closed (`valid_until` set, `superseded_by` linked) and the new entry links back via `supersedes`, published by one whole-file rewrite with snapshot rollback so a failure leaves old-active or new-active, never both — or, under `memory.write_policy=manual` (default), appends alongside the previous version, which stays active. `assist` enables supersede for model/operator writes (`MemoryTool`, `memoryAdd` IPC) and degrades to `manual` while `temporal_enabled` is off (logged once per store). Structured sources always use topic semantics subject to the same temporal gate: deliverable decisions key on their full provenance source including the `:#<n>` sub-index (so sibling decisions never supersede each other; the candidate scan also matches legacy rows by exact source), and incidents key on `incident:<dedup_key>`. With `temporal_enabled` off, structured writes keep the legacy in-place update — one visible entry, no history. A topic-carrying write refuses on a degraded store (a dedup/supersede promise must never degrade to a blind append); topicless appends keep the degraded exemption below. Every outcome (`created`, `noop`, `superseded`, `updated` for the legacy in-place path, `rejected`) is appended to `memory_audit.jsonl` beside `memory.jsonl` with entry id, topic, source, category and timestamp — never raw content — under a dedicated mutex; an audit failure is logged and never fails the memory write. The write paths live in `engine/memory/store_write.rs` (model/operator writes) and `engine/memory/store_upsert.rs` (structured upserts), with the policy helpers in `engine/memory/write.rs` and the audit trail in `engine/memory/audit.rs`.
 
 **Degraded loads refuse to rewrite:** a non-`NotFound` read error
 (`EACCES`, `EISDIR`, a corrupt mount) does not yield a silently-empty store. The
@@ -61,6 +63,11 @@ allowed, because appending one line never republishes existing entries.** So
 `add` / `add_with_importance` (i.e. `memory_add`) keep working — the new line
 lands in the file the load could not parse — while the upserts, which must find
 an existing entry to update, are refused even for what looks like an insert.
+The same line now runs through topic-carrying writes: an `add_with_topic`
+call with a topic (explicit or derived from a structured source) refuses
+while degraded and audits a `rejected` line, because its dedup/supersede
+promise cannot be kept against an unreadable disk; the topicless append
+keeps the exemption above.
 Every guard is re-checked _inside_ the `persist` critical section, so a
 `switch_project` that fails to read the new project's file cannot slip a rewrite
 between the check and the mutation.
@@ -128,8 +135,10 @@ recall (`recall_count`, `last_recalled_at`, importance boost) — the signal
 that keeps frequently-used memories off the age-only decay→archive path.
 
 **Write-path etiquette (MemoryTool):** `content` (one declarative sentence),
-`category`, and an optional `importance` (0.0–1.0, default 0.5) — importance
-ranks entries in the fragment and slows their decay.
+`category`, an optional `importance` (0.0–1.0, default 0.5), and an optional
+`topic_key` — importance ranks entries in the fragment and slows their decay;
+a stable topic (e.g. `user:model-provider`) makes later saves on the same
+fact dedup or supersede instead of accumulating.
 
 ### Auto-Decision Extraction from Deliverables (`extractor.rs`)
 
@@ -146,8 +155,8 @@ To prevent loss of architectural context between sub-agent sessions, Kervan auto
    - Both writers mint the key through one shared function (`engine::memory::decision_provenance_urn`): the harvest pipeline passes the pointer rel path directly, and `catalog extract-decisions` rebuilds it from the catalog entry's `pointer_path` metadata + provenance (`decision_provenance_urn_from_entry`) so manual re-extraction updates the pipeline's record instead of duplicating it. Entries without pointer provenance (mesh CAS publications, layer scans, legacy imports) fall back to the raw catalog URN; ad-hoc file paths key on the path as given inside the `local:` namespace.
    - The pipeline is gated by `memory.decision_extraction` in the config: `enabled: false` skips extraction entirely, and `min_importance` (default 0.85, clamped to 0.0–1.0) sets the importance assigned to persisted decisions.
 3. **Idempotency & Revision Updates:**
-   - Exact-content matches are idempotent no-ops (`created: false`).
-   - If a deliverable is revised with an updated decision under the same title or source URN, the existing entry is updated in-place (updating content, timestamp, and bumping `recall_count`) without generating duplicate entries.
+   - Exact-content matches are idempotent no-ops (`created: false`); re-processing an unchanged deliverable is all no-ops.
+   - If a deliverable is revised with an updated decision under the same title or source URN, the decision is keyed by its full provenance source (including the `:#<n>` sub-index, so sibling decisions stay distinct): with `memory.temporal_enabled` on, the new text is appended as a successor and the previous version is closed (`superseded_by`/`supersedes` linked) — exactly one active version per decision, with history kept on disk. With temporal filtering off, the existing entry keeps the legacy in-place update (content, timestamp, `recall_count` bump) and no duplicates appear.
 4. **Retrieval & Toolbelt:**
    - **Sub-Agents:** Query decisions specifically using `MemorySearchTool` with optional `"category": "decision"`, receiving full source provenance in returned results.
    - **Operators:** Inspect project decisions via CLI:
@@ -172,7 +181,7 @@ When upstream deliverables change, the reactive freshness projection and catalog
    - Keys are composite hashes of `(trigger_urn, affected_urn, symptom_hash)`.
 3. **Storage & Recall:**
    - Persists in the affected workspace's `MemoryStore` under `category: MemoryCategory::Fact` with `importance: 0.85` and `source: "incident:<dedup_key>"`.
-   - Idempotent upsert via `store.upsert_incident()` updates content and bumps recall if already known.
+   - Idempotent upsert via `store.upsert_incident()` keys on that source as the topic: unchanged content is a no-op, changed content supersedes the previous version with `temporal_enabled` on (legacy in-place update, recall bump included, while it is off).
    - Readily retrievable by agents via `MemorySearchTool` queries (e.g. "why did web-client fail?", "have we encountered this breakage before?").
 
 ### Session Memory (`session_memory.rs`)

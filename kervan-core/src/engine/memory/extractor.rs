@@ -499,9 +499,9 @@ pub struct DecisionPersistSummary {
     pub extracted: usize,
     /// New memory entries created in the store.
     pub created: usize,
-    /// Existing entries updated in place. Identical-content no-ops count here
-    /// too: the store reports them as `created: false` idempotent outcomes,
-    /// which are "already up to date" from the caller's perspective.
+    /// Existing entries superseded or updated in place. Identical-content
+    /// no-ops count here too: the store reports them as `created: false`
+    /// idempotent outcomes, "already up to date" from the caller's perspective.
     pub updated: usize,
     /// Decisions dropped because `validate_memory_content` rejected them.
     pub rejected: usize,
@@ -579,10 +579,10 @@ pub async fn process_and_upsert_deliverable_decisions(
             .await
         {
             Ok(outcome) => {
-                // `created: false` covers both the in-place content update and
-                // the identical-content no-op; the store treats the no-op as an
-                // idempotent "already up to date" outcome, so it counts under
-                // `updated` as well.
+                // `created: false` covers both the in-place content update
+                // (temporal filtering off) and the identical-content no-op;
+                // a superseding successor reports `created: true` like a
+                // fresh insert, so every extraction still reconciles.
                 if outcome.created {
                     summary.created += 1;
                 } else {

@@ -11,6 +11,7 @@
 //! - `cleanup`: Periodic cleanup scheduler for memory maintenance
 
 pub mod archive;
+pub mod audit;
 pub mod cleanup;
 pub mod decay;
 pub mod extractor;
@@ -19,7 +20,11 @@ pub(crate) mod journal;
 pub mod registry;
 pub mod search;
 pub mod store;
+mod store_persist;
+mod store_upsert;
+mod store_write;
 pub mod temporal;
+pub mod write;
 
 // Re-export commonly used types for convenience
 pub use archive::MemoryArchive;
@@ -35,3 +40,4 @@ pub use registry::MemoryStoreRegistry;
 pub use search::{entry_score, query_terms, score_entries, score_entries_with_temporal};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};
 pub use temporal::{derive_topic_key, is_active};
+pub use write::{MemoryWritePolicy, WriteOutcomeKind};

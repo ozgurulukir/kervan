@@ -34,12 +34,13 @@ pub(super) async fn scm_memory_add(
     id: RequestId,
     content: String,
     category: String,
+    topic_key: Option<String>,
 ) {
     let cat = engine::memory::parse_category(&category);
     let result = shared
         .memory_stores
         .store_for(cwd)
-        .add(content, cat, "user".to_string())
+        .add_with_topic(content, cat, "user".to_string(), 0.5, topic_key)
         .await;
     let mut conn_guard = writer.lock().await;
     match result {

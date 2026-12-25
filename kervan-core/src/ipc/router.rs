@@ -93,6 +93,10 @@ pub enum ClientMethod {
         content: String,
         #[serde(default = "default_category")]
         category: String,
+        /// Optional topic key (#1362): writes with the same topic and
+        /// category dedup/supersede per `memory.write_policy`.
+        #[serde(default)]
+        topic_key: Option<String>,
     },
     #[serde(rename = "memoryDelete")]
     MemoryDelete { id: String },
