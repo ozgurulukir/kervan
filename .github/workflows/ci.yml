@@ -14,6 +14,11 @@ on:
     tags: ["v*.*.*"]
   pull_request:
     branches: [master]
+  schedule:
+    # Nightly cross-platform smoke (macOS + Windows) so platform-only regressions
+    # are caught even when no release tag is cut.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
 
 # Only pull_request runs share a group: a new push to an open PR cancels the
 # run of the commit it just replaced, instead of spending a full pipeline on a
@@ -31,8 +36,46 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Fast path-filter gate (~5s): skips heavy Rust check/test jobs on docs-only
+  # PRs while always running full Rust validation on push, tag, schedule, and
+  # manual dispatch.
+  changes:
+    name: "Detect changes"
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base_sha="${{ github.event.pull_request.base.sha }}"
+          changed="$(git diff --name-only "$base_sha"...HEAD)"
+          if [ -z "$changed" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Skip Rust check/test only when every changed file is docs/markdown/formatting config.
+          if printf '%s\n' "$changed" | grep -qvE '^(docs/|.*\.md$|\.gitleaks\.toml$|\.prettierrc.*$|\.prettierignore$)'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
     name: "Check + Clippy + Fmt"
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -64,12 +107,9 @@ jobs:
           workspaces: .
           cache-on-failure: true
 
-      # --all-targets --all-features matches the package script and the
-      # documented commands (AGENTS.md): plain `cargo check`/`clippy` skips
-      # tests and feature combinations (#473).
-      - name: Cargo check
-        run: cargo check --workspace --all-targets --all-features --locked
-
+      # Fail fast on formatting before compiling, then run clippy with
+      # --all-targets --all-features (which already performs the full type-check
+      # pass, avoiding a redundant `cargo check` compile).
       - name: Cargo fmt
         run: cargo fmt --all -- --check
 
@@ -103,6 +143,8 @@ jobs:
   # caches), so waiting only delayed the result by the length of `check`.
   test:
     name: "Test"
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -138,6 +180,10 @@ jobs:
 
   platform-smoke:
     name: "Platform smoke (${{ matrix.os }})"
+    # Run cross-platform smoke on master pushes, release tags, nightly schedule,
+    # and manual dispatch — not on every PR push (saves ~126 billed min/PR and
+    # halves PR wall-clock time).
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
