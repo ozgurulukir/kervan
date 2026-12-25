@@ -17,6 +17,7 @@ const ENTRY_POINTS = [
   ".github/workflows/ci.yml",
   ".husky/pre-push",
   "package.json",
+  "scripts/verify-all.mjs",
   "lint-staged.config.js",
   "Makefile",
   "start.sh",
@@ -36,6 +37,12 @@ const ENTRY_POINTS = [
 const LOCK_RESOLVING = "build|check|clippy|test|fetch|run|metadata|nextest";
 const CARGO_SUBCOMMAND = new RegExp(
   `(?:\\bcargo|\\$\\{?CARGO\\}?)\\s+(?:${LOCK_RESOLVING})\\b`,
+  "g",
+);
+// JS gate tables spell the same invocation as an argv array; stripping quotes
+// as prose would hide the POSIX path of `scripts/verify-all.mjs` (#1359 review).
+const CARGO_ARGV = new RegExp(
+  `\\[\\s*["'](?:cargo|\\$\\{?CARGO\\}?)["']\\s*,\\s*["'](?:${LOCK_RESOLVING})["'][^\\]]*\\]`,
   "g",
 );
 
@@ -64,7 +71,7 @@ export function logicalLines(text) {
 
 /** Lines that invoke a lock-resolving cargo subcommand without `--locked`. */
 export function unlocked(text) {
-  return logicalLines(text).filter((line) => {
+  const prose = logicalLines(text).filter((line) => {
     // Error messages quote the command they ran; those are not invocations. The
     // exception is a quoted *`$CARGO`*: `"$CARGO" test …` is how the hooks
     // invoke cargo, and stripping that quoted segment along with the prose used
@@ -77,6 +84,18 @@ export function unlocked(text) {
       CARGO_SUBCOMMAND.test(executable) && !executable.includes("--locked")
     );
   });
+  // JS argv arrays may be wrapped across lines by Prettier; collapse each
+  // bracketed literal to one line before applying the array-form scan. This
+  // scans the raw text: `logicalLines` already drops shell `#` comments for the
+  // prose scan, while stripping `//` here would eat URLs inside string literals.
+  const arrays = text
+    .replace(/\[[^\]]*\]/g, (block) => block.replace(/\s+/g, " "))
+    .split(/\r?\n/)
+    .filter((line) => {
+      CARGO_ARGV.lastIndex = 0;
+      return CARGO_ARGV.test(line) && !line.includes("--locked");
+    });
+  return [...new Set([...prose, ...arrays])];
 }
 
 describe("cargo entry points refuse lockfile drift", () => {
@@ -95,6 +114,17 @@ describe("cargo entry points refuse lockfile drift", () => {
       [],
     );
     assert.deepEqual(unlocked('Fail "cargo build failed"'), []);
+    assert.deepEqual(
+      unlocked('argv: ["cargo", "test", "--workspace", "--locked"]'),
+      [],
+    );
+    assert.deepEqual(unlocked('argv: ["cargo", "test", "--workspace"]'), [
+      'argv: ["cargo", "test", "--workspace"]',
+    ]);
+    assert.deepEqual(
+      unlocked('argv: [\n  "cargo",\n  "test",\n  "--workspace"\n]'),
+      ['argv: [ "cargo", "test", "--workspace" ]'],
+    );
     assert.deepEqual(unlocked("cargo test -- --test-threads=2"), [
       "cargo test -- --test-threads=2",
     ]);
@@ -114,6 +144,9 @@ describe("cargo entry points refuse lockfile drift", () => {
       "cargo nextest run --workspace",
     ]);
     assert.deepEqual(unlocked("cargo nextest run --workspace --locked"), []);
+    assert.deepEqual(unlocked('argv: ["cargo", "nextest", "run"]'), [
+      'argv: ["cargo", "nextest", "run"]',
+    ]);
   });
 
   test('a quoted "$CARGO" is an invocation, not prose (#1356)', () => {

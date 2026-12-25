@@ -186,7 +186,13 @@ describe("the Rust entry runs clippy once", () => {
       pkg.scripts.check,
       /cargo check --workspace --all-targets --all-features --locked/,
     );
-    assert.match(pkg.scripts["verify-all"], /\bnpm run check\b/);
+    // #1359 moved verify-all into a gate table, so `npm run check` can live
+    // either in the npm script or in that table; both must not drop it.
+    const verifyAll = [
+      pkg.scripts["verify-all"],
+      fs.readFileSync(path.join(ROOT, "scripts/verify-all.mjs"), "utf8"),
+    ].join("\n");
+    assert.match(verifyAll, /\bnpm run check\b/);
   });
 });
 

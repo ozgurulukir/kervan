@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { REQUIRE_ENV } from "./posix-shell.mjs";
+import { STATIC_GATES, TEST_GATES } from "./verify-all.mjs";
 import { ROOT, blocks, workflows } from "./workflow-files.mjs";
 
 const FILES = workflows();
@@ -368,15 +369,70 @@ describe("verify-all covers the gates that can run offline", () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(ROOT, "package.json"), "utf8"),
   );
+  const runner = fs.readFileSync(
+    path.join(ROOT, "scripts/verify-all.mjs"),
+    "utf8",
+  );
+
+  test("package.json delegates to the parallel runner", () => {
+    assert.equal(pkg.scripts["verify-all"], "node scripts/verify-all.mjs");
+  });
 
   test("shellcheck and the tooling self-tests are part of it", () => {
-    // Both gates went red in CI while `verify-all` stayed green (#822).
-    const scripts = pkg.scripts["verify-all"];
-    assert.match(scripts, /check-shell\.mjs/);
-    assert.match(scripts, /node --test scripts\/\*\.test\.mjs/);
-    assert.match(scripts, /check-file-length\.mjs/);
-    assert.match(scripts, /check-function-length\.mjs/);
-    assert.match(scripts, /run-sh\.mjs/);
+    // Both gates went red in CI while `verify-all` stayed green (#822). Read
+    // the runner now that the chain moved out of package.json (#1359).
+    assert.match(runner, /check-shell\.mjs/);
+    assert.match(runner, /node --test scripts\/\*\.test\.mjs/);
+    assert.match(runner, /check-file-length\.mjs/);
+    assert.match(runner, /check-function-length\.mjs/);
+    assert.match(runner, /run-sh\.mjs/);
+  });
+
+  test("the runner actually declares and spawns every gate", () => {
+    // Expected argv arrays live here, independent of the runner's exports, so
+    // deleting a gate from STATIC_GATES/TEST_GATES fails this guard rather
+    // than shrinking the expectation with it. The literal check catches a
+    // gate moved out of the executed table into dead code.
+    const expected = [
+      ["npx", "prettier", "--check", "."],
+      ["cargo", "fmt", "--all", "--", "--check"],
+      ["node", "scripts/check-shell.mjs"],
+      ["node", "--test", "scripts/*.test.mjs"],
+      ["node", "scripts/check-file-length.mjs"],
+      ["node", "scripts/check-function-length.mjs"],
+      ["node", "scripts/check-lock-poisoning.mjs"],
+      [
+        "node",
+        "scripts/run-sh.mjs",
+        "scripts/release-sync-version.sh",
+        "--check",
+      ],
+      ["npm", "run", "lint"],
+      ["npm", "run", "typecheck"],
+      ["npm", "run", "build:ui"],
+      ["npm", "run", "check"],
+      ["npm", "test"],
+      ["cargo", "test", "--workspace", "--locked"],
+    ];
+    assert.deepEqual(
+      [...STATIC_GATES, ...TEST_GATES].map((gate) => gate.argv),
+      expected,
+    );
+    const escaped = (token) =>
+      JSON.stringify(token).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const argv of expected) {
+      assert.match(
+        runner,
+        new RegExp(`\\[\\s*${argv.map(escaped).join(",\\s*")},?\\s*\\]`),
+        `the runner does not declare: ${argv.join(" ")}`,
+      );
+    }
+    assert.match(runner, /\bspawn\(/);
+    assert.match(
+      runner,
+      /spawnGate:\s*\(gate, platform\)\s*=>\s*defaultSpawnGate/,
+      "the entry point must run real gates, not a stub",
+    );
   });
 
   test("no npm script invokes a shell directly", () => {

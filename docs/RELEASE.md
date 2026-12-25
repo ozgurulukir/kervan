@@ -45,7 +45,7 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 3. Update the matching `CHANGELOG.md` section and the literal version pins
    in the docs (`README.md` title, `docs/USAGE.md`,
    `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
-4. Run `npm run verify-all` (includes format check, shellcheck, the tooling self-tests, the version-sync check, lint, typecheck, `build:ui` (Vite + CSP check), `cargo check --locked`, `npm test`, and `cargo test --locked`).
+4. Run `npm run verify-all` (via `scripts/verify-all.mjs`: format check, shellcheck, the tooling self-tests, the ratchets, the version-sync check, lint, typecheck, `build:ui` (Vite + CSP check), `cargo check --locked`, `npm test`, and `cargo test --locked` — static gates in a bounded parallel pool on POSIX, then the two test suites sequentially; the original sequential chain on Windows, #1359).
 5. Commit the version and changelog changes.
 6. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
 7. Push the commit and tag together: `git push origin HEAD v<version>`.

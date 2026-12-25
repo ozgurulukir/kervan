@@ -98,6 +98,14 @@ npm run verify-all   # format + shellcheck + self-tests + ratchets + version-syn
 cargo fmt --all
 ```
 
+`npm run verify-all` delegates to `scripts/verify-all.mjs`: on POSIX the static
+gates run in a bounded parallel pool, then `npm test` and
+`cargo test --workspace --locked` run alone and in that order (the Rust suite
+has timing-bearing tests, so no test suite ever shares the cores with static
+gates or with each other). On Windows native it runs the original sequential
+chain, because `npm`/`npx` are `.cmd` shims there; `scripts/verify-all.test.mjs`
+covers both paths offline (#1359).
+
 The `*.sh` gates — the installer and version-sync self-tests,
 `release-sync-version.sh --check` — run under bash, and `check-shell.mjs` needs
 the `shellcheck` linter as well. On Windows native that usually means Git Bash
