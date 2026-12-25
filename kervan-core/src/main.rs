@@ -1500,40 +1500,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // a server that fails its first attempt registers no tools until a
     // reconnect or /mcp refresh succeeds. Buckets publish into the live
     // registry, so later catalog refreshes reach engines without a restart.
-    let mcp_servers = if kervan_config.mcp_enabled {
-        let mut servers = kervan_core::discovery::mcp_config::discover_mcp_servers(
-            std::path::Path::new(&opts.cwd_str),
-        )
-        .await;
-        let workspace_trusted = matches!(
-            kervan_core::engine::trust::lookup(
-                &kervan_config.trust_gate.trusted_workspaces,
-                std::path::Path::new(&opts.cwd_str)
-            ),
-            kervan_core::engine::trust::TrustDecision::Trusted { .. },
-        );
-        let allow_project = kervan_config.mcp_allow_project_scope || workspace_trusted;
-        if !allow_project {
-            let gated: Vec<_> = servers
-                .iter()
-                .filter(|s| s.project_scope && !s.disabled)
-                .collect();
-            for s in &gated {
-                kervan_core::log_lifecycle!(warn, "[mcp] NOT starting project-scope server '{}' from {} — untrusted workspace (#458). Run `kervan trust add` or set mcp_allow_project_scope=true in global config.", s.name, s.config_path);
-            }
-            if !gated.is_empty() {
-                kervan_core::log_lifecycle!(
-                    info,
-                    "[mcp] {} project-scope server(s) withheld; user-scope servers start normally.",
-                    gated.len()
-                );
-            }
-        }
-        servers.retain(|s| allow_project || !s.project_scope);
-        servers
-    } else {
-        Vec::new()
-    };
+    // Discovery + the project-scope filter live in `discover_scoped_servers`
+    // so a later `config reload` reconciles against the very same set (#1333).
+    let mcp_servers = kervan_core::mcp::discover_scoped_servers(
+        std::path::Path::new(&opts.cwd_str),
+        &kervan_config,
+    )
+    .await;
     let mcp_manager = kervan_core::mcp::ConnectionManager::start_all(
         mcp_servers,
         kervan_core::mcp::McpLaunchConfig::from(&kervan_config),

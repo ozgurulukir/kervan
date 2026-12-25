@@ -245,19 +245,15 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
             let reloaded_gate = current_cfg.trust_gate.clone();
             crate::startup::reseed_skill_catalog(shared, &reloaded_gate).await;
 
-            let mut config_json =
-                serde_json::to_value(&current_cfg).unwrap_or(serde_json::json!({}));
-            mask_secret_values(&mut config_json);
-
-            let mut resp = serde_json::json!({
-                "success": true,
-                "config": config_json,
-            });
-            if !outcome.non_reloadable_ignored.is_empty() {
-                resp["non_reloadable_ignored"] =
-                    serde_json::to_value(&outcome.non_reloadable_ignored).unwrap();
-            }
-            Ok(resp)
+            // #1333: reconcile the live MCP runtime with the freshly discovered
+            // server set, so MCP config edits apply without a daemon restart.
+            let non_reloadable = super::mcp::reload_mcp_reconcile(
+                shared,
+                &current_cfg,
+                outcome.non_reloadable_ignored,
+            )
+            .await;
+            Ok(super::mcp::reload_response(&current_cfg, non_reloadable))
         }
         Err(e) => Err(e.to_string()),
     }

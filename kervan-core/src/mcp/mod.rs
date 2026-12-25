@@ -2,16 +2,19 @@
 //!
 //! The daemon spawns configured stdio MCP servers at boot, fetches their tool
 //! catalogs, and registers each remote tool as a first-class engine tool.
-//! The catalog is FROZEN after boot: reconnects revive a connection but never
-//! add or remove registered tools, which keeps the engine's static tool-set
-//! property (and with it the prompt-cache prefix) intact.
+//! The catalog is LIVE (#1333): reconnects, `notifications/tools/list_changed`,
+//! `mcpRefresh`, and the live reconcile a `config reload` runs
+//! ([`ConnectionManager::reconcile`]) can each add, replace or withdraw a
+//! server's bridge bucket in the engine ToolRegistry.
 
 mod bridge;
 pub mod client;
 pub(crate) mod demux;
 mod http;
 mod http_guard;
+mod launch;
 pub mod manager;
+mod reconcile;
 mod sse;
 mod transport;
 mod types;
@@ -20,7 +23,47 @@ pub use client::McpError;
 pub use manager::{
     ConnectionManager, McpCallError, McpLaunchConfig, ServerRuntimeState, ServerStatus,
 };
+pub use reconcile::ReconcileReport;
 pub use types::CallToolOutcome;
+
+/// Discover the MCP servers the daemon should run for `cwd`, with the boot
+/// scope filter applied: `mcp_enabled = false` yields nothing (so a reload
+/// that flips it off stops every slot), and project-scope entries are dropped
+/// unless `mcp_allow_project_scope` is set or the workspace is trusted (#458).
+/// Shared by daemon boot and the `config reload` reconcile (#1333) so both
+/// read the same set.
+pub async fn discover_scoped_servers(
+    cwd: &std::path::Path,
+    config: &crate::config::KervanConfig,
+) -> Vec<crate::discovery::mcp_config::McpServerInfo> {
+    if !config.mcp_enabled {
+        return Vec::new();
+    }
+    let mut servers = crate::discovery::mcp_config::discover_mcp_servers(cwd).await;
+    let workspace_trusted = matches!(
+        crate::engine::trust::lookup(&config.trust_gate.trusted_workspaces, cwd),
+        crate::engine::trust::TrustDecision::Trusted { .. },
+    );
+    let allow_project = config.mcp_allow_project_scope || workspace_trusted;
+    if !allow_project {
+        let gated: Vec<_> = servers
+            .iter()
+            .filter(|s| s.project_scope && !s.disabled)
+            .collect();
+        for s in &gated {
+            crate::log_lifecycle!(warn, "[mcp] NOT starting project-scope server '{}' from {} — untrusted workspace (#458). Run `kervan trust add` or set mcp_allow_project_scope=true in global config.", s.name, s.config_path);
+        }
+        if !gated.is_empty() {
+            crate::log_lifecycle!(
+                info,
+                "[mcp] {} project-scope server(s) withheld; user-scope servers start normally.",
+                gated.len()
+            );
+        }
+    }
+    servers.retain(|s| allow_project || !s.project_scope);
+    servers
+}
 
 /// Protocol version for the Streamable HTTP transport (the revision that
 /// introduced it). stdio and legacy SSE keep [`MCP_PROTOCOL_VERSION`].

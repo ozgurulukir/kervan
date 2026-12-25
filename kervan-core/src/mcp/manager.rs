@@ -2,12 +2,11 @@
 //!
 //! Lifecycle contract: the tool catalog is LIVE. Connect attempts count
 //! toward `max_restarts`; the budget exhausted, a slot parks as Failed (no
-//! automatic retries) but a manual `/mcp refresh` revives it immediately
-//! with a fresh budget. Every Ready transition — and every
-//! `notifications/tools/list_changed` — re-fetches the catalog and
-//! republishes the slot's bridge bucket into the engine ToolRegistry, so
-//! engines observe changes at their next snapshot. While disconnected, a
-//! slot's registered tools return error results instead of disappearing.
+//! automatic retries) but a manual `/mcp refresh` revives it immediately with
+//! a fresh budget. Every Ready transition — and every
+//! `notifications/tools/list_changed` — re-fetches the catalog and republishes
+//! the slot's bridge bucket into the engine ToolRegistry. While disconnected,
+//! a slot's registered tools return error results instead of disappearing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,12 +21,14 @@ use crate::tools::Tool;
 
 use super::bridge::McpToolBridge;
 use super::client::{McpClient, McpError};
+use super::launch::spawn_slot;
 use super::types::{CallToolOutcome, McpToolDef};
 use super::{composite_tool_name, MCP_BACKOFF_INITIAL_MS, MCP_BACKOFF_MAX_MS};
 
 /// Runtime knobs, mirrored from config at boot
-/// (same bridge pattern as `MicroCompactConfig`).
-#[derive(Clone, Debug)]
+/// (same bridge pattern as `MicroCompactConfig`). `PartialEq` gates the
+/// live-reload reconcile: a changed knob restarts the slot (#1333).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpLaunchConfig {
     /// Per-handshake-RPC budget: bounds each initialize / tools/list step.
     pub startup_timeout: Duration,
@@ -85,43 +86,60 @@ pub struct ServerStatus {
     pub reason: Option<String>,
 }
 
-struct SlotInner {
-    state: ServerRuntimeState,
-    tool_defs: Vec<McpToolDef>,
-    restarts: u32,
-    reason: Option<String>,
-    client: Option<Arc<McpClient>>,
+/// Mutable slot state; `pub(super)` so `mcp::launch` can build slots.
+pub(super) struct SlotInner {
+    pub(super) state: ServerRuntimeState,
+    pub(super) tool_defs: Vec<McpToolDef>,
+    pub(super) restarts: u32,
+    pub(super) reason: Option<String>,
+    pub(super) client: Option<Arc<McpClient>>,
 }
 
-struct ServerSlot {
-    spec: McpServerInfo,
-    cfg: McpLaunchConfig,
+/// One supervised server slot. `pub(super)` so the live-reload reconciler
+/// (`mcp::reconcile`, #1333) can diff specs and stop slots.
+pub(super) struct ServerSlot {
+    pub(super) spec: McpServerInfo,
+    pub(super) cfg: McpLaunchConfig,
+    /// Set by `reconcile` on teardown (#1333): a mid-flight supervisor must
+    /// not publish its catalog after the bucket was withdrawn.
+    pub(super) stopped: std::sync::atomic::AtomicBool,
+    /// Teardown signal (#1333): the supervisor closes its client and exits on
+    /// its next await — never aborted mid-connect (that would leak the child).
+    pub(super) stop_tx: watch::Sender<bool>,
     /// std Mutex: tiny critical sections, never held across an await.
-    inner: std::sync::Mutex<SlotInner>,
+    pub(super) inner: std::sync::Mutex<SlotInner>,
     /// Set once the FIRST connection attempt settles (Ready or Failed);
     /// boot registration awaits it.
-    boot_settled: watch::Receiver<bool>,
+    pub(super) boot_settled: watch::Receiver<bool>,
     /// Manual wake sources (`mcpRefresh`): demand a catalog refresh while
     /// Ready, or an immediate reconnect while Disconnected/Failed. Values
     /// are generation counters; consumers compare against the last one seen.
-    refresh_kick_tx: watch::Sender<u64>,
-    refresh_kick_rx: watch::Receiver<u64>,
-    reconnect_kick_tx: watch::Sender<u64>,
-    reconnect_kick_rx: watch::Receiver<u64>,
+    pub(super) refresh_kick_tx: watch::Sender<u64>,
+    pub(super) refresh_kick_rx: watch::Receiver<u64>,
+    pub(super) reconnect_kick_tx: watch::Sender<u64>,
+    pub(super) reconnect_kick_rx: watch::Receiver<u64>,
 }
 
 impl ServerSlot {
-    fn lock_inner(&self) -> std::sync::MutexGuard<'_, SlotInner> {
+    pub(super) fn lock_inner(&self) -> std::sync::MutexGuard<'_, SlotInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// True once `reconcile` tore this slot down (#1333); read under `lock_inner`.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 pub struct ConnectionManager {
-    slots: RwLock<HashMap<String, Arc<ServerSlot>>>,
+    /// Serializes `reconcile` and `shutdown_all` against concurrent reloads (#1333).
+    pub(super) reconcile_lock: tokio::sync::Mutex<()>,
+    /// `pub(super)`: read/written by the live-reload reconciler (#1333).
+    pub(super) slots: RwLock<HashMap<String, Arc<ServerSlot>>>,
     /// Reset on every Ready transition so transport-failure records
     /// accumulated while a server was down never disable its registered
     /// tools after it comes back.
-    tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
+    pub(super) tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
     /// Attached after construction (the registry is built over the engine's
     /// builtin head); once set, slot catalogs publish into it.
     registry: std::sync::Mutex<Option<crate::tools::registry::ToolRegistryHandle>>,
@@ -154,22 +172,26 @@ pub enum McpCallError {
 }
 
 impl ConnectionManager {
-    fn lock_registry(
+    fn new(tool_health: Option<crate::engine::tool_health::ToolHealthHandle>) -> Arc<Self> {
+        Arc::new(Self {
+            reconcile_lock: tokio::sync::Mutex::new(()),
+            slots: RwLock::new(HashMap::new()),
+            tool_health,
+            registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+
+    pub(super) fn lock_registry(
         &self,
     ) -> std::sync::MutexGuard<'_, Option<crate::tools::registry::ToolRegistryHandle>> {
         self.registry.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Empty manager: for tests of components that only need the handle
-    /// (their lookups miss and surface as "unknown server").
+    /// Empty manager for tests that only need the handle (lookups miss as "unknown server").
     #[cfg(test)]
     pub(crate) fn empty() -> Arc<Self> {
-        Arc::new(Self {
-            slots: RwLock::new(HashMap::new()),
-            tool_health: None,
-            registry: std::sync::Mutex::new(None),
-            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
-        })
+        Self::new(None)
     }
 
     /// Attach the engine's live tool registry. Slot catalogs publish into it
@@ -187,75 +209,24 @@ impl ConnectionManager {
         cfg: McpLaunchConfig,
         tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
     ) -> Arc<Self> {
-        let manager = Arc::new(Self {
-            slots: RwLock::new(HashMap::new()),
-            tool_health,
-            registry: std::sync::Mutex::new(None),
-            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
-        });
+        let manager = Self::new(tool_health);
         {
             let mut slots = manager.slots.write().await;
             for spec in servers {
-                let skip_reason = if spec.disabled {
-                    Some("disabled".to_string())
-                } else if spec.server_type == "stdio" {
-                    if spec.command.as_ref().map(String::is_empty).unwrap_or(true) {
-                        Some("stdio server missing command".to_string())
-                    } else {
-                        None
-                    }
-                } else if matches!(spec.server_type.as_str(), "http" | "sse") {
-                    let ok_url = spec
-                        .url
-                        .as_deref()
-                        .map(|u| u.starts_with("http://") || u.starts_with("https://"))
-                        .unwrap_or(false);
-                    if ok_url {
-                        None
-                    } else {
-                        Some(format!("{} server missing http(s) url", spec.server_type))
-                    }
-                } else {
-                    Some(format!("transport '{}' not supported", spec.server_type))
-                };
-
-                let (boot_tx, boot_rx) = watch::channel(false);
-                let (refresh_kick_tx, refresh_kick_rx) = watch::channel(0u64);
-                let (reconnect_kick_tx, reconnect_kick_rx) = watch::channel(0u64);
-                let slot = Arc::new(ServerSlot {
-                    spec,
-                    cfg: cfg.clone(),
-                    inner: std::sync::Mutex::new(SlotInner {
-                        state: match skip_reason {
-                            Some(_) => ServerRuntimeState::Skipped,
-                            None => ServerRuntimeState::Connecting,
-                        },
-                        tool_defs: Vec::new(),
-                        restarts: 0,
-                        reason: skip_reason,
-                        client: None,
-                    }),
-                    boot_settled: boot_rx,
-                    refresh_kick_tx,
-                    refresh_kick_rx,
-                    reconnect_kick_tx,
-                    reconnect_kick_rx,
-                });
-                if slot.lock_inner().state == ServerRuntimeState::Connecting {
-                    let tracker = manager.tool_health.clone();
-                    tokio::spawn(supervise(
-                        Arc::clone(&manager),
-                        Arc::clone(&slot),
-                        boot_tx,
-                        tracker,
-                    ));
-                } else {
-                    let _ = boot_tx.send(true);
-                }
-                slots.insert(slot.spec.name.clone(), slot);
+                let name = spec.name.clone();
+                slots.insert(name, spawn_slot(&manager, spec, &cfg));
             }
         }
         manager
+    }
+
+    /// Drop every registry-name claim owned by `server_name`, so a removed or
+    /// restarted server never keeps blocking its own tool names (#1333).
+    pub(super) fn release_claims(&self, server_name: &str) {
+        self.name_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, owner| owner != server_name);
     }
 
     fn try_claim_tool_name(&self, server_name: &str, registry_name: &str) -> bool {
@@ -300,6 +271,9 @@ impl ConnectionManager {
         let mut seen = std::collections::HashSet::new();
         for slot in &slots {
             let g = slot.lock_inner();
+            if slot.is_stopped() {
+                continue; // torn down by a reload before boot registration (#1333)
+            }
             if g.state != ServerRuntimeState::Ready && g.tool_defs.is_empty() {
                 continue;
             }
@@ -329,10 +303,16 @@ impl ConnectionManager {
 
     /// Republish one server's current catalog as bridges into the registry.
     /// Called on Ready transitions and `tools/list_changed` refreshes.
-    fn republish_server(self: &Arc<Self>, slot: &ServerSlot) {
+    pub(super) fn republish_server(self: &Arc<Self>, slot: &ServerSlot) {
         let registry = self.lock_registry().clone();
         let Some(registry) = registry else { return };
+        // #1333: the slot lock spans the stopped check AND the registry write,
+        // and `stop_slot` takes it to flip `stopped` and to withdraw the
+        // bucket — so no republish can land after the teardown.
         let g = slot.lock_inner();
+        if slot.is_stopped() {
+            return;
+        }
         let mut bridges: Vec<Arc<dyn Tool>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for def in &g.tool_defs {
@@ -465,9 +445,10 @@ impl ConnectionManager {
         self.status_map().await
     }
 
-    /// Kill every live child. Must run before `std::process::exit` (drops do
-    /// not fire there, so `kill_on_drop` would not).
+    /// Kill every live child before `std::process::exit` (drops do not fire
+    /// there, so `kill_on_drop` would not); serialized against `reconcile`.
     pub async fn shutdown_all(&self) {
+        let _guard = self.reconcile_lock.lock().await;
         let slots: Vec<Arc<ServerSlot>> = self.slots.read().await.values().cloned().collect();
         for slot in slots {
             let client = slot.lock_inner().client.clone();
@@ -484,9 +465,10 @@ impl ConnectionManager {
 /// budget, Failed parks awaiting a manual kick (a kick restarts the budget).
 /// With the live registry, every reconnect or refresh that fetches a catalog
 /// publishes it — tools can appear at any point in the state machine.
-async fn supervise(
+pub(super) async fn supervise(
     manager: Arc<ConnectionManager>,
     slot: Arc<ServerSlot>,
+    mut stop_rx: watch::Receiver<bool>,
     boot_tx: watch::Sender<bool>,
     tool_health: Option<crate::engine::tool_health::ToolHealthHandle>,
 ) {
@@ -500,38 +482,52 @@ async fn supervise(
     let mut manual_reconnect = false;
 
     loop {
+        if slot.is_stopped() {
+            return;
+        } // torn down by reconcile (#1333)
         match McpClient::connect(&slot.spec, cfg.startup_timeout).await {
             Ok((client, tool_defs)) => {
                 let client = Arc::new(client);
                 {
                     let mut g = slot.lock_inner();
+                    if slot.is_stopped() {
+                        // Torn down while connecting: close the child, publish nothing.
+                        drop(g);
+                        client.shutdown().await;
+                        return;
+                    }
                     g.state = ServerRuntimeState::Ready;
                     g.reason = None;
                     g.restarts = 0;
                     g.tool_defs = tool_defs;
                     g.client = Some(Arc::clone(&client));
-                }
-                backoff = cfg.backoff_initial;
-                if let Some(th) = &tool_health {
-                    let g = slot.lock_inner();
-                    for def in &g.tool_defs {
-                        th.reset_tool(&composite_tool_name(&slot.spec.name, &def.name));
+                    if let Some(th) = &tool_health {
+                        for def in &g.tool_defs {
+                            th.reset_tool(&composite_tool_name(&slot.spec.name, &def.name));
+                        }
                     }
                 }
+                backoff = cfg.backoff_initial;
                 manager.republish_server(&slot);
                 let _ = boot_tx.send(true);
 
                 let mut list_rx = client.list_changed();
                 loop {
                     tokio::select! {
+                        _ = stop_rx.changed() => {
+                            client.shutdown().await;
+                            return;
+                        }
                         _ = client.wait_closed() => {
+                            // A reconnect kick leaves this loop through its own
+                            // arm below, so reaching here always means the
+                            // process died: never leave `Ready` without a
+                            // client (#1333).
                             let mut g = slot.lock_inner();
                             g.client = None;
-                            if !manual_reconnect {
-                                g.restarts += 1;
-                                g.reason = Some("server process exited".to_string());
-                                g.state = ServerRuntimeState::Disconnected;
-                            }
+                            g.restarts += 1;
+                            g.reason = Some("server process exited".to_string());
+                            g.state = ServerRuntimeState::Disconnected;
                             break;
                         }
                         _ = list_rx.changed() => {
@@ -581,7 +577,10 @@ async fn supervise(
                 };
                 let _ = boot_tx.send(true);
                 if park {
-                    let _ = reconnect_rx.wait_for(|v| *v != last_reconnect_kick).await;
+                    tokio::select! {
+                        _ = reconnect_rx.wait_for(|v| *v != last_reconnect_kick) => {}
+                        _ = stop_rx.changed() => return,
+                    }
                     last_reconnect_kick = *reconnect_rx.borrow();
                     {
                         let mut g = slot.lock_inner();
@@ -596,6 +595,7 @@ async fn supervise(
         }
 
         tokio::select! {
+            _ = stop_rx.changed() => return,
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(backoff_max);
             }
@@ -641,8 +641,8 @@ async fn refresh_catalog(
     };
     {
         let mut g = slot.lock_inner();
-        if g.tool_defs == defs {
-            return; // no-op refresh: nothing to publish
+        if slot.is_stopped() || g.tool_defs == defs {
+            return; // torn down (#1333), or a no-op refresh: nothing to publish
         }
         g.tool_defs = defs;
         if let Some(th) = tool_health {
