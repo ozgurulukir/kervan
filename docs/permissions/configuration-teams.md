@@ -48,12 +48,15 @@ other value causes the whole `permissions` block to be ignored at daemon startup
 ## Team sub-agents (`teams.tool_permissions`)
 
 Team sub-agents (kervan-team workers) run headless: nothing can answer a
-prompt for them. Under the default `read_only` policy they do not consult
-the permission state at all, so every mutating tool is denied even when an
-allow rule covers it. Setting the knob changes how sub-agent tool calls
-resolve:
+prompt for them. Under the default `read_only` policy they carry a
+live-context read-only bridge: `always_deny_rules` and `always_ask_rules`
+are evaluated for every tool (read-only ones included), while
+`always_allow_rules` are ignored — so every mutating tool is denied even
+when an allow rule covers it, and an uncovered call fails closed instead
+of prompting. Setting the knob changes how sub-agent tool calls resolve:
 
-- `"read_only"` (default) — fail-closed as before; read-only tools work.
+- `"read_only"` (default) — live deny/ask rules apply; allow rules are
+  ignored, so mutating tools fail closed and read-only tools work.
 - `"inherit"` — sub-agents share the daemon's **live** permission state:
   `always_allow_rules` / `always_deny_rules` and the granted search/write
   directories (including mid-session "Always allow" grants). Uncovered
@@ -84,10 +87,11 @@ resolve:
   tool ungated.
 
 - `"bypass"` — everything not matched by a deny or ask rule is allowed;
-  `always_ask` rules still apply (ask is checked before bypass). The snapshot is taken at daemon startup
-  and never flips the interactive session's own mode. Being a copy, it does
-  not see runtime rule changes — mid-session grants and denies reach team
-  workers only in `inherit` mode. The out-of-cwd write boundary
+  `always_ask` rules still apply (ask is checked before bypass, and an
+  ask on a headless bridge fails closed). The bridge shares the daemon's
+  live rule context (a mode override on a derived child), so mid-session
+  deny/ask changes propagate immediately, and it never flips the
+  interactive session's own mode. The out-of-cwd write boundary
   (`additional_write_dirs`, plus the default temp scratch seed) still
   applies at the tools' validators.
 
@@ -123,8 +127,9 @@ protection, deny rules, explicit `always_ask_rules` (a fall-through Ask only
 proceeds inside the scope; an operator-configured ask rule still fails
 closed headless), and the tools' own `..`/symlink containment. Paths outside
 the worktree stay denied, `Bash` and other non-path mutating tools keep
-failing closed on a fall-through Ask, and `read_only` never creates a scoped
-bridge. The fall-through write allowance is keyed on the built-in `Tool`
+failing closed on a fall-through Ask, and `read_only` never enables
+`auto_grant_worktree_root`, so its bridge is never scoped. The fall-through
+write allowance is keyed on the built-in `Tool`
 instance (`is_builtin_write_path_tool`), never on the tool name, so MCP
 tools, remote proxies and alias-registered look-alikes named `FileWrite`
 still fail closed; a remote-dispatched agent (its worktree lives on the
@@ -139,8 +144,9 @@ starts and their `on_completion` wake follow-ups), and the shared
 cron/wake runner. Under `bypass`, unattended cron/wake prompts therefore
 run mutating tools allow-by-default (deny rules and `path_deny` still
 win; an Ask no rule covers still fails closed immediately). Under the
-default `read_only` kits no bridge is carried, so default behavior is
-unchanged.
+default `read_only` policy the kit carries a live-context read-only
+bridge (deny/ask rules apply, allow rules ignored), so mutating tools
+still fail closed exactly as before.
 
 ## Runtime modification
 

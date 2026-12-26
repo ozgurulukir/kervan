@@ -493,7 +493,8 @@ fn subagent_engine_config(
         task_id: None,
         session_memory: None,
         // from_kit carries kit.permission: the headless rule source from
-        // teams.tool_permissions (None under the read_only default) —
+        // teams.tool_permissions (a live-context read-only child under the
+        // read_only default — deny/ask rules apply, allow rules do not) —
         // lets sub-agents use tools covered by the operator's allow
         // rules or bypass, while an uncovered Ask still fails closed
         // instead of prompting.

@@ -284,7 +284,7 @@ async fn toolbelt_names_outside_the_safe_list_gain_nothing() {
 }
 
 #[tokio::test]
-async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
+async fn bypass_shares_live_context_and_never_touches_the_main_mode() {
     let mut cfg = KervanConfig::default();
     cfg.extra.insert(
         "permissions".to_string(),
@@ -310,7 +310,7 @@ async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
     // interactive main session.
     assert!(!Arc::ptr_eq(&bridge.manager, &manager));
 
-    // Deny rules survive the snapshot; everything else is allowed.
+    // Deny rules survive; everything else is allowed.
     assert!(matches!(
         bridge.manager.read().await.check_permission("Bash", None),
         PermissionResult::Deny { .. }
@@ -357,8 +357,8 @@ async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
     ));
 }
 
-/// #1097: the production Bypass snapshot must inherit the daemon
-/// manager's armed state-root protection — a snapshot built purely
+/// #1097: the production Bypass bridge must inherit the daemon
+/// manager's armed state-root protection — a child built purely
 /// from the rule context carries `state_root_protected: None` and
 /// would let team sub-agents rewrite the state-root instruction and
 /// config files (the persistence channel the step-0 deny closes).

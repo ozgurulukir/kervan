@@ -288,8 +288,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5094,
-    "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
+    "max": 5101,
+    "reason": "trust-scope stamp plumbing (#1390)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -516,8 +516,8 @@
     "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 767,
-    "reason": "state-root protection root getter promoted to pub for the bin-crate Bypass bridge inheritance (#1097)"
+    "max": 807,
+    "reason": "live-context read-only child and bypass mode override (#1390)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 786,
@@ -604,8 +604,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2610,
-    "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
+    "max": 2969,
+    "reason": "trust gate moved before stale-skip plus scripted-SSE trust-scope regression test (#1390)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 413,
