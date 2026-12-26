@@ -13,6 +13,23 @@ import {
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
 
+const CATEGORY_ALIASES: Record<string, string> = {
+  fact: "fact",
+  preference: "preference",
+  pref: "preference",
+  decision: "decision",
+  dec: "decision",
+  experience: "experience",
+  exp: "experience",
+};
+
+function categoryColor(category?: string): string {
+  if (category === "preference") return FG_MAGENTA;
+  if (category === "decision") return FG_YELLOW;
+  if (category === "experience") return FG_GREEN;
+  return FG_CYAN;
+}
+
 export const memoryCommand: CliCommand = {
   name: "/memory",
   section: "Templates & Automation",
@@ -26,26 +43,36 @@ export const memoryCommand: CliCommand = {
     if (subCmd === "list" || subCmd === "ls") {
       try {
         const result = await ctx.client.request("memoryList");
-        if (result.count === 0) {
-          console.log(`\n${DIM}No memories stored.${RESET}\n`);
-        } else {
+        const filter = rest.trim().toLowerCase();
+        const target = CATEGORY_ALIASES[filter];
+        if (filter && !target) {
           console.log(
-            `\n${FG_ORANGE}${BOLD}Long-term Memory${RESET} ${DIM}(${result.count})${RESET}\n`,
+            `\n${FG_YELLOW}Usage: /memory list [fact|preference|decision|experience]${RESET}\n`,
           );
-          for (const m of result.memories) {
-            const catColor =
-              m.category === "preference"
-                ? FG_MAGENTA
-                : m.category === "decision"
-                  ? FG_YELLOW
-                  : FG_CYAN;
-            const content =
-              m.content.length > 80 ? m.content.slice(0, 80) + "…" : m.content;
+        } else {
+          const memories = target
+            ? result.memories.filter(
+                (m: { category?: string }) => m.category === target,
+              )
+            : result.memories;
+          if (memories.length === 0) {
+            console.log(`\n${DIM}No memories stored.${RESET}\n`);
+          } else {
             console.log(
-              `  ${catColor}${m.category.padEnd(10)}${RESET} ${FG_WHITE}${content}${RESET}  ${DIM}[${m.id}]${RESET}`,
+              `\n${FG_ORANGE}${BOLD}Long-term Memory${RESET} ${DIM}(${memories.length})${RESET}\n`,
             );
+            for (const m of memories) {
+              const catColor = categoryColor(m.category);
+              const content =
+                m.content.length > 80
+                  ? m.content.slice(0, 80) + "…"
+                  : m.content;
+              console.log(
+                `  ${catColor}${m.category.padEnd(10)}${RESET} ${FG_WHITE}${content}${RESET}  ${DIM}[${m.id}]${RESET}`,
+              );
+            }
+            console.log();
           }
-          console.log();
         }
       } catch (err) {
         console.error(`${FG_RED}${err}${RESET}`);
@@ -53,18 +80,13 @@ export const memoryCommand: CliCommand = {
     } else if (subCmd === "add") {
       // /memory add [category] content
       const parts = rest.split(/\s+/);
-      let category = "fact";
-      let content = rest;
-      if (
-        parts[0] &&
-        ["fact", "preference", "pref", "decision", "dec"].includes(parts[0])
-      ) {
-        category = parts[0];
-        content = parts.slice(1).join(" ");
-      }
+      const category = CATEGORY_ALIASES[parts[0]] ?? "fact";
+      const content = CATEGORY_ALIASES[parts[0]]
+        ? parts.slice(1).join(" ")
+        : rest;
       if (!content) {
         console.log(
-          `\n${FG_YELLOW}Usage: /memory add [fact|preference|decision] <content>${RESET}\n`,
+          `\n${FG_YELLOW}Usage: /memory add [fact|preference|decision|experience] <content>${RESET}\n`,
         );
       } else {
         try {
@@ -218,7 +240,9 @@ export const memoryCommand: CliCommand = {
       );
       console.log(`  ${DIM}  Location: ~/.kervan/memory.jsonl${RESET}`);
       console.log(`  ${DIM}  Format: JSONL (one memory per line)${RESET}`);
-      console.log(`  ${DIM}  Categories: fact / preference / decision${RESET}`);
+      console.log(
+        `  ${DIM}  Categories: fact / preference / decision / experience${RESET}`,
+      );
       console.log(
         `  ${DIM}  Decay: auto-archived after 90 days unused${RESET}`,
       );
@@ -253,10 +277,10 @@ export const memoryCommand: CliCommand = {
 
       console.log(`\n  ${FG_ORANGE}${BOLD}Memory Commands${RESET}\n`);
       console.log(
-        `  ${FG_WHITE}/memory list${RESET}                    ${DIM}List all memories${RESET}`,
+        `  ${FG_WHITE}/memory list [category]${RESET}         ${DIM}List memories (optionally filter by category)${RESET}`,
       );
       console.log(
-        `  ${FG_WHITE}/memory add [category] <text>${RESET}  ${DIM}Add a memory (fact/preference/decision)${RESET}`,
+        `  ${FG_WHITE}/memory add [category] <text>${RESET}  ${DIM}Add a memory (fact/preference/decision/experience)${RESET}`,
       );
       console.log(
         `  ${FG_WHITE}/memory delete <id>${RESET}            ${DIM}Delete a memory${RESET}`,

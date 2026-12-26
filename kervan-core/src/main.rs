@@ -1282,6 +1282,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let evolution_engine = Arc::new(engine::evolution::EvolutionEngine::new(
         std::path::Path::new(&opts.cwd_str),
     ));
+    // #1364: install the fire-and-forget Experience distiller; the
+    // `memory.experience_distillation` config flag gates every call/spawn,
+    // so off means zero model calls and zero writes (and reload can flip it).
+    evolution_engine.install_experience_distiller(Arc::new(
+        engine::evolution::distill::ExperienceDistiller::new(
+            Arc::new(engine::evolution::distill::UnifiedExperienceModel::new(
+                Arc::clone(&api_client),
+            )),
+            engine::evolution::distill::select_cheap_model(
+                &kervan_config.model,
+                &kervan_config.fallback_models,
+            ),
+            kervan_config.network.api_timeout_secs,
+            (*memory_stores).clone(),
+        ),
+    ));
     let telemetry_collector =
         engine::telemetry::retention::open_for_daemon(&kervan_config, &tool_health);
     let file_cache = Arc::new(tokio::sync::Mutex::new(

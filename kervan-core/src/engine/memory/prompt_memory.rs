@@ -252,38 +252,38 @@ pub(crate) fn fragment_from_entries(
     parts.push(match section {
         FragmentSection::LongTerm => format!(
             "# Long-term Memory [{}/{} memories · {}/{} chars]\n\n\
-             The following are facts, preferences, and decisions remembered from previous conversations. \
-             Use them to provide personalized responses.\n",
+             The following are facts, preferences, decisions, and experiences remembered from \
+             previous conversations. Use them to provide personalized responses.\n",
             selected.len(),
             ranked.len(),
             used,
             config.prompt_char_budget
         ),
-        FragmentSection::Project => {
-            "## Project memory\n\n\
-             The following are facts, preferences, and decisions remembered from previous \
-             conversations in this workspace.\n"
-                .to_string()
-        }
+        FragmentSection::Project => "## Project memory\n\n\
+             The following are facts, preferences, decisions, and experiences remembered from \
+             previous conversations in this workspace.\n"
+            .to_string(),
     });
 
     // Render selected entries grouped by category, in canonical order.
     // Project entries nest one level deeper under their section heading.
-    let (fact_t, pref_t, dec_t) = match section {
-        FragmentSection::LongTerm => ("## Facts", "## Preferences", "## Decisions"),
-        FragmentSection::Project => ("### Facts", "### Preferences", "### Decisions"),
+    let heading_prefix = if section == FragmentSection::LongTerm {
+        "##"
+    } else {
+        "###"
     };
     for (category, title) in [
-        (MemoryCategory::Fact, fact_t),
-        (MemoryCategory::Preference, pref_t),
-        (MemoryCategory::Decision, dec_t),
+        (MemoryCategory::Fact, "Facts"),
+        (MemoryCategory::Preference, "Preferences"),
+        (MemoryCategory::Decision, "Decisions"),
+        (MemoryCategory::Experience, "Experience"),
     ] {
         let group: Vec<&&super::store::MemoryEntry> =
             selected.iter().filter(|e| e.category == category).collect();
         if group.is_empty() {
             continue;
         }
-        parts.push(title.to_string());
+        parts.push(format!("{heading_prefix} {title}"));
         for e in group {
             parts.push(format!("- {}", e.content));
         }

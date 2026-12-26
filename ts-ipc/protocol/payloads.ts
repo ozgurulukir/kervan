@@ -89,6 +89,7 @@ export interface MemoryStatsResult {
   facts: number;
   preferences: number;
   decisions: number;
+  experiences: number;
   archived: number;
   avg_importance: number;
 }

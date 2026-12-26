@@ -52,6 +52,16 @@
 > and incidents always key by topic this way. Every write outcome is
 > recorded in `memory_audit.jsonl` beside `memory.jsonl`.
 
+> **Experience category**: memories also accept `experience` (`exp` alias) —
+> distilled lessons from recorded trajectories. `/memory list [category]`
+> filters by `fact`, `preference`, `decision`, or `experience`, and
+> `/memory add [category] <text>` accepts all four. Experience entries are
+> distilled automatically when `memory.experience_distillation` is on; the
+> model never has to write them through `MemoryTool`. They compete within the
+> shared prompt fragment budget under a `## Experience` group
+> (`### Experience` in the project section). See
+> [Memory Mechanism](../internals/memory.md).
+
 > **Reloading memory from disk (`/memory reload` / IPC `memoryReload`)**:
 > re-reads each registered store (global and every active project store) from
 > its own `memory.jsonl`, replacing the in-memory snapshot with the file's

@@ -294,6 +294,7 @@ mod tests {
             prompt_recall_boost: false,
             relevant_prefetch: false,
             endpoint_repeat: false,
+            experience_distillation: false,
         }
     }
 

@@ -17,11 +17,11 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 | Aspect         | Detail                                                                                                                                                                                                                                              |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                        |
-| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)                                                                                                                                                                   |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z), `experience` (distilled lesson from a recorded trajectory)                                                                                                       |
 | **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
 | **Injection**  | Stores loaded at daemon startup; the merged global+project fragment is re-rendered per query (`append_memory_prompt`, #1367) and appended to the system prompt                                                                                      |
 | **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
-| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`, `/memory reload`                                                                                                                                                                  |
+| **Management** | `/memory add`, `/memory list [category]`, `/memory delete`, `/memory clear`, `/memory reload`                                                                                                                                                       |
 
 When the daemon starts, `MemoryStore::load()` reads the global
 `~/.kervan/memory.jsonl`, and the prompt fragment becomes part of the
@@ -107,7 +107,11 @@ once at the very end of the fragment, so the most important memory is
 both grouped by category and last; the repeat counts against the
 fragment budget — lower-ranked shown entries are dropped to make room,
 and the repeat is skipped when even the top entry alone leaves no
-room, so the header meter stays truthful. Active-only filtering applies to both
+room, so the header meter stays truthful. Selected entries are grouped in
+canonical order (`## Facts`, `## Preferences`, `## Decisions`, then
+`## Experience` — nested one level deeper as `### …` in the project
+section), all competing within the one shared budget with no separate
+Experience allowance. Active-only filtering applies to both
 blocks: with `memory.temporal_enabled` on, superseded entries never
 surface in the fragment or the prefetch. `MemorySearch` stays strictly
 read-only throughout — searching never boosts, archives, or otherwise
@@ -249,6 +253,35 @@ unchanged. `UnifiedSearch` inherits the scoring benefit with no new fields.
 `topic_key` — importance ranks entries in the fragment and slows their decay;
 a stable topic (e.g. `user:model-provider`) makes later saves on the same
 fact dedup or supersede instead of accumulating.
+
+### Experience Distillation from Trajectories (`engine/evolution/distill.rs`, #1364)
+
+When `memory.experience_distillation` is enabled (default `false`), terminal
+recorded trajectories (`Completed` and `Error`) are distilled into `Experience`
+memory entries so later sessions benefit from earlier attempts without
+re-deriving them. Experience entries are **distilled by the evolution hook,
+never model-tool-required** — `MemoryTool` accepts the category for manual
+writes, but the normal source is the daemon's background distiller.
+
+Trajectory recording (`EvolutionEngine::record_trajectory`) never waits on
+distillation: `ExperienceDistiller::maybe_spawn` checks the live store config
+gate, takes a single-flight slot, and spawns one fire-and-forget task whose
+slot is released on every exit path. The task builds a tail-capped (8000-char)
+prompt from the already secret-scrubbed trajectory and makes one cheap-model
+call (`Title / Description / Content`, bounded by the main API timeout). Any
+model, parse, or write error is logged and dropped — the recorded trajectory
+is untouched, and the released slot lets the next trajectory process.
+
+A parsed lesson is written through `MemoryStore::add_with_topic` with
+`category: MemoryCategory::Experience`, `source: "evolution:<trajectory_id>"`,
+`importance: 0.7`, and `topic_key: "exp:<sha256(normalized title)>"`. It
+therefore passes `validate_memory_content` like every other write path and
+reuses #1362 dedup/supersede semantics: re-distilling the same lesson is a
+no-op, and a revised lesson under the same title supersedes the previous
+version when `memory.write_policy=assist` with `memory.temporal_enabled` on
+(appends alongside otherwise). `memory.experience_distillation` is a
+`memory.*` key propagated to live stores on `/config reload`, so off means
+zero model calls and zero writes from distillation.
 
 ### Auto-Decision Extraction from Deliverables (`extractor.rs`)
 

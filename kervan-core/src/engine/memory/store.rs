@@ -80,6 +80,10 @@ pub enum MemoryCategory {
     Preference,
     #[serde(rename = "decision")]
     Decision,
+    /// Distilled lesson from a recorded evolution trajectory (never
+    /// model-tool-required; written by the distillation hook).
+    #[serde(rename = "experience")]
+    Experience,
 }
 
 impl std::fmt::Display for MemoryCategory {
@@ -88,6 +92,7 @@ impl std::fmt::Display for MemoryCategory {
             Self::Fact => write!(f, "fact"),
             Self::Preference => write!(f, "preference"),
             Self::Decision => write!(f, "decision"),
+            Self::Experience => write!(f, "experience"),
         }
     }
 }
@@ -1446,6 +1451,10 @@ impl MemoryStore {
             .iter()
             .filter(|e| matches!(e.category, MemoryCategory::Decision))
             .count();
+        let experiences = entries
+            .iter()
+            .filter(|e| matches!(e.category, MemoryCategory::Experience))
+            .count();
         let archived = entries.iter().filter(|e| e.archived).count();
 
         let avg_importance = if total > 0 {
@@ -1459,6 +1468,7 @@ impl MemoryStore {
             facts,
             preferences,
             decisions,
+            experiences,
             archived,
             avg_importance,
         }
@@ -1476,6 +1486,8 @@ pub struct MemoryStats {
     pub preferences: usize,
     /// Number of decision memories.
     pub decisions: usize,
+    /// Number of distilled experience memories.
+    pub experiences: usize,
     /// Number of archived memories.
     pub archived: usize,
     /// Average importance score.
@@ -1487,6 +1499,7 @@ pub fn parse_category(s: &str) -> MemoryCategory {
     match s.to_lowercase().as_str() {
         "preference" | "pref" => MemoryCategory::Preference,
         "decision" | "dec" => MemoryCategory::Decision,
+        "experience" | "exp" => MemoryCategory::Experience,
         _ => MemoryCategory::Fact,
     }
 }

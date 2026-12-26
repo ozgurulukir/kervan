@@ -31,9 +31,11 @@ use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
 mod candidates;
+pub mod distill;
 mod rate;
 use self::candidates::list_candidate_summaries_blocking;
 pub use self::candidates::SkillCandidateSummary;
+pub use self::distill::{ExperienceDistiller, ExperienceModel, UnifiedExperienceModel};
 use self::rate::rate_last_trajectory_blocking;
 pub use self::rate::{EvolutionError, RatedTrajectory};
 
@@ -367,9 +369,20 @@ pub struct EvolutionEngine {
     /// `std` mutex because the guard must cross into `spawn_blocking`
     /// closures; held only inside them, never across an await.
     trajectory_lock: std::sync::Arc<std::sync::Mutex<()>>,
+    /// Installed once at daemon startup (#1364); `None` in standalone tests
+    /// and headless callers that do not distill trajectories.
+    experience_distiller: std::sync::OnceLock<std::sync::Arc<ExperienceDistiller>>,
 }
 
 impl EvolutionEngine {
+    /// Install the fire-and-forget Experience distiller. Called once from
+    /// daemon startup; the `memory.experience_distillation` flag is checked
+    /// per trajectory from the store's live config, so config reload takes
+    /// effect without reinstalling the hook.
+    pub fn install_experience_distiller(&self, distiller: std::sync::Arc<ExperienceDistiller>) {
+        let _ = self.experience_distiller.set(distiller);
+    }
+
     /// Create a new evolution engine.
     /// Uses the daemon home root (`KERVAN_HOME` override, then `~/.kervan`)
     /// for personal cross-project learning.
@@ -392,6 +405,7 @@ impl EvolutionEngine {
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
             stats_write_lock: tokio::sync::Mutex::new(()),
             trajectory_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            experience_distiller: std::sync::OnceLock::new(),
         }
     }
 
@@ -413,6 +427,7 @@ impl EvolutionEngine {
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
             stats_write_lock: tokio::sync::Mutex::new(()),
             trajectory_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            experience_distiller: std::sync::OnceLock::new(),
         }
     }
 
@@ -478,6 +493,13 @@ impl EvolutionEngine {
                     );
                 });
             }
+        }
+
+        // Fire-and-forget distillation of terminal trajectories (#1364).
+        // The append above is already complete; model work runs in a
+        // single-flight background task and never holds up recording.
+        if let Some(distiller) = self.experience_distiller.get().cloned() {
+            distiller.maybe_spawn(&trajectory);
         }
 
         // Increment task count
