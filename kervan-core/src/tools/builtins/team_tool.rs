@@ -592,8 +592,8 @@ impl Tool for TeamTool {
         // resolution — BEFORE deliverable verification, the stale-skip
         // shortcut, or the event drainer can produce a success-shaped
         // result for an untrusted workspace. The daemon-owned home
-        // workspace (and the operator's home dir) is exempt, mirroring
-        // the IPC team gate (`gate_team_target`): Unchecked, never a block.
+        // workspace is exempt, mirroring the IPC team gate
+        // (`gate_team_target`): Unchecked, never a block.
         let trust_scope = if is_trust_exempt_home(&cwd_path) {
             crate::engine::trust::TrustScopeStatus::Unchecked
         } else if let Some(ref cell) = self.trust_gate_cell {
@@ -738,18 +738,17 @@ impl Tool for TeamTool {
     }
 }
 
-/// Whether `cwd` is exempt from the TeamTool workspace trust gate: the
-/// daemon-owned home workspace (`default_home_workspace_dir` — the same
-/// exemption the IPC team gate applies in `gate_team_target`) or the
-/// operator's real home directory (`brand::user_home_opt`, never an inline
-/// `HOME` read). Both resolve to `Unchecked` — never a block — so a team
-/// dispatched from Home Base is not refused for a workspace the daemon
-/// itself owns. An empty home-workspace sentinel (no state root) exempts
-/// nothing.
+/// Whether `cwd` is exempt from the TeamTool workspace trust gate: only
+/// the daemon-owned home workspace (`default_home_workspace_dir` — the
+/// same object the IPC team gate compares against via
+/// `crate::startup::home_directory()` in `gate_team_target`). The
+/// operator's real home is *not* exempt: the IPC gate does not exempt
+/// it, so TeamTool must not either. Exemption resolves to `Unchecked`
+/// — never a block. An empty home-workspace sentinel (no state root)
+/// exempts nothing.
 fn is_trust_exempt_home(cwd: &std::path::Path) -> bool {
     let home_workspace = crate::engine::session_persistence::default_home_workspace_dir();
-    (!home_workspace.as_os_str().is_empty() && cwd == home_workspace)
-        || crate::brand::user_home_opt().is_some_and(|h| cwd == h)
+    !home_workspace.as_os_str().is_empty() && cwd == home_workspace
 }
 
 /// Agent ids become session ids, worktree directories and branch names, so
@@ -2953,6 +2952,39 @@ mod tests {
             "trusted ReadOnly scope must deny the mutating tool downstream: {:?}",
             calls.lock().unwrap()
         );
+    }
+
+    /// Exemption parity with the IPC gate (`gate_team_target`, which
+    /// compares against `default_home_workspace_dir` only): the daemon
+    /// home workspace is exempt, the operator's real home is not, and
+    /// the empty no-state-root sentinel never matches.
+    #[test]
+    fn trust_exemption_matches_ipc_gate_daemon_home_only() {
+        let operator_home = tempfile::tempdir().unwrap();
+        let state_root = tempfile::tempdir().unwrap();
+        {
+            let _env = crate::brand_home::test_env::HomeEnv::new(
+                Some(operator_home.path()),
+                Some(state_root.path()),
+            );
+            let daemon_home = crate::engine::session_persistence::default_home_workspace_dir();
+            assert!(
+                is_trust_exempt_home(&daemon_home),
+                "daemon home workspace must be exempt: {}",
+                daemon_home.display()
+            );
+            assert!(
+                !is_trust_exempt_home(operator_home.path()),
+                "operator real home must not be exempt (IPC gate does not exempt it)"
+            );
+        }
+        {
+            let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+            assert!(
+                !is_trust_exempt_home(std::path::Path::new("")),
+                "empty sentinel must never match"
+            );
+        }
     }
 
     #[test]

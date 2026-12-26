@@ -604,8 +604,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2969,
-    "reason": "trust gate moved before stale-skip plus scripted-SSE trust-scope regression test (#1390)"
+    "max": 3001,
+    "reason": "IPC-parity trust-exemption test pinning daemon-home-only exemption (#1390)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 413,
