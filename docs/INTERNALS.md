@@ -40,3 +40,19 @@ describes both the decay/archive cadence and the opt-in deterministic
 consolidation cadence (`memory.consolidation_interval_hours`), including the
 report-only near-duplicate similarity rule (Jaccard >= 0.9; no merging on
 similarity alone in v1).
+
+## Hermetic memory behavioral eval suite
+
+`kervan-core/src/engine/memory/eval_tests.rs` pins end-to-end long-term memory
+behavior over tempdir stores (no daemon, network, or real `~/.kervan`):
+top-5 retrieval precision across categories, merged global+project vs
+global-only prompt fragments (#1367), temporal supersede visibility across
+fragment/search/listing plus archive history (#1361/#1362), `write_policy`
+assist vs manual and deliverable re-processing idempotency, and abstention plus
+fragment budget/truncation with zero writes while prompt recall boost is off
+(#1363). Run it with
+`cargo test -p kervan-core --lib engine::memory::eval_tests -- --nocapture`;
+each scenario emits greppable `eval <key>=<value>` scorecard lines
+(`precision_at_5`, `active_versions`, `fragment_char_len`, …). Any issue that
+flips a memory default (`memory.temporal_enabled`, `memory.write_policy`) must
+cite this suite's before/after numbers in its PR description.

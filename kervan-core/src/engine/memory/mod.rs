@@ -15,6 +15,9 @@ pub mod audit;
 pub mod cleanup;
 pub mod consolidation;
 pub mod decay;
+#[cfg(test)]
+#[path = "eval_tests.rs"]
+mod eval_tests;
 pub mod extractor;
 pub mod incidents;
 pub(crate) mod journal;
