@@ -13,6 +13,7 @@
 pub mod archive;
 pub mod audit;
 pub mod cleanup;
+pub mod clusters;
 pub mod consolidation;
 pub mod decay;
 #[cfg(test)]
@@ -24,11 +25,13 @@ pub(crate) mod journal;
 pub mod links;
 pub mod merged_prompt;
 pub mod prompt_memory;
+pub mod proposals;
 pub mod registry;
 pub mod search;
 pub mod store;
 mod store_consolidation;
 mod store_persist;
+mod store_proposals;
 mod store_reload;
 mod store_upsert;
 mod store_write;
@@ -53,6 +56,10 @@ pub use merged_prompt::{
 pub use prompt_memory::{
     latest_user_query, PromptFragment, PromptMemory, RelevantPrefetch,
     RELEVANT_PREFETCH_CHAR_BUDGET, RELEVANT_PREFETCH_MIN_SCORE,
+};
+pub use proposals::{
+    ConsolidationProposal, IdleGate, ProposalKind, ProposalQueue, ProposalStatus,
+    SessionRegistryIdleGate,
 };
 pub use registry::MemoryStoreRegistry;
 pub use search::{

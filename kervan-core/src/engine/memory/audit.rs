@@ -49,6 +49,10 @@ pub struct MemoryAuditRecord {
     pub topic_key: Option<String>,
     pub source: String,
     pub category: String,
+    /// Operator-approved consolidation proposal that produced this line
+    /// (#1369). Absent for ordinary writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
 }
 
 impl MemoryAuditRecord {
@@ -66,7 +70,14 @@ impl MemoryAuditRecord {
             topic_key,
             source: source.to_string(),
             category: category.to_string(),
+            proposal_id: None,
         }
+    }
+
+    /// Attach the proposal id for an operator-approved apply/reject line.
+    pub fn with_proposal_id(mut self, proposal_id: &str) -> Self {
+        self.proposal_id = Some(proposal_id.to_string());
+        self
     }
 }
 

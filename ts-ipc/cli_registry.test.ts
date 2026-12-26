@@ -1417,6 +1417,102 @@ describe("CommandRegistry", () => {
     assert.equal(prompted, true);
   });
 
+  test("memoryCommand proposals queries memoryProposals and prints pending records", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => logs.push(args.join(" "));
+    try {
+      const ctx = createMockContext({
+        client: {
+          request: async (method: string) => {
+            requests.push(method);
+            return {
+              count: 1,
+              proposals: [
+                {
+                  proposal_id: "prop:abc",
+                  kind: "merge",
+                  entry_ids: ["d1", "d2"],
+                  rationale: "same fact",
+                  created_at: "2026-01-01T00:00:00Z",
+                  status: "pending",
+                },
+              ],
+            };
+          },
+          call: async () => ({}),
+          disconnect: async () => {},
+        } as any,
+        rl: { prompt: () => (prompted = true) } as any,
+      });
+      await memoryCommand.execute("proposals", ctx);
+    } finally {
+      console.log = origLog;
+    }
+    assert.deepEqual(requests, ["memoryProposals"]);
+    assert.equal(prompted, true);
+    assert.ok(logs.some((l) => l.includes("prop:abc") && l.includes("merge")));
+  });
+
+  test("memoryCommand proposals --json prints raw JSON", async () => {
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => logs.push(args.join(" "));
+    try {
+      const ctx = createMockContext({
+        client: {
+          request: async () => ({ count: 0, proposals: [] }),
+          call: async () => ({}),
+          disconnect: async () => {},
+        } as any,
+      });
+      await memoryCommand.execute("proposals --json", ctx);
+    } finally {
+      console.log = origLog;
+    }
+    assert.ok(logs.some((l) => l.includes('"count": 0')));
+  });
+
+  test("memoryCommand approve sends memoryProposalsApprove with the id", async () => {
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { applied: true, proposal: { status: "approved" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+    });
+
+    await memoryCommand.execute("approve prop:abc", ctx);
+    assert.deepEqual(requests, [
+      { method: "memoryProposalsApprove", params: { id: "prop:abc" } },
+    ]);
+  });
+
+  test("memoryCommand reject sends memoryProposalsReject with the id", async () => {
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { rejected: true, proposal: { status: "rejected" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+    });
+
+    await memoryCommand.execute("reject prop:abc", ctx);
+    assert.deepEqual(requests, [
+      { method: "memoryProposalsReject", params: { id: "prop:abc" } },
+    ]);
+  });
+
   // ── /task ──
   test("taskCommand run sends taskCreate with description and prompt", async () => {
     let prompted = false;

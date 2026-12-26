@@ -17,23 +17,16 @@
 //! All mutations go through [`MemoryStore::apply_consolidation`] (persist lock,
 //! degraded-store refusal, snapshot rollback); this module writes no files.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tracing::{info, warn};
 
-use super::search::query_terms;
+use super::clusters::count_near_duplicate_clusters;
+pub use super::clusters::NEAR_DUPLICATE_JACCARD_THRESHOLD;
 use super::store::{MemoryEntry, MemoryError, MemoryStore};
 use super::temporal::{
     close_entry, derive_topic_key, effective_valid_from, is_active, link_successor,
 };
-
-/// Exact rational form of [`NEAR_DUPLICATE_JACCARD_THRESHOLD`] for pair pruning.
-const JACCARD_NUM: usize = 9;
-const JACCARD_DEN: usize = 10;
-
-/// Minimum Jaccard similarity over `query_terms` for two same-category actives
-/// to be counted in a near-duplicate cluster. Report-only in v1.
-pub const NEAR_DUPLICATE_JACCARD_THRESHOLD: f64 = JACCARD_NUM as f64 / JACCARD_DEN as f64;
 
 /// Counts produced by one consolidation pass over one store.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -169,72 +162,6 @@ fn repair_chain_links(entries: &mut [MemoryEntry]) -> usize {
         }
     }
     repaired
-}
-
-/// Jaccard similarity of two term sets; empty sets have similarity 0.
-fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    if a.is_empty() && b.is_empty() {
-        return 0.0;
-    }
-    let intersection = a.intersection(b).count();
-    let union = a.union(b).count();
-    intersection as f64 / union as f64
-}
-
-fn union_find_find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-    }
-    x
-}
-
-/// Count connected components of size >= 2 over same-category actives whose
-/// `query_terms` Jaccard >= threshold. Report-only: never mutates entries.
-fn count_near_duplicate_clusters(entries: &[MemoryEntry], now_iso: &str) -> usize {
-    let mut by_category: BTreeMap<String, Vec<(usize, BTreeSet<String>)>> = BTreeMap::new();
-    for (idx, entry) in entries.iter().enumerate() {
-        if entry.archived || !is_active(entry, now_iso) {
-            continue;
-        }
-        let terms: BTreeSet<String> = query_terms(&entry.content).into_iter().collect();
-        if !terms.is_empty() {
-            by_category
-                .entry(entry.category.to_string())
-                .or_default()
-                .push((idx, terms));
-        }
-    }
-
-    let mut clusters = 0;
-    for group in by_category.values() {
-        let n = group.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                // Jaccard <= min/max; `den * min < num * max` rules out the pair.
-                let len_i = group[i].1.len();
-                let len_j = group[j].1.len();
-                if JACCARD_DEN * len_i.min(len_j) < JACCARD_NUM * len_i.max(len_j) {
-                    continue;
-                }
-                if jaccard(&group[i].1, &group[j].1) >= NEAR_DUPLICATE_JACCARD_THRESHOLD {
-                    let ri = union_find_find(&mut parent, i);
-                    let rj = union_find_find(&mut parent, j);
-                    if ri != rj {
-                        parent[ri] = rj;
-                    }
-                }
-            }
-        }
-        let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
-        for k in 0..n {
-            let root = union_find_find(&mut parent, k);
-            *sizes.entry(root).or_default() += 1;
-        }
-        clusters += sizes.values().filter(|&&size| size >= 2).count();
-    }
-    clusters
 }
 
 /// Run one deterministic consolidation pass over `store`. All mutations are

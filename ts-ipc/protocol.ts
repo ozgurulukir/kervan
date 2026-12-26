@@ -58,6 +58,9 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "memoryRestore",
   "memoryArchiveList",
   "memoryCleanup",
+  "memoryProposals",
+  "memoryProposalsApprove",
+  "memoryProposalsReject",
 
   // Cron & Automation
   "cronAdd",

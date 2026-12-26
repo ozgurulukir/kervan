@@ -114,6 +114,12 @@ pub enum ClientMethod {
     MemoryArchiveList,
     #[serde(rename = "memoryCleanup")]
     MemoryCleanup,
+    #[serde(rename = "memoryProposals")]
+    MemoryProposals,
+    #[serde(rename = "memoryProposalsApprove")]
+    MemoryProposalsApprove { id: String },
+    #[serde(rename = "memoryProposalsReject")]
+    MemoryProposalsReject { id: String },
     #[serde(rename = "cronAdd")]
     CronAdd {
         name: String,

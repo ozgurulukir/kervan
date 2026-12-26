@@ -130,6 +130,30 @@ export interface MemoryCleanupResult {
   duration_ms: number;
 }
 
+/** One idle-time consolidation proposal (engine/memory/proposals.rs). */
+export interface MemoryConsolidationProposal {
+  proposal_id: string;
+  kind: "merge" | "close" | "rewrite";
+  entry_ids: string[];
+  proposed_content?: string;
+  rationale: string;
+  created_at: string;
+  status: "pending" | "approved" | "rejected" | "stale";
+  note?: string;
+  store_path?: string;
+}
+
+export interface MemoryProposalsResult {
+  proposals: MemoryConsolidationProposal[];
+  count: number;
+}
+
+export interface MemoryProposalDecisionResult {
+  proposal: MemoryConsolidationProposal;
+  applied?: boolean;
+  rejected?: boolean;
+}
+
 export interface GitStatusResult {
   /** Absent on a detached HEAD — the daemon serializes `Option<String>`. */
   branch: string | null;

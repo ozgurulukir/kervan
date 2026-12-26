@@ -21,6 +21,8 @@ The configuration reference was reorganized into the [Configuration](configurati
 ## Memory maintenance keys
 
 - `memory.cleanup_interval_hours` — decay/archive cadence (default `24`).
-- `memory.consolidation_interval_hours` — opt-in deterministic consolidation
-  cadence (`0` or absent = disabled, so existing stores stay byte-identical).
-  Full key description: [Provider Routing Headers](configuration/provider-routing-headers.md).
+- `memory.consolidation_interval_hours` — opt-in cadence (`0` or absent =
+  disabled, so existing stores stay byte-identical), shared by the deterministic
+  consolidation pass and idle-time proposal generation; proposals are applied
+  only after explicit operator approval (`/memory approve <id>`). Full key
+  description: [Provider Routing Headers](configuration/provider-routing-headers.md).

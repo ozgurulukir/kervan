@@ -11,6 +11,7 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
+import { handleMemoryProposals } from "./memoryProposals.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 const CATEGORY_ALIASES: Record<string, string> = {
@@ -34,11 +35,16 @@ export const memoryCommand: CliCommand = {
   name: "/memory",
   section: "Templates & Automation",
   description:
-    "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats|reload",
+    "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats|reload|proposals|approve|reject",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const memArgs = args.trim();
     const subCmd = memArgs.split(/\s+/)[0] || "";
     const rest = memArgs.slice(subCmd.length).trim();
+
+    if (await handleMemoryProposals(subCmd, rest, ctx)) {
+      ctx.rl.prompt();
+      return;
+    }
 
     if (subCmd === "list" || subCmd === "ls") {
       try {
@@ -305,6 +311,15 @@ export const memoryCommand: CliCommand = {
       );
       console.log(
         `  ${FG_WHITE}/memory cleanup${RESET}                ${DIM}Run decay & archive cleanup now${RESET}`,
+      );
+      console.log(
+        `  ${FG_WHITE}/memory proposals [--json]${RESET}     ${DIM}List pending consolidation proposals${RESET}`,
+      );
+      console.log(
+        `  ${FG_WHITE}/memory approve <id>${RESET}           ${DIM}Apply a consolidation proposal${RESET}`,
+      );
+      console.log(
+        `  ${FG_WHITE}/memory reject <id>${RESET}            ${DIM}Reject a consolidation proposal${RESET}`,
       );
       console.log();
     }

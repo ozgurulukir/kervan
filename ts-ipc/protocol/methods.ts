@@ -67,6 +67,8 @@ import type {
   MemoryClearResult,
   MemoryDeleteResult,
   MemoryListResult,
+  MemoryProposalDecisionResult,
+  MemoryProposalsResult,
   MemoryReloadResult,
   MemoryRestoreResult,
   MemoryStatsResult,
@@ -202,6 +204,15 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   memoryRestore: { params: { id: string }; result: MemoryRestoreResult };
   memoryArchiveList: { params: void; result: MemoryArchiveListResult };
   memoryCleanup: { params: void; result: MemoryCleanupResult };
+  memoryProposals: { params: void; result: MemoryProposalsResult };
+  memoryProposalsApprove: {
+    params: { id: string };
+    result: MemoryProposalDecisionResult;
+  };
+  memoryProposalsReject: {
+    params: { id: string };
+    result: MemoryProposalDecisionResult;
+  };
 
   // ── Cron & Automation ──
   cronAdd: { params: CronAddParams; result: CronAddResult };

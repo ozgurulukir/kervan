@@ -177,6 +177,8 @@ pub struct MemoryStore {
     /// Serializes `memory_audit.jsonl` appends (#1362). Leaf lock: taken
     /// last, after `persist`, and released before any other lock.
     pub(crate) audit_lock: Arc<Mutex<()>>,
+    /// Serializes `memory_proposals.jsonl` appends (#1369). Leaf lock.
+    pub(crate) proposals_lock: Arc<Mutex<()>>,
     /// Whether the "`assist` without `temporal_enabled` degrades to
     /// `manual`" warning has been logged for this store (#1362).
     pub(crate) assist_degrade_logged: Arc<AtomicBool>,
@@ -259,6 +261,7 @@ impl MemoryStore {
             file_path: Arc::new(Mutex::new(file_path)),
             persist: Arc::new(Mutex::new(())),
             audit_lock: Arc::new(Mutex::new(())),
+            proposals_lock: Arc::new(Mutex::new(())),
             assist_degrade_logged: Arc::new(AtomicBool::new(false)),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
             last_recall_write: Arc::new(Mutex::new(None)),

@@ -229,8 +229,8 @@ independent, deterministic cadences over the same registry-wide store set
    - **Near-duplicate detection (report-only):** same-category active entries
      are clustered by `query_terms` Jaccard similarity >=
      `NEAR_DUPLICATE_JACCARD_THRESHOLD` (`0.9`). v1 only counts and logs
-     clusters — similarity alone never closes or merges entries; a separate
-     model-assisted follow-up decides those.
+     clusters — similarity alone never closes or merges entries; the second
+     stage below decides those.
 
 All mutations go through `MemoryStore::apply_consolidation` under the `persist`
 lock with degraded-store refusal and exact pre-pass snapshot rollback on write
@@ -238,6 +238,41 @@ failure; a degraded store is skipped once per pass with a warning and never
 aborts the other stores. The pass is idempotent (a second consecutive pass is a
 no-op) and logs one counts-only summary line per store (path, entries closed,
 links repaired, clusters found) with no raw memory content.
+
+#### Two-Stage Consolidation: Idle Proposals & Operator Approval (`proposals.rs`, #1369)
+
+Stage two shares the `memory.consolidation_interval_hours` cadence and adds an
+**idle gate** via `SessionRegistryIdleGate`: generation runs only when at least
+one live session exists and every session reports `turn_busy=false` (the same
+submitter-lock signal `kervan sessions` exposes). When any session is busy, the
+stage skips silently — no model call, no proposal, no notification.
+
+For each non-degraded store, `candidate_clusters` gathers the report-only
+near-duplicate clusters (`clusters.rs`, Jaccard >= 0.9) plus any residual
+same-topic multi-active groups the deterministic pass declined to auto-repair.
+One cheap-model call (`ExperienceModel` seam, tail-capped prompt, bounded to 8
+clusters per pass) proposes one `{ proposal_id, kind: merge|close|rewrite,
+entry_ids, proposed_content?, rationale, created_at, status: pending }` record
+per cluster. Proposal ids are stable hashes of sorted source ids, so an
+already-pending cluster is not re-sent to the model. Model errors, timeouts, and
+malformed or security-rejected responses are logged and skipped; the queue stays
+valid. Records append under the store's `proposals_lock` to
+`memory_proposals.jsonl` beside `memory.jsonl`; replaying the file (last line
+per `proposal_id` wins) preserves the queue across restarts.
+
+**Applied only on explicit operator approval.** IPC `memoryProposals`,
+`memoryProposalsApprove { id }`, and `memoryProposalsReject { id }` (CLI
+`/memory proposals [--json]`, `/memory approve <id>`, `/memory reject <id>`)
+drive the queue. Approval calls `MemoryStore::apply_proposal` under the `persist`
+lock with degraded refusal and exact snapshot rollback: `merge`/`rewrite` writes
+the proposed content as a new topic-chain successor (reusing #1362
+`validate_memory_content` / `validate_topic_key`) and closes sources via
+`valid_until` / `superseded_by`; `close` closes sources without new content.
+Every apply/reject appends `memory_audit.jsonl` lines carrying `proposal_id`.
+Approve and reject are terminal (double-decision is a no-op error); a proposal
+whose sources were archived or superseded elsewhere fails cleanly with no
+partial writes and is marked `stale`; a degraded store refuses and the proposal
+stays `pending` with an error note. Auto-apply is deliberately out of scope.
 
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,

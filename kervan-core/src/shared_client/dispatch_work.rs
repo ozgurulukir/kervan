@@ -58,6 +58,15 @@ pub(crate) async fn dispatch_work(
         ClientMethod::MemoryCleanup => {
             scm_memory_cleanup(shared, writer, id).await;
         }
+        ClientMethod::MemoryProposals => {
+            memory_proposals::scm_memory_proposals(shared, writer, id).await;
+        }
+        ClientMethod::MemoryProposalsApprove { id: proposal_id } => {
+            memory_proposals::scm_memory_proposals_approve(shared, writer, id, proposal_id).await;
+        }
+        ClientMethod::MemoryProposalsReject { id: proposal_id } => {
+            memory_proposals::scm_memory_proposals_reject(shared, writer, id, proposal_id).await;
+        }
         ClientMethod::CronAdd {
             name,
             prompt,
