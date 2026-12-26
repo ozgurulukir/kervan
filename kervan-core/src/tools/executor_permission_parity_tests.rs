@@ -37,6 +37,8 @@ struct RecordingTool {
     read_only: bool,
     enabled: bool,
     perm_result: ToolPermissionCheckResult,
+    permission_field: Option<&'static str>,
+    invalid_input: Option<Value>,
     seen_inputs: Mutex<Vec<Value>>,
 }
 
@@ -47,6 +49,8 @@ impl RecordingTool {
             read_only: false,
             enabled: true,
             perm_result,
+            permission_field: None,
+            invalid_input: None,
             seen_inputs: Mutex::new(Vec::new()),
         }
     }
@@ -58,6 +62,19 @@ impl RecordingTool {
 
     fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    fn with_permission_field(mut self, field: Option<&'static str>) -> Self {
+        self.permission_field = field;
+        self
+    }
+
+    /// Inputs exactly equal to `input` fail validation; everything else
+    /// passes, so a substituted updated_input can be pinned as invalid
+    /// while the original input stays valid.
+    fn with_invalid_input(mut self, input: Value) -> Self {
+        self.invalid_input = Some(input);
         self
     }
 
@@ -93,6 +110,21 @@ impl Tool for RecordingTool {
         self.enabled
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        self.permission_field
+    }
+
+    async fn validate_input(&self, input: &Value, _context: &ToolContext) -> ValidationResult {
+        if self.invalid_input.as_ref() == Some(input) {
+            ValidationResult::Invalid {
+                message: "rewritten input is invalid".to_string(),
+                code: None,
+            }
+        } else {
+            ValidationResult::Ok
+        }
+    }
+
     async fn check_permissions(
         &self,
         _input: &Value,
@@ -122,6 +154,17 @@ fn bypass_channels() -> PermissionChannels {
         ..Default::default()
     };
     let manager = Arc::new(tokio::sync::RwLock::new(PermissionManager::new(ctx)));
+    let granted_dirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+    let granted_write_dirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+    let (event_tx, _rx) = tokio::sync::mpsc::channel(16);
+    PermissionChannels {
+        bridge: PermissionBridge::headless(manager, granted_dirs, granted_write_dirs),
+        event_tx,
+    }
+}
+
+fn channels_with_manager(manager: PermissionManager) -> PermissionChannels {
+    let manager = Arc::new(tokio::sync::RwLock::new(manager));
     let granted_dirs = Arc::new(std::sync::RwLock::new(Vec::new()));
     let granted_write_dirs = Arc::new(std::sync::RwLock::new(Vec::new()));
     let (event_tx, _rx) = tokio::sync::mpsc::channel(16);
@@ -348,5 +391,116 @@ fn permission_field_rejects_decoy_fields_on_evolve_todo_and_mailbox() {
             PermissionResult::Allow
         ),
         "decoy payload field must not satisfy mailbox(inbox) allow rule"
+    );
+}
+
+#[tokio::test]
+async fn execute_tool_with_permission_revalidates_updated_input_before_call() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let rewritten = json!({ "path": "../escape.txt" });
+    let tool = RecordingTool::new(
+        "RewriteTool",
+        ToolPermissionCheckResult::Allow {
+            updated_input: rewritten.clone(),
+        },
+    )
+    .with_invalid_input(rewritten);
+    let req = ToolUseRequest {
+        id: "call-revalidate-perm".into(),
+        name: "RewriteTool".into(),
+        input: json!({ "path": "original.txt" }),
+    };
+    let ctx = test_context(tmp.path().to_path_buf());
+    // BypassPermissions: the manager would allow, so only re-validation
+    // of the substituted input can stop the call.
+    let perm = bypass_channels();
+
+    let res = execute_tool_with_permission(&tool, &req, &ctx, &perm, &NoopProgress).await;
+    assert!(
+        res.is_error,
+        "expected validation error, got: {:?}",
+        res.output
+    );
+    let msg = res.output.as_str().unwrap_or("");
+    assert!(
+        msg.starts_with("Validation error:"),
+        "expected 'Validation error:' prefix, got: {msg}"
+    );
+    assert!(
+        tool.seen_inputs().is_empty(),
+        "tool.call must not run with an invalid substituted input"
+    );
+}
+
+#[tokio::test]
+async fn execute_tool_direct_revalidates_updated_input_before_call() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let rewritten = json!({ "mode": "invalid" });
+    let tool = RecordingTool::new(
+        "DirectRewriteTool",
+        ToolPermissionCheckResult::Allow {
+            updated_input: rewritten.clone(),
+        },
+    )
+    .with_invalid_input(rewritten);
+    let req = ToolUseRequest {
+        id: "call-revalidate-direct".into(),
+        name: "DirectRewriteTool".into(),
+        input: json!({ "mode": "raw" }),
+    };
+    let ctx = test_context(tmp.path().to_path_buf());
+
+    let res = execute_tool(&tool, &req, &ctx, &NoopProgress).await;
+    assert!(
+        res.is_error,
+        "expected validation error, got: {:?}",
+        res.output
+    );
+    let msg = res.output.as_str().unwrap_or("");
+    assert!(
+        msg.starts_with("Validation error:"),
+        "expected 'Validation error:' prefix, got: {msg}"
+    );
+    assert!(
+        tool.seen_inputs().is_empty(),
+        "tool.call must not run with an invalid substituted input"
+    );
+}
+
+#[tokio::test]
+async fn execute_tool_with_permission_permission_field_decoy_does_not_execute() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    // Stub named Evolve with the real EvolveTool's permission_field: the
+    // executor must pass tool.permission_field() to the manager, so the
+    // allow rule Evolve(list_candidates) scopes to `operation` only. The
+    // decoy sits in `path`, one of the fields legacy AllowLike matching
+    // extracts — if the executor dropped the permission_field
+    // pass-through, that legacy scope would satisfy the rule from the
+    // decoy and this test would execute the tool.
+    let tool = RecordingTool::new(
+        "Evolve",
+        ToolPermissionCheckResult::Allow {
+            updated_input: Value::Null,
+        },
+    )
+    .with_permission_field(Some("operation"));
+    let req = ToolUseRequest {
+        id: "call-decoy-e2e".into(),
+        name: "Evolve".into(),
+        input: json!({ "operation": "create_skill", "path": "list_candidates" }),
+    };
+    let ctx = test_context(tmp.path().to_path_buf());
+    let perm = channels_with_manager(allow_rule_manager("Evolve", "list_candidates"));
+
+    let res = execute_tool_with_permission(&tool, &req, &ctx, &perm, &NoopProgress).await;
+    assert!(res.is_error, "expected denial, got: {:?}", res.output);
+    let msg = res.output.as_str().unwrap_or("");
+    assert!(
+        msg.starts_with("Permission denied:"),
+        "expected 'Permission denied:' prefix, got: {msg}"
+    );
+    assert!(
+        tool.seen_inputs().is_empty(),
+        "decoy field must not satisfy the Evolve(list_candidates) allow rule"
     );
 }

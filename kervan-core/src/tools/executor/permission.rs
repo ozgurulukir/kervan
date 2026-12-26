@@ -196,6 +196,23 @@ pub async fn execute_tool_with_permission(
         ToolPermissionCheckResult::Allow { .. } | ToolPermissionCheckResult::Ask { .. } => None,
     };
 
+    // A substituted input never went through the validation above, so
+    // re-validate it before trust-scope, the permission manager, or the
+    // tool call can act on it. Unchanged inputs keep the single validation.
+    if let Some(effective) = &effective_input {
+        if effective != &request.input {
+            if let ValidationResult::Invalid { message, .. } =
+                tool.validate_input(effective, context).await
+            {
+                return tool_error_result(
+                    tool_use_id,
+                    tool_name,
+                    format!("Validation error: {message}"),
+                );
+            }
+        }
+    }
+
     let effective_request_owned = effective_input.map(|input| ToolUseRequest {
         id: request.id.clone(),
         name: request.name.clone(),

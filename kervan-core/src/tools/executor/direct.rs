@@ -76,6 +76,24 @@ pub async fn execute_tool(
         }
     };
 
+    // A substituted input never went through Step 1, so re-validate it
+    // before the tool call can act on it. Unchanged inputs keep the
+    // single validation above.
+    if let Some(effective) = &effective_input {
+        if effective != &request.input {
+            if let ValidationResult::Invalid { message, .. } =
+                tool.validate_input(effective, context).await
+            {
+                return ToolExecutionResult::normal(
+                    tool_use_id,
+                    tool_name,
+                    Value::String(format!("Validation error: {}", message)),
+                    true,
+                );
+            }
+        }
+    }
+
     let effective_request_owned = effective_input.map(|input| ToolUseRequest {
         id: request.id.clone(),
         name: request.name.clone(),
