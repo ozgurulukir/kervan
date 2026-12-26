@@ -171,7 +171,7 @@ export function buildCommandTable(
     {
       names: ["/memory"],
       section: "Templates & Automation",
-      help: "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats|reload",
+      help: "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats|reload|proposals|approve|reject",
     },
     {
       names: ["/team", "/teams"],

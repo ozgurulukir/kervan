@@ -124,13 +124,28 @@ pub(crate) async fn assemble_shared_state(
     let memory_archive = Arc::new(engine::memory::MemoryArchive::load_with_config(
         &memory_decay_config,
     ));
+    let session_registry = Arc::new(engine::shared_session::SessionRegistry::new());
+    let proposal_runner = Arc::new(engine::memory::cleanup::ProposalRunner::new(
+        Arc::new(engine::evolution::distill::UnifiedExperienceModel::new(
+            Arc::clone(&api_client),
+        )),
+        engine::evolution::distill::select_cheap_model(
+            &kervan_config.model,
+            &kervan_config.fallback_models,
+        ),
+        kervan_config.network.api_timeout_secs,
+        Arc::new(engine::memory::SessionRegistryIdleGate::new(Arc::clone(
+            &session_registry,
+        ))),
+    ));
     let memory_cleanup = Arc::new(
         engine::memory::MemoryCleanupScheduler::new(
             Arc::clone(&memory_store),
             Arc::clone(&memory_archive),
             memory_decay_config,
         )
-        .with_stores(Arc::clone(&memory_stores)),
+        .with_stores(Arc::clone(&memory_stores))
+        .with_proposal_runner(proposal_runner),
     );
 
     let shared = SharedState {
@@ -148,7 +163,7 @@ pub(crate) async fn assemble_shared_state(
         _cli_resume_session_id: cli_resume_session_id,
         should_exit: Arc::clone(&should_exit),
         shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
-        session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
+        session_registry,
         started_at: std::time::Instant::now(),
         // Sampled once: the crash directory describes *previous* runs, and a
         // second scan would see the same files (#807). Off the async worker:

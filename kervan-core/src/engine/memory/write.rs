@@ -60,6 +60,9 @@ pub enum WriteOutcomeKind {
     /// Legacy in-place update of an existing entry (structured sources
     /// with `temporal_enabled` off; no history is kept).
     Updated,
+    /// An entry was closed by an operator-approved consolidation proposal
+    /// without a successor (`valid_until` set only).
+    Closed,
     /// The write was refused before persistence (content validation or
     /// a degraded store).
     Rejected,
@@ -72,6 +75,7 @@ impl WriteOutcomeKind {
             Self::Noop => "noop",
             Self::Superseded => "superseded",
             Self::Updated => "updated",
+            Self::Closed => "closed",
             Self::Rejected => "rejected",
         }
     }

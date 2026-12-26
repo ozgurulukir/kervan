@@ -39,7 +39,10 @@ The maintenance section of [Memory Mechanism](internals/memory.md)
 describes both the decay/archive cadence and the opt-in deterministic
 consolidation cadence (`memory.consolidation_interval_hours`), including the
 report-only near-duplicate similarity rule (Jaccard >= 0.9; no merging on
-similarity alone in v1).
+similarity alone in stage 1). Stage 2 generates idle-time model proposals for
+those clusters (`proposals.rs`, `memory_proposals.jsonl`) and applies them only
+after explicit operator approval via `memoryProposalsApprove`; rejection and
+staleness are terminal, with every decision recorded in `memory_audit.jsonl`.
 
 ## Hermetic memory behavioral eval suite
 

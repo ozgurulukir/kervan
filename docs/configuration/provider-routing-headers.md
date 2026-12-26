@@ -106,9 +106,17 @@ in the registry (global and per-project) gets duplicate/multi-active topic
 versions compacted and dangling supersede links repaired; same-category actives
 with `query_terms` Jaccard similarity >= 0.9 are counted as near-duplicate
 clusters on a **report-only** basis (no merging or closing on similarity alone
-in v1). The pass makes no model calls, never changes entry content, is
-idempotent, and skips degraded stores; with the gate off, existing stores stay
-byte-identical. See [Memory Mechanism](../internals/memory.md) for details.
+in stage 1). That deterministic pass makes no model calls, never changes entry
+content, is idempotent, and skips degraded stores.
+
+The same `memory.consolidation_interval_hours` gate (no separate key) also
+enables stage 2: when at least one session exists and all sessions report
+`turn_busy=false`, a cheap model proposes `merge`/`close`/`rewrite` operations
+into `memory_proposals.jsonl`. **Nothing is applied without explicit operator
+approval** via `/memory approve <id>` (`memoryProposalsApprove`);
+`/memory reject <id>` is terminal. With the gate off (`0`, the default), both
+stages stay off and existing stores remain byte-identical. See
+[Memory Mechanism](../internals/memory.md) for details.
 
 The legacy **flat format** still works and is auto-migrated to a `"primary"`
 profile (plus `fallback_N` profiles) on load:

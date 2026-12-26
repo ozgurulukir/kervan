@@ -27,6 +27,7 @@ pub(crate) mod git;
 pub(crate) mod history;
 pub(crate) mod mcp;
 pub(crate) mod memory;
+pub(crate) mod memory_proposals;
 pub(crate) mod memory_reload;
 pub(crate) mod mesh;
 pub(crate) mod mesh_scoping;

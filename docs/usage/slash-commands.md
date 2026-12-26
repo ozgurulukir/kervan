@@ -13,7 +13,7 @@
 /help        Show all commands
 /tokens      (CLI-only) Show token usage (terminal token counter UI)
 /cost        (CLI-only) Show cost estimate (terminal unit-pricing calculator)
-/memory      Memory system info (/memory list|add|delete|clear|stats|reload; see below)
+/memory      Memory system info (/memory list|add|delete|clear|stats|reload|proposals|approve|reject; see below)
 /model       Current model configuration (API keys masked automatically)
 /config      View or reload configuration: /config [reload|show]
 /session     Session info and listing: /session [list|info]
@@ -74,6 +74,20 @@
 > `/config reload` (`config.reload`), which
 > applies `memory.*` config values to live stores but does **not** re-read
 > `memory.jsonl`. See [Memory Mechanism](../internals/memory.md).
+
+> **Consolidation proposals (`/memory proposals`, `/memory approve <id>`, `/memory reject <id>`)**:
+> when `memory.consolidation_interval_hours` is on and every live session is idle
+> (`turn_busy=false`, at least one session), a cheap model may propose `merge`,
+> `close`, or `rewrite` actions for near-duplicate clusters. Proposals land as
+> append-only lines in `memory_proposals.jsonl` beside `memory.jsonl` and are
+> **applied only on explicit operator approval** — the daemon never silently
+> rewrites memory from model judgment. `/memory proposals [--json]` lists pending
+> proposals (IPC `memoryProposals`); `/memory approve <id>` (`memoryProposalsApprove`)
+> applies one and closes its sources with supersede chain links plus
+> `memory_audit.jsonl` lines naming the proposal id; `/memory reject <id>`
+> (`memoryProposalsReject`) is terminal and leaves entries untouched. Approving
+> an already-decided or stale proposal fails cleanly; a stale proposal is marked
+> `stale` with no partial writes. See [Memory Mechanism](../internals/memory.md).
 
 > **`/task` subcommand arity (gateway surfaces, `CommandBridge`)**: on chat
 > gateways, the reserved words are recognized only at exact arity — `list`

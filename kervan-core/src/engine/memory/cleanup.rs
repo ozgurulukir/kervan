@@ -15,6 +15,8 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use super::consolidation::{consolidate_stores, ConsolidationSummary};
+use super::proposals::{generate_proposals, IdleGate, ProposalGenerationSummary};
+use crate::engine::evolution::distill::ExperienceModel;
 use crate::engine::memory::{DecayConfig, MemoryArchive, MemoryStore, MemoryStoreRegistry};
 
 // DEFAULT_CLEANUP_INTERVAL_HOURS is now configured via DecayConfig.cleanup_interval_hours
@@ -53,6 +55,43 @@ pub struct CleanupState {
     pub total_deleted: usize,
 }
 
+/// Idle-time proposal generation configuration (#1369). Shares the
+/// consolidation cadence with `consolidation.rs` and gates every model call
+/// on the live session idle state.
+pub struct ProposalRunner {
+    model: Arc<dyn ExperienceModel>,
+    cheap_model: String,
+    timeout_secs: u64,
+    idle: Arc<dyn IdleGate>,
+}
+
+impl ProposalRunner {
+    pub fn new(
+        model: Arc<dyn ExperienceModel>,
+        cheap_model: String,
+        timeout_secs: u64,
+        idle: Arc<dyn IdleGate>,
+    ) -> Self {
+        Self {
+            model,
+            cheap_model,
+            timeout_secs,
+            idle,
+        }
+    }
+
+    async fn generate(&self, stores: &[Arc<MemoryStore>]) -> ProposalGenerationSummary {
+        generate_proposals(
+            stores,
+            self.model.as_ref(),
+            &self.cheap_model,
+            self.timeout_secs,
+            self.idle.as_ref(),
+        )
+        .await
+    }
+}
+
 /// Memory cleanup scheduler.
 ///
 /// Runs periodic maintenance on the memory store to decay old memories
@@ -73,6 +112,8 @@ pub struct MemoryCleanupScheduler {
     state: Mutex<CleanupState>,
     /// Flag to signal shutdown.
     shutdown: Mutex<bool>,
+    /// Optional idle-time proposal stage (#1369).
+    proposal_runner: Option<Arc<ProposalRunner>>,
 }
 
 impl MemoryCleanupScheduler {
@@ -96,6 +137,7 @@ impl MemoryCleanupScheduler {
             interval_secs,
             state: Mutex::new(CleanupState::default()),
             shutdown: Mutex::new(false),
+            proposal_runner: None,
         }
     }
 
@@ -114,6 +156,7 @@ impl MemoryCleanupScheduler {
             interval_secs,
             state: Mutex::new(CleanupState::default()),
             shutdown: Mutex::new(false),
+            proposal_runner: None,
         }
     }
 
@@ -122,6 +165,13 @@ impl MemoryCleanupScheduler {
     /// session's project memory is decayed and archived like global memory.
     pub fn with_stores(mut self, stores: Arc<MemoryStoreRegistry>) -> Self {
         self.stores = Some(stores);
+        self
+    }
+
+    /// Attach the idle-time proposal stage (#1369). Without a runner the
+    /// consolidation cadence stays purely deterministic (zero model calls).
+    pub fn with_proposal_runner(mut self, runner: Arc<ProposalRunner>) -> Self {
+        self.proposal_runner = Some(runner);
         self
     }
 
@@ -265,6 +315,18 @@ impl MemoryCleanupScheduler {
             None => vec![Arc::clone(&self.memory_store)],
         };
         let summary = consolidate_stores(&stores).await;
+        if let Some(runner) = &self.proposal_runner {
+            let proposals = runner.generate(&stores).await;
+            if proposals.proposals > 0 {
+                crate::log_lifecycle!(
+                    info,
+                    "Memory proposals: {} generated, {} model calls, {} errors",
+                    proposals.proposals,
+                    proposals.model_calls,
+                    proposals.errors
+                );
+            }
+        }
         {
             let mut state = self.state.lock().await;
             state.last_consolidation_run = Some(chrono::Utc::now().to_rfc3339());

@@ -84,6 +84,9 @@ pub(crate) async fn handle_shared_client(
                     | ClientMethod::MemoryRestore { .. }
                     | ClientMethod::MemoryArchiveList
                     | ClientMethod::MemoryCleanup
+                    | ClientMethod::MemoryProposals
+                    | ClientMethod::MemoryProposalsApprove { .. }
+                    | ClientMethod::MemoryProposalsReject { .. }
                     | ClientMethod::CronAdd { .. }
                     | ClientMethod::CronRemove { .. }
                     | ClientMethod::CronToggle { .. }
