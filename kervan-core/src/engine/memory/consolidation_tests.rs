@@ -423,3 +423,134 @@ async fn consolidation_due_respects_disabled_and_live_config_reload() {
     scheduler.run_consolidation().await;
     assert!(!scheduler.is_consolidation_due().await);
 }
+
+#[tokio::test]
+async fn recency_compares_rfc3339_instants_across_offsets_and_z() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let entries = vec![
+        // 00:00Z — lexicographically largest, chronologically oldest.
+        entry(
+            "o1",
+            "offset zero",
+            MemoryCategory::Fact,
+            Some("topic:offsets"),
+            T1,
+            "2026-01-02T00:00:00+00:00",
+        ),
+        // 04:00Z — chronologically newest despite the smaller string.
+        entry(
+            "o2",
+            "offset minus five",
+            MemoryCategory::Fact,
+            Some("topic:offsets"),
+            T1,
+            "2026-01-01T23:00:00-05:00",
+        ),
+        // 03:00Z — `Z` suffix, between the other two.
+        entry(
+            "o3",
+            "zulu",
+            MemoryCategory::Fact,
+            Some("topic:offsets"),
+            T1,
+            "2026-01-02T03:00:00Z",
+        ),
+    ];
+    let store = store_with(path.clone(), &entries);
+
+    let delta = consolidate_store(&store).await.unwrap();
+    assert_eq!(delta.entries_closed, 2);
+    let after_first = bytes(&path);
+
+    let list = store.list().await;
+    let kept = list.iter().find(|e| e.id == "o2").unwrap();
+    assert_eq!(kept.valid_until, None);
+    assert_eq!(kept.supersedes.as_deref(), Some("o3"));
+    for id in ["o1", "o3"] {
+        let closed = list.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(closed.superseded_by.as_deref(), Some("o2"));
+    }
+    assert!(consolidate_store(&store).await.unwrap().is_noop());
+    assert_eq!(bytes(&path), after_first);
+}
+
+#[tokio::test]
+async fn failed_rewrite_rolls_back_in_memory_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = store_with(path.clone(), &multi_active_topic_fixture());
+    let before = bytes(&path);
+    let before_list = store.list().await;
+
+    let serialize = |entries: &[MemoryEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap())
+            .collect()
+    };
+    // Redirect the rewrite target to a directory so the atomic rename fails.
+    *store.file_path.lock().await = dir.path().to_path_buf();
+    assert!(consolidate_store(&store).await.is_err());
+    assert_eq!(serialize(&store.list().await), serialize(&before_list));
+    assert_eq!(bytes(&path), before);
+
+    *store.file_path.lock().await = path;
+    let delta = consolidate_store(&store).await.unwrap();
+    assert_eq!(delta.entries_closed, 1);
+}
+
+#[tokio::test]
+async fn legacy_row_with_successor_is_not_rewritten_into_chain_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let mut legacy = entry(
+        "l1",
+        "newer with stale successor",
+        MemoryCategory::Fact,
+        Some("topic:legacy"),
+        T2,
+        T2,
+    );
+    legacy.superseded_by = Some("l2".to_string());
+    let older = entry(
+        "l2",
+        "older content",
+        MemoryCategory::Fact,
+        Some("topic:legacy"),
+        T1,
+        T1,
+    );
+    let entries = vec![legacy, older];
+    let store = store_with(path.clone(), &entries);
+    let before = bytes(&path);
+
+    let delta = consolidate_store(&store).await.unwrap();
+    assert!(delta.is_noop());
+    assert_eq!(bytes(&path), before);
+    let list = store.list().await;
+    assert_eq!(list[0].superseded_by.as_deref(), Some("l2"));
+    assert_eq!(list[0].valid_until, None);
+    assert_eq!(list[0].supersedes, None);
+    assert_eq!(list[1].superseded_by, None);
+}
+
+#[tokio::test]
+async fn report_only_clustering_runs_without_holding_store_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = store_with(path, &multi_active_topic_fixture());
+
+    let delta = store
+        .apply_consolidation(
+            |_| ConsolidationDelta::default(),
+            |_| {
+                assert!(store.persist.try_lock().is_ok());
+                assert!(store.entries.try_lock().is_ok());
+                1
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(delta.clusters_found, 1);
+}

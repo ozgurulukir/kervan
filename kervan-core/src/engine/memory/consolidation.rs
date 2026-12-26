@@ -1,24 +1,21 @@
 //! Deterministic periodic consolidation pass for memory topics, chains and
 //! near-duplicates (#1365).
 //!
-//! The pass runs on its own cadence inside the existing cleanup loop
-//! (`cleanup.rs`), gated by `DecayConfig::consolidation_interval_hours` (`0` =
-//! disabled). It makes no model calls and never changes entry content:
+//! Runs on its own cadence inside `cleanup.rs`, gated by
+//! `DecayConfig::consolidation_interval_hours` (`0` = disabled), with no model
+//! calls and no content changes:
 //!
-//! 1. Duplicate-topic compaction: multiple active entries under one
-//!    `(topic_key, category)` with identical content → keep the newest active,
-//!    close the rest with `valid_until` + `superseded_by`.
-//! 2. Multi-active repair: multiple actives under one topic with different
-//!    content → keep the latest `valid_from`, close the rest with chain links.
-//! 3. Chain integrity: clear `superseded_by` / `supersedes` pointing at a
-//!    missing id (log the repair, no content changes).
-//! 4. Near-duplicate detection (report-only): cluster same-category actives
-//!    by `query_terms` Jaccard similarity >= [`NEAR_DUPLICATE_JACCARD_THRESHOLD`].
-//!    v1 only counts and logs clusters; similarity alone never closes entries.
+//! 1. Duplicate-topic compaction: identical-content actives under one
+//!    `(topic_key, category)` → keep the newest, close the rest with chain links.
+//! 2. Multi-active repair: differing actives under one topic → keep the latest
+//!    `valid_from`, close the rest with chain links.
+//! 3. Chain integrity: clear dangling `superseded_by` / `supersedes` pointers.
+//! 4. Near-duplicate detection (report-only): cluster same-category actives by
+//!    `query_terms` Jaccard >= [`NEAR_DUPLICATE_JACCARD_THRESHOLD`]; v1 only
+//!    counts and logs, never closes on similarity alone.
 //!
-//! All mutations go through [`MemoryStore::apply_consolidation`], which owns
-//! the persist lock, degraded-store refusal and snapshot rollback. No file
-//! writes happen in this module.
+//! All mutations go through [`MemoryStore::apply_consolidation`] (persist lock,
+//! degraded-store refusal, snapshot rollback); this module writes no files.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -30,9 +27,13 @@ use super::temporal::{
     close_entry, derive_topic_key, effective_valid_from, is_active, link_successor,
 };
 
+/// Exact rational form of [`NEAR_DUPLICATE_JACCARD_THRESHOLD`] for pair pruning.
+const JACCARD_NUM: usize = 9;
+const JACCARD_DEN: usize = 10;
+
 /// Minimum Jaccard similarity over `query_terms` for two same-category actives
 /// to be counted in a near-duplicate cluster. Report-only in v1.
-pub const NEAR_DUPLICATE_JACCARD_THRESHOLD: f64 = 0.9;
+pub const NEAR_DUPLICATE_JACCARD_THRESHOLD: f64 = JACCARD_NUM as f64 / JACCARD_DEN as f64;
 
 /// Counts produced by one consolidation pass over one store.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,9 +73,24 @@ fn topic_key_of(entry: &MemoryEntry) -> Option<String> {
         .or_else(|| derive_topic_key(&entry.source))
 }
 
-/// Deterministic recency key: `valid_from` (or `created_at`), then line order.
-fn recency_key(entry: &MemoryEntry) -> (&str, &str) {
-    (effective_valid_from(entry), entry.created_at.as_str())
+/// Recency by parsed RFC3339 instant (not string order), then raw string and
+/// line order; unparseable timestamps sort below parseable ones.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct RecencyKey<'a> {
+    instant: Option<chrono::DateTime<chrono::Utc>>,
+    raw: &'a str,
+    line: usize,
+}
+
+fn recency_key(entry: &MemoryEntry, line: usize) -> RecencyKey<'_> {
+    let raw = effective_valid_from(entry);
+    RecencyKey {
+        instant: chrono::DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Utc)),
+        raw,
+        line,
+    }
 }
 
 /// Compact duplicate-content and multi-active groups under one
@@ -84,7 +100,9 @@ fn recency_key(entry: &MemoryEntry) -> (&str, &str) {
 fn compact_topic_groups(entries: &mut [MemoryEntry], now_iso: &str) -> usize {
     let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (idx, entry) in entries.iter().enumerate() {
-        if entry.archived || !is_active(entry, now_iso) {
+        // A legacy row naming a successor is closed in chain terms even without
+        // `valid_until`; leave it to chain repair rather than rewriting it.
+        if entry.archived || entry.superseded_by.is_some() || !is_active(entry, now_iso) {
             continue;
         }
         if let Some(topic) = topic_key_of(entry) {
@@ -102,18 +120,10 @@ fn compact_topic_groups(entries: &mut [MemoryEntry], now_iso: &str) -> usize {
         }
         let kept = *indices
             .iter()
-            .max_by(|&&a, &&b| {
-                recency_key(&entries[a])
-                    .cmp(&recency_key(&entries[b]))
-                    .then_with(|| a.cmp(&b))
-            })
+            .max_by_key(|&&i| recency_key(&entries[i], i))
             .expect("group has at least two indices");
         let mut predecessors: Vec<usize> = indices.iter().copied().filter(|&i| i != kept).collect();
-        predecessors.sort_by(|&a, &b| {
-            recency_key(&entries[a])
-                .cmp(&recency_key(&entries[b]))
-                .then_with(|| a.cmp(&b))
-        });
+        predecessors.sort_by_key(|&i| recency_key(&entries[i], i));
         let predecessor_id = predecessors.last().map(|&i| entries[i].id.clone());
         let kept_id = entries[kept].id.clone();
         for &i in &predecessors {
@@ -121,9 +131,8 @@ fn compact_topic_groups(entries: &mut [MemoryEntry], now_iso: &str) -> usize {
                 closed += 1;
             }
         }
-        // Only add a back-link when the kept row has none, so an existing
-        // chain is never rewritten. `link_successor` also materializes
-        // `valid_from` from `created_at` when unset.
+        // Only add a back-link when the kept row has none; `link_successor`
+        // also materializes `valid_from` from `created_at` when unset.
         if let Some(pred_id) = predecessor_id {
             if entries[kept].supersedes.is_none() {
                 link_successor(&mut entries[kept], &pred_id);
@@ -133,8 +142,7 @@ fn compact_topic_groups(entries: &mut [MemoryEntry], now_iso: &str) -> usize {
     closed
 }
 
-/// Clear dangling `superseded_by` / `supersedes` pointers. Returns the number
-/// of pointers repaired; no content or validity fields are touched.
+/// Clear dangling `superseded_by` / `supersedes` pointers, returning the count.
 fn repair_chain_links(entries: &mut [MemoryEntry]) -> usize {
     let ids: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
     let mut repaired = 0;
@@ -181,9 +189,8 @@ fn union_find_find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Count connected components of size >= 2 over same-category active entries
-/// whose `query_terms` Jaccard similarity is at least the threshold.
-/// Report-only: never mutates the entries.
+/// Count connected components of size >= 2 over same-category actives whose
+/// `query_terms` Jaccard >= threshold. Report-only: never mutates entries.
 fn count_near_duplicate_clusters(entries: &[MemoryEntry], now_iso: &str) -> usize {
     let mut by_category: BTreeMap<String, Vec<(usize, BTreeSet<String>)>> = BTreeMap::new();
     for (idx, entry) in entries.iter().enumerate() {
@@ -205,6 +212,12 @@ fn count_near_duplicate_clusters(entries: &[MemoryEntry], now_iso: &str) -> usiz
         let mut parent: Vec<usize> = (0..n).collect();
         for i in 0..n {
             for j in (i + 1)..n {
+                // Jaccard <= min/max; `den * min < num * max` rules out the pair.
+                let len_i = group[i].1.len();
+                let len_j = group[j].1.len();
+                if JACCARD_DEN * len_i.min(len_j) < JACCARD_NUM * len_i.max(len_j) {
+                    continue;
+                }
                 if jaccard(&group[i].1, &group[j].1) >= NEAR_DUPLICATE_JACCARD_THRESHOLD {
                     let ri = union_find_find(&mut parent, i);
                     let rj = union_find_find(&mut parent, j);
@@ -230,11 +243,15 @@ fn count_near_duplicate_clusters(entries: &[MemoryEntry], now_iso: &str) -> usiz
 pub async fn consolidate_store(store: &MemoryStore) -> Result<ConsolidationDelta, MemoryError> {
     let now_iso = chrono::Utc::now().to_rfc3339();
     store
-        .apply_consolidation(|entries| ConsolidationDelta {
-            entries_closed: compact_topic_groups(entries, &now_iso),
-            links_repaired: repair_chain_links(entries),
-            clusters_found: count_near_duplicate_clusters(entries, &now_iso),
-        })
+        .apply_consolidation(
+            |entries| ConsolidationDelta {
+                entries_closed: compact_topic_groups(entries, &now_iso),
+                links_repaired: repair_chain_links(entries),
+                clusters_found: 0,
+            },
+            // Report-only clustering runs on a snapshot after store locks drop.
+            |entries| count_near_duplicate_clusters(entries, &now_iso),
+        )
         .await
 }
 
