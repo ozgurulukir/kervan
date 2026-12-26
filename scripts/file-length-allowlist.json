@@ -396,8 +396,8 @@
     "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 644,
-    "reason": "evolution.candidates variant (#1053); memoryAdd topic_key passthrough for topic-keyed writes (#1362)"
+    "max": 646,
+    "reason": "evolution.candidates variant (#1053); memoryAdd topic_key passthrough for topic-keyed writes (#1362); memoryReload IPC variant for explicit memory reload (#1368)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 504,
@@ -720,12 +720,12 @@
     "reason": "strict positive-int provider menu (#1315), OnboardEofError in runOnboard (#1318); hiddenQuestion/OnboardEofError split to hiddenPrompt.ts (#1330)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 398,
-    "reason": "evolution.candidates typed entry (#1053)"
+    "max": 400,
+    "reason": "evolution.candidates typed entry (#1053); memoryReload typed method entry (#1368)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1062,
-    "reason": "EvolutionRateResult message field parity (#1071); MemoryAddParams topic_key passthrough (#1362)"
+    "max": 1074,
+    "reason": "EvolutionRateResult message field parity (#1071); MemoryAddParams topic_key passthrough (#1362); MemoryReloadResult and MemoryReloadStoreResult shapes (#1368)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,
