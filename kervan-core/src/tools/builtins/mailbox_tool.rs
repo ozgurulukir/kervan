@@ -480,6 +480,10 @@ impl Tool for MailboxTool {
         "mailbox"
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("action")
+    }
+
     fn aliases(&self) -> Vec<&str> {
         vec!["MailboxTool"]
     }

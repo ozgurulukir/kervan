@@ -568,8 +568,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
-    "max": 353,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 357,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 604,
@@ -580,8 +580,8 @@
     "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
-    "max": 978,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 982,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
     "max": 599,
@@ -608,8 +608,8 @@
     "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 413,
-    "reason": "corruption/pagination teaching (#1103)"
+    "max": 417,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
     "max": 313,
@@ -632,8 +632,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2561,
-    "reason": "wave-1 permission-gate hardening: closed event-channel gate cancellation test and pending-count assertion (#1387)"
+    "max": 2565,
+    "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388)"
   },
   "kervan-core/src/tools/trait_def.rs": {
     "max": 354,

@@ -179,19 +179,61 @@ pub async fn execute_tool_with_permission(
         );
     }
 
-    let skill_script_audit = match check_read_only_trust_scope(tool, request, context, permission) {
-        Ok(audit) => audit,
-        Err(err_result) => return err_result,
+    let effective_input = match tool.check_permissions(&request.input, context).await {
+        ToolPermissionCheckResult::Deny { message } => {
+            return tool_error_result(
+                tool_use_id,
+                tool_name,
+                format!("Permission denied: {message}"),
+            );
+        }
+        ToolPermissionCheckResult::Allow { updated_input }
+        | ToolPermissionCheckResult::Ask { updated_input, .. }
+            if !updated_input.is_null() =>
+        {
+            Some(updated_input)
+        }
+        ToolPermissionCheckResult::Allow { .. } | ToolPermissionCheckResult::Ask { .. } => None,
     };
 
-    let input_description = serde_json::to_string(&request.input).ok();
+    // A substituted input never went through the validation above, so
+    // re-validate it before trust-scope, the permission manager, or the
+    // tool call can act on it. Unchanged inputs keep the single validation.
+    if let Some(effective) = &effective_input {
+        if effective != &request.input {
+            if let ValidationResult::Invalid { message, .. } =
+                tool.validate_input(effective, context).await
+            {
+                return tool_error_result(
+                    tool_use_id,
+                    tool_name,
+                    format!("Validation error: {message}"),
+                );
+            }
+        }
+    }
+
+    let effective_request_owned = effective_input.map(|input| ToolUseRequest {
+        id: request.id.clone(),
+        name: request.name.clone(),
+        input,
+    });
+    let effective_request = effective_request_owned.as_ref().unwrap_or(request);
+
+    let skill_script_audit =
+        match check_read_only_trust_scope(tool, effective_request, context, permission) {
+            Ok(audit) => audit,
+            Err(err_result) => return err_result,
+        };
+
+    let input_description = serde_json::to_string(&effective_request.input).ok();
     let (perm_result, ask_cause) = {
         let manager = permission.bridge.manager.read().await;
         let result = manager.check_permission_with_read_only(
             &tool_name,
             input_description.as_deref(),
             tool.permission_field(),
-            tool.is_read_only(&request.input),
+            tool.is_read_only(&effective_request.input),
         );
         // #635: `Ask` alone cannot say WHY it was raised. An operator's
         // explicit ask rule is a decision point; the default fall-through is
@@ -216,7 +258,7 @@ pub async fn execute_tool_with_permission(
     match perm_result {
         PermissionResult::Allow => {
             emit_skill_script_allowed(skill_script_audit);
-            call_tool_and_wrap(tool, request, context, progress).await
+            call_tool_and_wrap(tool, effective_request, context, progress).await
         }
         PermissionResult::Deny { message } => tool_error_result(
             tool_use_id,
@@ -226,7 +268,7 @@ pub async fn execute_tool_with_permission(
         PermissionResult::Ask { .. } => {
             prompt_and_resolve_ask(
                 tool,
-                request,
+                effective_request,
                 context,
                 permission,
                 ask_cause,
