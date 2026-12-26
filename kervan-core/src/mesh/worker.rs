@@ -17,7 +17,7 @@ use super::identity::NodeIdentity;
 use crate::engine::query_engine::NoopProgressSender;
 use crate::permissions::distributed_gate::RiskTier;
 use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, MetaToolRpcResponse};
-use crate::tools::trait_def::{Tool, ToolContext, ToolError, ToolResult};
+use crate::tools::trait_def::{Tool, ToolContext, ToolError, ToolResult, ValidationResult};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -194,6 +194,26 @@ impl MeshWorker {
                     ))
                 })?
         };
+
+        // 2b. Disabled tools refuse, and invalid input never reaches
+        // `call` — the same gates the local executor applies before
+        // dispatch (`tools::executor` validates first), so a remote
+        // caller cannot drive a tool its operator disabled or smuggle
+        // malformed input past validation. `context` is already the
+        // inbound `ToolContext`, which is all `validate_input` needs.
+        if !tool.is_enabled() {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Tool '{}' is disabled on remote node '{}'",
+                request.tool_name, self.identity.alias
+            )));
+        }
+        if let ValidationResult::Invalid { message, .. } =
+            tool.validate_input(&request.input, context).await
+        {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Validation error: {message}"
+            )));
+        }
 
         // 3. Execute tool locally (input cloned: publication below still
         //    needs the request's declared deliverables + project slug)
@@ -819,6 +839,134 @@ mod tests {
             worker.consent_risk("still_absent", &input).await,
             None,
             "unknown tools have no classification"
+        );
+    }
+
+    struct DisabledTool;
+
+    #[async_trait]
+    impl Tool for DisabledTool {
+        fn name(&self) -> &str {
+            "disabled_tool"
+        }
+        fn input_schema(&self) -> JsonSchema {
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+        fn prompt(&self) -> String {
+            "Disabled tool".to_string()
+        }
+        fn is_enabled(&self) -> bool {
+            false
+        }
+        async fn call(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+            _progress: &dyn ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            panic!("disabled tool must never be called");
+        }
+    }
+
+    struct InvalidInputTool {
+        called: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl Tool for InvalidInputTool {
+        fn name(&self) -> &str {
+            "invalid_input_tool"
+        }
+        fn input_schema(&self) -> JsonSchema {
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+        fn prompt(&self) -> String {
+            "Invalid-input tool".to_string()
+        }
+        async fn validate_input(&self, _input: &Value, _context: &ToolContext) -> ValidationResult {
+            ValidationResult::Invalid {
+                message: "missing required field".to_string(),
+                code: None,
+            }
+        }
+        async fn call(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+            _progress: &dyn ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            self.called.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(ToolResult {
+                data: serde_json::json!({ "should": "never run" }),
+                is_error: false,
+            })
+        }
+    }
+
+    fn worker_request(tool_name: &str) -> MetaToolRpcRequest {
+        MetaToolRpcRequest {
+            call_id: "req-seam".to_string(),
+            tool_name: tool_name.to_string(),
+            input: serde_json::json!({ "message": "hi" }),
+            caller_node_urn: "urn:kervan:node:caller".to_string(),
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            timestamp: 1000,
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_tool_is_refused_before_call() {
+        let worker = MeshWorker::new(
+            NodeIdentity::generate(Some("worker-node".to_string())),
+            None,
+        );
+        worker.register_tool(Arc::new(DisabledTool)).await;
+        let ctx = ToolContext::default();
+        let err = worker
+            .execute_request(worker_request("disabled_tool"), &ctx)
+            .await
+            .expect_err("disabled tool must be refused");
+        assert!(
+            err.to_string().contains("disabled"),
+            "refusal must name the gate: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_input_is_refused_before_call() {
+        let worker = MeshWorker::new(
+            NodeIdentity::generate(Some("worker-node".to_string())),
+            None,
+        );
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        worker
+            .register_tool(Arc::new(InvalidInputTool {
+                called: Arc::clone(&called),
+            }))
+            .await;
+        let ctx = ToolContext::default();
+        let err = worker
+            .execute_request(worker_request("invalid_input_tool"), &ctx)
+            .await
+            .expect_err("invalid input must be refused before call");
+        assert!(
+            err.to_string()
+                .contains("Validation error: missing required field"),
+            "refusal must mirror the executor validation shape: {err}"
+        );
+        assert!(
+            !called.load(std::sync::atomic::Ordering::SeqCst),
+            "tool.call must not run on invalid input"
         );
     }
 }

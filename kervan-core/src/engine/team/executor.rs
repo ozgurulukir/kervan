@@ -132,6 +132,20 @@ pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     "WakeTool",
 ];
 
+/// Whether `tool` is excluded from sub-agent toolsets, matching the
+/// exclusion list alias-aware (`tool_names_equivalent`) against BOTH the
+/// tool's registry `name()` and every `aliases()` entry. Exact-name
+/// matching alone lets an alias-registered (or case-variant) instance of
+/// an excluded tool slip into a sub-agent's toolset.
+fn is_subagent_excluded(tool: &dyn Tool) -> bool {
+    let matches_excluded = |candidate: &str| {
+        SUBAGENT_EXCLUDED_TOOLS
+            .iter()
+            .any(|excluded| crate::tools::trait_def::tool_names_equivalent(excluded, candidate))
+    };
+    matches_excluded(tool.name()) || tool.aliases().iter().any(|a| matches_excluded(a))
+}
+
 /// Result of a team execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamResult {
@@ -460,7 +474,12 @@ fn subagent_engine_config(
     resolved_session_id: &str,
     role_label: &str,
     team_id_for_record: Option<String>,
+    locality: crate::tools::trait_def::ExecutionLocality,
+    caller_node_urn: Option<String>,
 ) -> QueryEngineConfig {
+    let mut services = EngineServices::from_kit(kit);
+    services.locality = locality;
+    services.caller_node_urn = caller_node_urn;
     QueryEngineConfig {
         tool_registry: None,
         cwd,
@@ -498,7 +517,7 @@ fn subagent_engine_config(
         // lets sub-agents use tools covered by the operator's allow
         // rules or bypass, while an uncovered Ask still fails closed
         // instead of prompting.
-        services: EngineServices::from_kit(kit),
+        services,
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }
@@ -2645,6 +2664,8 @@ impl TeamExecutor {
         team_id: Option<String>,
         event_tx: Option<broadcast::Sender<TeamEvent>>,
         budget: Option<&TeamBudgetGuard>,
+        locality: crate::tools::trait_def::ExecutionLocality,
+        caller_node_urn: Option<String>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -2682,7 +2703,7 @@ impl TeamExecutor {
                 tools
             };
             base.into_iter()
-                .filter(|t| !SUBAGENT_EXCLUDED_TOOLS.contains(&t.name()))
+                .filter(|t| !is_subagent_excluded(t.as_ref()))
                 .collect()
         };
 
@@ -2722,6 +2743,8 @@ impl TeamExecutor {
             &resolved_session_id,
             &role_label,
             team_id_for_record,
+            locality,
+            caller_node_urn,
         );
 
         let mut engine = QueryEngine::new(config);
@@ -3771,6 +3794,62 @@ mod tests {
         }
     }
 
+    /// Mock tool registered under a custom name carrying one alias.
+    struct AliasedMockTool(&'static str, &'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for AliasedMockTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn aliases(&self) -> Vec<&str> {
+            vec![self.1]
+        }
+        fn prompt(&self) -> String {
+            format!("Mock tool {}", self.0)
+        }
+        fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+            crate::tools::trait_def::JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+        async fn call(
+            &self,
+            _input: serde_json::Value,
+            _ctx: &crate::tools::trait_def::ToolContext,
+            _progress: &dyn crate::tools::trait_def::ProgressSender,
+        ) -> Result<crate::tools::trait_def::ToolResult, crate::tools::trait_def::ToolError>
+        {
+            Ok(crate::tools::trait_def::ToolResult {
+                data: serde_json::json!("ok"),
+                is_error: false,
+            })
+        }
+    }
+
+    #[test]
+    fn subagent_exclusion_is_alias_aware() {
+        // The execute_single_agent filter must catch excluded tools under
+        // an alias or case-variant name, not only the exact registry name.
+        assert!(is_subagent_excluded(&AliasedMockTool(
+            "CustomMemory",
+            "MemoryTool"
+        )));
+        assert!(is_subagent_excluded(&AliasedMockTool(
+            "memorytool",
+            "Other"
+        )));
+        assert!(is_subagent_excluded(&NamedMockTool("TaskTool")));
+        assert!(!is_subagent_excluded(&NamedMockTool("FileRead")));
+        assert!(!is_subagent_excluded(&AliasedMockTool(
+            "CustomTool",
+            "Read"
+        )));
+    }
+
     #[test]
     fn test_subagent_toolset_excludes_memory_and_evolve() {
         // Regression (anti-tamper exclusion): the list matches by registry
@@ -3857,6 +3936,8 @@ mod tests {
             Some(session_id.clone()),
             Some("team-test".to_string()),
             None,
+            None,
+            crate::tools::trait_def::ExecutionLocality::Local,
             None,
         )
         .await;
@@ -4612,6 +4693,8 @@ mod team_budget_tests {
             "team-run-123:builder",
             "builder",
             Some("team-run-123".to_string()),
+            crate::tools::trait_def::ExecutionLocality::Local,
+            None,
         );
 
         assert_eq!(config.team_id.as_deref(), Some("team-run-123"));
@@ -4634,6 +4717,8 @@ mod team_budget_tests {
             "You are a sub-agent".to_string(),
             "solo",
             "explorer",
+            None,
+            crate::tools::trait_def::ExecutionLocality::Local,
             None,
         );
         assert!(solo.team_id.is_none());

@@ -976,6 +976,10 @@ pub struct QueryLoopConfig {
     pub sessions_dir: Option<PathBuf>,
     /// Ceiling timeout for streaming model API calls in seconds (default 300).
     pub api_timeout_secs: u64,
+    /// Execution locality propagated into `ToolContext` for nested tool calls.
+    pub locality: crate::tools::trait_def::ExecutionLocality,
+    /// Originating caller node URN when dispatched across the mesh.
+    pub caller_node_urn: Option<String>,
 }
 
 impl QueryLoopConfig {
@@ -2426,6 +2430,8 @@ mod tests {
             auto_compact_threshold_ratio: 0.7,
             sessions_dir: None,
             api_timeout_secs: 300,
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            caller_node_urn: None,
         }
     }
 

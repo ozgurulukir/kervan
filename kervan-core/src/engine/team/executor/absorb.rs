@@ -251,6 +251,8 @@ impl TeamExecutor {
                 Some(p.team_id),
                 p.event_tx,
                 Some(&p.budget),
+                crate::tools::trait_def::ExecutionLocality::Local,
+                None,
             )
             .await
         }

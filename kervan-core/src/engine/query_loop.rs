@@ -1579,8 +1579,8 @@ async fn execute_tool_turn(
         tool_result_store: config.tool_result_store.as_ref().map(Arc::clone),
         context_window: config.context_window,
         auto_compact_threshold_ratio: config.auto_compact_threshold_ratio,
-        locality: crate::tools::trait_def::ExecutionLocality::Local,
-        caller_node_urn: None,
+        locality: config.locality.clone(),
+        caller_node_urn: config.caller_node_urn.clone(),
     };
     let progress = NoopProgressSender;
     // With a permission bridge, mutating tools prompt the user instead of

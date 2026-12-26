@@ -95,6 +95,8 @@ proptest! {
             micro_compact: kervan_core::engine::query_engine::MicroCompactConfig::default(),
             sessions_dir: None,
             api_timeout_secs: 300,
+            locality: kervan_core::tools::trait_def::ExecutionLocality::Local,
+            caller_node_urn: None,
         };
 
         let system = build_system_prompt(&config);

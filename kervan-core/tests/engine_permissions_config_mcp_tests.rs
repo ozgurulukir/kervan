@@ -69,6 +69,8 @@ fn make_test_config() -> QueryLoopConfig {
         evolution: None,
         sessions_dir: None,
         api_timeout_secs: 300,
+        locality: kervan_core::tools::trait_def::ExecutionLocality::Local,
+        caller_node_urn: None,
     }
 }
 

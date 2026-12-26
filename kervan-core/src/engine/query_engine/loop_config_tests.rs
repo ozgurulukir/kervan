@@ -291,6 +291,25 @@ fn engine_services_from_kit_maps_every_field() {
 }
 
 #[tokio::test]
+async fn locality_and_caller_node_urn_propagate_from_engine_services() {
+    let mut config = base_config();
+    let remote = crate::tools::trait_def::ExecutionLocality::Remote {
+        node_urn: "urn:kervan:node:worker-42".to_string(),
+        node_alias: "worker-42".to_string(),
+        owner_pubkey_hex: "cafe01".to_string(),
+    };
+    config.services.locality = remote.clone();
+    config.services.caller_node_urn = Some("urn:kervan:node:caller-9".to_string());
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(loop_config.locality, remote);
+    assert_eq!(
+        loop_config.caller_node_urn.as_deref(),
+        Some("urn:kervan:node:caller-9")
+    );
+}
+
+#[tokio::test]
 async fn initial_budget_passes_through_both_ways() {
     let engine = QueryEngine::new(base_config());
     let with = QueryLoopConfig::from_engine(
