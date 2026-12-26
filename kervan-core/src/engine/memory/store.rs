@@ -755,10 +755,10 @@ impl MemoryStore {
 
     /// List all memories visible under the store's temporal config.
     ///
-    /// With `memory.temporal_enabled` at its default `false` this is every
-    /// entry, exactly as before bi-temporal fields existed. When enabled,
-    /// temporally closed entries (`valid_until` in the past) are excluded;
-    /// the `archived` flag is orthogonal and never affects this listing.
+    /// With `memory.temporal_enabled` (default `true`), temporally closed
+    /// entries (`valid_until` in the past) are excluded; set it `false` to
+    /// list every entry as before bi-temporal fields existed. The `archived`
+    /// flag is orthogonal and never affects this listing.
     /// This backs the memory-listing IPC, so the surface inherits the
     /// filter without a second implementation.
     pub async fn list(&self) -> Vec<MemoryEntry> {

@@ -519,11 +519,17 @@ fn user_engine_message(text: &str) -> crate::models::message::Message {
 
 #[tokio::test]
 async fn prompt_build_with_boost_off_leaves_memory_file_byte_identical() {
-    // #1363 default: all three flags off — building prompts across
+    // #1363 opt-out: all three flags off — building prompts across
     // turns writes nothing and boosts nothing.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = seed_memory_file(dir.path());
     let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    store.set_decay_config(crate::engine::memory::DecayConfig {
+        prompt_recall_boost: false,
+        relevant_prefetch: false,
+        endpoint_repeat: false,
+        ..crate::engine::memory::DecayConfig::default()
+    });
     let mut config = base_config();
     config.services.memory_store = Some(Arc::clone(&store));
     let mut engine = QueryEngine::new(config);
@@ -538,7 +544,7 @@ async fn prompt_build_with_boost_off_leaves_memory_file_byte_identical() {
     assert_eq!(
         std::fs::read(&path).expect("memory file"),
         before,
-        "boost off (default) must leave memory.jsonl byte-identical"
+        "boost off must leave memory.jsonl byte-identical"
     );
     for e in store.list().await {
         assert_eq!(e.recall_count, 0);
@@ -872,6 +878,7 @@ async fn spawn_override_engine_sees_parent_fragment_under_operator_config() {
     );
     registry.set_decay_config_all(crate::engine::memory::DecayConfig {
         temporal_enabled: true,
+        prompt_char_budget: 4242,
         ..crate::engine::memory::DecayConfig::default()
     });
 
@@ -908,8 +915,9 @@ async fn spawn_override_engine_sees_parent_fragment_under_operator_config() {
     // Kit engine with the real spawn-override shape: a fresh
     // `load_for_project` instance over the same project file.
     let override_store = Arc::new(MemoryStore::load_for_project(&project_cwd));
-    assert!(
-        !override_store.decay_config().temporal_enabled,
+    assert_ne!(
+        override_store.decay_config(),
+        registry.store_for(&project_cwd).decay_config(),
         "precondition: the override carries the default config, not the operator one"
     );
     let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();

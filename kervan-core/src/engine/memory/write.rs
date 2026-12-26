@@ -8,12 +8,13 @@
 //! anything. Writes without a topic keep the legacy behavior: append
 //! with exact-content dedup only.
 //!
-//! Supersede *closing* is gated by `memory.temporal_enabled` (#1361):
-//! with it off, validity fields are persisted but not enforced, so
-//! closing an entry would leave two visible versions in every read
-//! path. Structured sources (deliverable decisions, incidents) fall
-//! back to the legacy in-place update in that configuration, and the
-//! `assist` policy degrades to `manual` for model/operator writes.
+//! Supersede *closing* is gated by `memory.temporal_enabled` (#1361,
+//! default true): set it false and validity fields are persisted but
+//! not enforced, so closing an entry would leave two visible versions
+//! in every read path. Structured sources (deliverable decisions,
+//! incidents) fall back to the legacy in-place update in that
+//! configuration, and the default `assist` policy degrades to `manual`
+//! for model/operator writes.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,11 +29,12 @@ use super::{MemoryCategory, MemoryEntry};
 #[serde(rename_all = "lowercase")]
 pub enum MemoryWritePolicy {
     /// Topic is stored, but model/operator writes never close the
-    /// previous version — a changed write appends alongside it.
-    #[default]
+    /// previous version — a changed write appends alongside it. Set
+    /// `memory.write_policy = manual` to opt out of superseding.
     Manual,
     /// A changed write for an existing topic supersedes the previous
     /// active entry (requires `temporal_enabled`; see module docs).
+    #[default]
     Assist,
 }
 

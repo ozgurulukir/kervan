@@ -162,6 +162,11 @@ async fn high_concurrency_stress_test_100_concurrent_operations() {
 #[tokio::test]
 async fn test_upsert_deliverable_decision_flow() {
     let (_dir, store) = temp_store("memory.jsonl");
+    // Exercise the legacy in-place update path with temporal filtering off.
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     let source = "deliverable:urn:kervan:artifact:myproj:rfc-001.md";
 
     // 1. Initial insert

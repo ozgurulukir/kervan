@@ -12,7 +12,8 @@
 //! Every write goes through `MemoryStore::add_with_topic` under topic
 //! `exp:<sha256(normalized title)>` with `source=evolution:<trajectory id>`
 //! and `importance=0.7`, so #1362 dedup/supersede and `validate_memory_content`
-//! apply unchanged. Gated by `memory.experience_distillation` (default off).
+//! apply unchanged. Gated by `memory.experience_distillation` (default on;
+//! set `false` to opt out).
 
 #[path = "distill_lesson.rs"]
 mod distill_lesson;

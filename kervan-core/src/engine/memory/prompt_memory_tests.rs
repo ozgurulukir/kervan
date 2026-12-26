@@ -55,6 +55,8 @@ fn small_budget_config() -> DecayConfig {
     DecayConfig {
         prompt_char_budget: 400,
         relevant_prefetch: true,
+        endpoint_repeat: false,
+        prompt_recall_boost: false,
         ..DecayConfig::default()
     }
 }
@@ -155,9 +157,10 @@ async fn endpoint_repeat_repeats_top_shown_entry_once_at_fragment_end() {
         fragment.text
     );
 
-    // Default off: the same entry renders exactly once.
+    // Opt out: the same entry renders exactly once.
     store.set_decay_config(DecayConfig {
         prompt_char_budget: 6000,
+        endpoint_repeat: false,
         ..DecayConfig::default()
     });
     let memory = store

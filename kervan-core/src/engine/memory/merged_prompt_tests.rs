@@ -159,14 +159,16 @@ async fn project_allowance_cannot_starve_global_floor() {
         ],
     );
     let budget = 200usize;
-    global.set_decay_config(DecayConfig {
+    // Isolate the budget-floor math from the default prompt-shaping blocks.
+    let cfg = DecayConfig {
         prompt_char_budget: budget,
+        endpoint_repeat: false,
+        relevant_prefetch: false,
+        prompt_recall_boost: false,
         ..DecayConfig::default()
-    });
-    project.set_decay_config(DecayConfig {
-        prompt_char_budget: budget,
-        ..DecayConfig::default()
-    });
+    };
+    global.set_decay_config(cfg.clone());
+    project.set_decay_config(cfg);
 
     let merged = build_merged_prompt_memory(&global, &project, None)
         .await

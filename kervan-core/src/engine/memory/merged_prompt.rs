@@ -76,7 +76,7 @@ pub async fn build_merged_prompt_memory(
     // from the project store instead would let a spawn-time
     // `load_for_project` override — which carries `DecayConfig::default()`
     // and is never registry-stamped — diverge from the parent fragment
-    // under non-default operator config (e.g. `temporal_enabled`).
+    // under non-default operator config (e.g. `prompt_char_budget`).
     // Entries still come from the project instance; only the config
     // source changes, plus the budget/endpoint adjustments below.
     let mut project_config = global_config.clone();

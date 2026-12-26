@@ -5,8 +5,9 @@
 //! 1. Applies decay to all memories based on time since last recall
 //! 2. Archives memories below the importance threshold
 //! 3. Cleans up the archive when it exceeds max_entries
-//! 4. On its own opt-in cadence, runs deterministic consolidation
-//!    (`consolidation.rs`) over every live store
+//! 4. On its own daily cadence, runs deterministic consolidation
+//!    (`consolidation.rs`) over every live store plus optional idle-time
+//!    proposals (`proposals.rs`)
 //!
 //! The scheduler runs asynchronously without blocking the main flow.
 
@@ -223,7 +224,7 @@ impl MemoryCleanupScheduler {
         }
 
         // Second, independent cadence: deterministic consolidation (#1365).
-        // Disabled by default; due-check mirrors `is_cleanup_due`.
+        // Due-check mirrors `is_cleanup_due` and reads live config.
         if self.is_consolidation_due().await {
             let summary = self.run_consolidation().await;
             crate::log_lifecycle!(
@@ -284,10 +285,10 @@ impl MemoryCleanupScheduler {
         }
     }
 
-    /// Whether the deterministic consolidation cadence is due. `0` (the
-    /// default) disables the pass, leaving existing stores byte-identical.
-    /// Due-check mirrors `is_cleanup_due` and reads live config so a reload
-    /// of `memory.consolidation_interval_hours` takes effect immediately.
+    /// Whether the deterministic consolidation cadence is due. `0` disables
+    /// both consolidation stages (default is 24h). Due-check mirrors
+    /// `is_cleanup_due` and reads live config so a reload of
+    /// `memory.consolidation_interval_hours` takes effect immediately.
     pub async fn is_consolidation_due(&self) -> bool {
         let interval_hours = self.decay_config().consolidation_interval_hours;
         if interval_hours == 0 {
@@ -315,16 +316,20 @@ impl MemoryCleanupScheduler {
             None => vec![Arc::clone(&self.memory_store)],
         };
         let summary = consolidate_stores(&stores).await;
-        if let Some(runner) = &self.proposal_runner {
-            let proposals = runner.generate(&stores).await;
-            if proposals.proposals > 0 {
-                crate::log_lifecycle!(
-                    info,
-                    "Memory proposals: {} generated, {} model calls, {} errors",
-                    proposals.proposals,
-                    proposals.model_calls,
-                    proposals.errors
-                );
+        // Stage 2 is gated on the live config so `/config reload` can turn
+        // proposals off without restarting the daemon.
+        if self.decay_config().proposals {
+            if let Some(runner) = &self.proposal_runner {
+                let proposals = runner.generate(&stores).await;
+                if proposals.proposals > 0 {
+                    crate::log_lifecycle!(
+                        info,
+                        "Memory proposals: {} generated, {} model calls, {} errors",
+                        proposals.proposals,
+                        proposals.model_calls,
+                        proposals.errors
+                    );
+                }
             }
         }
         {
@@ -410,13 +415,14 @@ mod tests {
             cleanup_interval_hours: 24,
             prompt_char_budget: 6000,
             decision_extraction: Default::default(),
-            temporal_enabled: false,
+            temporal_enabled: true,
             write_policy: Default::default(),
-            prompt_recall_boost: false,
-            relevant_prefetch: false,
-            endpoint_repeat: false,
-            experience_distillation: false,
+            prompt_recall_boost: true,
+            relevant_prefetch: true,
+            endpoint_repeat: true,
+            experience_distillation: true,
             consolidation_interval_hours: 0,
+            proposals: true,
         }
     }
 

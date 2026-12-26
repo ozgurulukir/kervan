@@ -30,6 +30,9 @@ const DEFAULT_MAX_ENTRIES: usize = 1000;
 /// Default cleanup interval in hours (24 = daily).
 const DEFAULT_CLEANUP_INTERVAL_HOURS: u64 = 24;
 
+/// Default deterministic consolidation interval in hours (24 = daily).
+const DEFAULT_CONSOLIDATION_INTERVAL_HOURS: u64 = 24;
+
 /// Default character budget for the memory prompt fragment (6000 ≈ 1500 tokens).
 const DEFAULT_PROMPT_CHAR_BUDGET: usize = 6000;
 
@@ -46,6 +49,14 @@ fn default_prompt_char_budget() -> usize {
 
 fn default_decision_min_importance() -> f64 {
     DEFAULT_DECISION_MIN_IMPORTANCE
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn default_consolidation_interval_hours() -> u64 {
+    DEFAULT_CONSOLIDATION_INTERVAL_HOURS
 }
 
 fn default_decision_extraction_enabled() -> bool {
@@ -99,14 +110,14 @@ pub struct DecayConfig {
 
     /// Whether bi-temporal validity filtering hides superseded entries
     /// from memory read paths (prompt fragment, search, listing).
-    /// Default: false — validity fields are persisted but not enforced,
-    /// so reads behave exactly as before bi-temporal fields existed.
-    #[serde(default)]
+    /// Default: true — set false to persist validity fields without
+    /// enforcing them, so reads show every unarchived row.
+    #[serde(default = "default_enabled")]
     pub temporal_enabled: bool,
 
     /// Whether model/operator topic writes supersede the previous
-    /// active entry for their topic (`assist`) or merely append
-    /// alongside it (`manual`, default). Structured sources
+    /// active entry for their topic (`assist`, default) or merely append
+    /// alongside it (`manual`). Structured sources
     /// (deliverable decisions, incidents) always use topic semantics.
     /// Supersede closing additionally requires `temporal_enabled`.
     #[serde(default)]
@@ -114,36 +125,45 @@ pub struct DecayConfig {
 
     /// Whether entries shown in the system prompt (main fragment and
     /// relevant-prefetch block) are reinforced via `record_recall`
-    /// after the prompt is built (#1363). Default: false — building a
-    /// prompt writes nothing. `MemorySearch` never boosts (#1194).
-    #[serde(default)]
+    /// after the prompt is built (#1363). Default: true — set false
+    /// so building a prompt writes nothing. `MemorySearch` never boosts (#1194).
+    #[serde(default = "default_enabled")]
     pub prompt_recall_boost: bool,
 
     /// Whether query-relevant entries below the fragment cutoff are
     /// prefetched into a `## Relevant memory` block before the main
-    /// fragment (#1363). Default: false — byte-identical prompt.
-    #[serde(default)]
+    /// fragment (#1363). Default: true — set false to omit the block.
+    #[serde(default = "default_enabled")]
     pub relevant_prefetch: bool,
 
     /// Whether the single highest-scored shown entry is repeated once
-    /// at the very end of the main fragment (#1363). Default: false.
-    #[serde(default)]
+    /// at the very end of the main fragment (#1363). Default: true —
+    /// set false to omit the repeat.
+    #[serde(default = "default_enabled")]
     pub endpoint_repeat: bool,
 
     /// Whether terminal evolution trajectories are distilled into
     /// `Experience` memory entries by a background, single-flight model
-    /// call (#1364). Default: false — off means zero model calls and zero
-    /// writes from distillation.
-    #[serde(default)]
+    /// call (#1364). Default: true — set false for zero model calls and
+    /// zero writes from distillation.
+    #[serde(default = "default_enabled")]
     pub experience_distillation: bool,
 
     /// Hours between deterministic consolidation passes inside the periodic
-    /// memory maintenance loop (#1365). `0` (default) disables the pass so
-    /// existing stores stay byte-identical. When set, the pass compacts
-    /// duplicate/multi-active topic versions, repairs dangling supersede
-    /// links, and reports near-duplicate clusters without merging them.
-    #[serde(default)]
+    /// memory maintenance loop (#1365). Default: 24 (mirrors
+    /// `cleanup_interval_hours`); `0` disables both consolidation stages
+    /// (deterministic pass and idle-time proposals). When enabled, the pass
+    /// compacts duplicate/multi-active topic versions, repairs dangling
+    /// supersede links, and reports near-duplicate clusters without merging them.
+    #[serde(default = "default_consolidation_interval_hours")]
     pub consolidation_interval_hours: u64,
+
+    /// Whether stage 2 (idle-time model proposals, #1369) runs on the
+    /// consolidation cadence. Default: true — set false to keep the
+    /// deterministic housekeeping pass while skipping proposal generation.
+    /// Requires `consolidation_interval_hours > 0`.
+    #[serde(default = "default_enabled")]
+    pub proposals: bool,
 }
 
 fn default_decay_rate() -> f64 {
@@ -182,13 +202,14 @@ impl Default for DecayConfig {
             cleanup_interval_hours: DEFAULT_CLEANUP_INTERVAL_HOURS,
             prompt_char_budget: DEFAULT_PROMPT_CHAR_BUDGET,
             decision_extraction: DecisionExtractionConfig::default(),
-            temporal_enabled: false,
+            temporal_enabled: true,
             write_policy: MemoryWritePolicy::default(),
-            prompt_recall_boost: false,
-            relevant_prefetch: false,
-            endpoint_repeat: false,
-            experience_distillation: false,
-            consolidation_interval_hours: 0,
+            prompt_recall_boost: true,
+            relevant_prefetch: true,
+            endpoint_repeat: true,
+            experience_distillation: true,
+            consolidation_interval_hours: DEFAULT_CONSOLIDATION_INTERVAL_HOURS,
+            proposals: true,
         }
     }
 }
@@ -447,6 +468,49 @@ mod tests {
         assert!((config.archive_threshold - 0.1).abs() < f64::EPSILON);
         assert_eq!(config.max_entries, 1000);
         assert_eq!(config.cleanup_interval_hours, 24);
+        assert_eq!(config.prompt_char_budget, 6000);
+        assert!(config.decision_extraction.enabled);
+        assert!(config.temporal_enabled);
+        assert_eq!(config.write_policy, MemoryWritePolicy::Assist);
+        assert!(config.prompt_recall_boost);
+        assert!(config.relevant_prefetch);
+        assert!(config.endpoint_repeat);
+        assert!(config.experience_distillation);
+        assert_eq!(config.consolidation_interval_hours, 24);
+        assert!(config.proposals);
+    }
+
+    #[test]
+    fn test_serde_absent_keys_use_new_defaults() {
+        let from_empty: DecayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty, DecayConfig::default());
+
+        let from_partial: DecayConfig = serde_json::from_str(r#"{"decay_rate": 0.95}"#).unwrap();
+        assert!((from_partial.decay_rate - 0.95).abs() < f64::EPSILON);
+        assert_eq!(from_partial.consolidation_interval_hours, 24);
+        assert!(from_partial.proposals);
+        assert!(from_partial.temporal_enabled);
+        assert_eq!(from_partial.write_policy, MemoryWritePolicy::Assist);
+
+        let opted_out: DecayConfig = serde_json::from_str(
+            r#"{"temporal_enabled": false, "write_policy": "manual",
+                "prompt_recall_boost": false, "relevant_prefetch": false,
+                "endpoint_repeat": false, "experience_distillation": false,
+                "consolidation_interval_hours": 0, "proposals": false}"#,
+        )
+        .unwrap();
+        assert!(!opted_out.temporal_enabled);
+        assert_eq!(opted_out.write_policy, MemoryWritePolicy::Manual);
+        assert!(!opted_out.prompt_recall_boost);
+        assert!(!opted_out.relevant_prefetch);
+        assert!(!opted_out.endpoint_repeat);
+        assert!(!opted_out.experience_distillation);
+        assert_eq!(opted_out.consolidation_interval_hours, 0);
+        assert!(!opted_out.proposals);
+
+        let proposals_only: DecayConfig = serde_json::from_str(r#"{"proposals": false}"#).unwrap();
+        assert!(!proposals_only.proposals);
+        assert_eq!(proposals_only.consolidation_interval_hours, 24);
     }
 
     #[test]
@@ -616,6 +680,7 @@ mod tests {
             endpoint_repeat: true,
             experience_distillation: true,
             consolidation_interval_hours: 6,
+            proposals: false,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();

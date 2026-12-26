@@ -304,6 +304,7 @@ async fn experience_only_store_renders_within_shared_budget() {
     }
     let config = DecayConfig {
         prompt_char_budget: 250,
+        endpoint_repeat: false,
         ..DecayConfig::default()
     };
     let fragment = store

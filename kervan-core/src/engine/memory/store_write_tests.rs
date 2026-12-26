@@ -132,6 +132,7 @@ async fn topic_assist_supersedes_previous_version() {
 
     // The closed predecessor persists on disk with its chain links.
     let reloaded = MemoryStore::load_with_path(dir.path().join("memory.jsonl"));
+    reloaded.set_decay_config(config(false, MemoryWritePolicy::Assist));
     let all = reloaded.list().await;
     assert_eq!(all.len(), 2, "history is kept, not overwritten");
     let old = all.iter().find(|e| e.id == first.entry.id).unwrap();
@@ -369,7 +370,8 @@ async fn deliverable_decision_supersedes_and_siblings_stay_distinct() {
 #[tokio::test]
 async fn deliverable_decision_temporal_off_keeps_legacy_in_place() {
     let (_dir, store) = temp_store("memory.jsonl");
-    // Default config: temporal_enabled=false, write_policy=manual.
+    // Opt out of the new defaults to exercise the legacy in-place path.
+    store.set_decay_config(config(false, MemoryWritePolicy::Manual));
     let source = "deliverable:artifact:local:proj-rfc.md";
 
     let first = store
@@ -595,7 +597,8 @@ async fn topic_revert_to_previous_content_survives_reload() {
     assert_ne!(reverted.entry.id, first.entry.id);
 
     let reloaded = MemoryStore::load_with_path(dir.path().join("memory.jsonl"));
-    // Default config (temporal off) lists the full kept history.
+    // With temporal filtering off, the full kept history is listed.
+    reloaded.set_decay_config(config(false, MemoryWritePolicy::Assist));
     let all = reloaded.list().await;
     assert_eq!(all.len(), 3, "closed predecessors and the revert all load");
     assert!(all.iter().any(|e| e.id == reverted.entry.id));

@@ -128,6 +128,10 @@ async fn supersede_chain_lifts_only_direct_active_neighbor() {
 #[tokio::test]
 async fn closed_keyword_hit_is_a_normal_hit_not_linked() {
     let (_dir, store) = temp_store();
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     let mut a = entry("a", "alpha decision", "auto");
     a.valid_until = Some(CLOSED_AT.to_string());
     a.superseded_by = Some("c".to_string());

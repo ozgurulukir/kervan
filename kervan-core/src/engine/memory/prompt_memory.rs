@@ -1,7 +1,7 @@
 //! Prompt-facing memory assembly (#1363): main fragment, query-relevant
-//! prefetch block, and shown entry ids. All gated by `DecayConfig` flags
-//! defaulting off, so a default prompt is byte-identical to before and
-//! building it writes nothing. `MemorySearch` stays read-only (#1194).
+//! prefetch block, and shown entry ids. The shaping flags in `DecayConfig`
+//! default on; set them `false` to opt out of the prefetch block, endpoint
+//! repeat and prompt-shown recall boost. `MemorySearch` stays read-only (#1194).
 
 use serde_json::Value;
 
