@@ -149,6 +149,23 @@ async fn search_zero_results_carries_retry_guidance() {
 }
 
 #[tokio::test]
+async fn empty_query_returns_empty_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, tool) = make_tool(dir.path());
+    let ctx = make_ctx(dir.path());
+    let progress = NoopProgress;
+
+    let res = tool
+        .call(json!({ "query": "   " }), &ctx, &progress)
+        .await
+        .unwrap();
+    assert!(!res.is_error);
+    assert_eq!(res.data["count"], 0);
+    assert_eq!(res.data["linked"], json!([]));
+    assert_eq!(res.data["results"], json!([]));
+}
+
+#[tokio::test]
 async fn test_search_with_category_filter_and_source() {
     let dir = tempfile::tempdir().unwrap();
     let (store, tool) = make_tool(dir.path());

@@ -21,23 +21,30 @@ pub struct ScoredSearch {
     pub linked: Vec<String>,
 }
 
+/// Normalized provenance key from a structured `source` or `topic_key`.
+fn normalize_provenance_key(value: &str) -> Option<String> {
+    if let Some(rest) = value.strip_prefix("evolution:") {
+        return (!rest.is_empty()).then(|| value.to_string());
+    }
+    temporal::derive_topic_key(value)
+}
+
 /// Provenance `(kind, key)` of an entry flattened into one comparable key.
 ///
-/// Reuses the bi-temporal `topic_key` derived in #1361 (and on the
-/// `parse_entries` load path) for `deliverable:` / `incident:` sources so the
-/// two never disagree. `evolution:<id>` is a search-only provenance prefix.
-/// Unstructured sources (`auto`, `user`) and explicit non-provenance topic
-/// keys (e.g. `user:db-port`) have no link key.
+/// Derived from the structured `source`, matching the bi-temporal `topic_key`
+/// derived in #1361 (and on the `parse_entries` load path) for `deliverable:` /
+/// `incident:` sources. `evolution:<id>` is a search-only provenance prefix.
+/// An explicit `topic_key` can only confirm the same provenance, never
+/// manufacture or override one: unstructured sources (`auto`, `user`) and
+/// explicit non-provenance or conflicting topic keys have no link key.
 pub fn provenance_link_key(entry: &MemoryEntry) -> Option<String> {
+    let key = normalize_provenance_key(&entry.source)?;
     if let Some(topic) = entry.topic_key.as_deref() {
-        if let Some(key) = temporal::derive_topic_key(topic) {
-            return Some(key);
+        if normalize_provenance_key(topic).as_deref() != Some(key.as_str()) {
+            return None;
         }
     }
-    if let Some(rest) = entry.source.strip_prefix("evolution:") {
-        return (!rest.is_empty()).then(|| entry.source.clone());
-    }
-    temporal::derive_topic_key(&entry.source)
+    Some(key)
 }
 
 fn is_direct_supersede_neighbor(a: &MemoryEntry, b: &MemoryEntry) -> bool {

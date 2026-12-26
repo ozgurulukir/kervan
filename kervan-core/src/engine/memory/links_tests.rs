@@ -40,10 +40,24 @@ fn provenance_link_key_reuses_topic_and_covers_evolution() {
         provenance_link_key(&e).as_deref(),
         Some("deliverable:urn:kervan:artifact:proj:rfc.md")
     );
-    // Explicit non-provenance topic must not grant a link key to `auto`/`user`.
+    // An explicit topic_key can only confirm the source's provenance.
+    let base = "deliverable:urn:kervan:artifact:proj:rfc.md";
+    e.topic_key = Some(base.to_string());
+    assert_eq!(provenance_link_key(&e).as_deref(), Some(base));
     e.topic_key = Some("user:db-port".to_string());
+    assert_eq!(
+        provenance_link_key(&e),
+        None,
+        "non-provenance topic vetoes link key"
+    );
     e.source = "auto".to_string();
     assert_eq!(provenance_link_key(&e), None);
+    e.topic_key = Some(base.to_string());
+    assert_eq!(
+        provenance_link_key(&e),
+        None,
+        "auto source cannot claim provenance"
+    );
     assert_eq!(provenance_link_key(&entry("u", "x", "user")), None);
     assert_eq!(provenance_link_key(&entry("a", "x", "auto")), None);
     assert_eq!(
@@ -66,9 +80,8 @@ async fn deliverable_siblings_are_linked_after_keyword_hit() {
         ("d2", 2, "Decision two: cobalt queue for retries"),
         ("d3", 3, "Decision three: keep redis for cache"),
     ] {
-        store
-            .seed_for_tests(entry(id, content, &format!("{base}:#{idx}")))
-            .await;
+        let e = entry(id, content, &format!("{base}:#{idx}"));
+        store.seed_for_tests(e).await;
     }
 
     let res = store
@@ -152,20 +165,37 @@ async fn auto_and_user_entries_never_gain_provenance_bonus() {
 }
 
 #[tokio::test]
+async fn auto_entry_with_provenance_shaped_topic_key_is_never_linked() {
+    let (_dir, store) = temp_store();
+    let base = "deliverable:urn:kervan:artifact:proj:rfc.md";
+    let mut spoof = entry("a1", "unrelated auto note", "auto");
+    spoof.topic_key = Some(base.to_string());
+    for e in [
+        entry("d1", "cobalt decision", &format!("{base}:#1")),
+        spoof,
+        entry("d2", "sibling decision", &format!("{base}:#2")),
+    ] {
+        store.seed_for_tests(e).await;
+    }
+
+    let res = store
+        .search_scored_with_links("cobalt", None, false, 5)
+        .await;
+    assert_eq!(ids(&res), vec!["d1", "d2"]);
+    assert_eq!(res.linked, vec!["d2"]);
+}
+
+#[tokio::test]
 async fn incident_and_evolution_siblings_are_linked() {
     let (_dir, store) = temp_store();
-    store
-        .seed_for_tests(entry("i1", "db-down detected", "incident:db-down"))
-        .await;
-    store
-        .seed_for_tests(entry("i2", "cobalt db-down mitigation", "incident:db-down"))
-        .await;
-    store
-        .seed_for_tests(entry("e1", "skill bumped", "evolution:ev-42"))
-        .await;
-    store
-        .seed_for_tests(entry("e2", "cobalt skill tuned", "evolution:ev-42"))
-        .await;
+    for e in [
+        entry("i1", "db-down detected", "incident:db-down"),
+        entry("i2", "cobalt db-down mitigation", "incident:db-down"),
+        entry("e1", "skill bumped", "evolution:ev-42"),
+        entry("e2", "cobalt skill tuned", "evolution:ev-42"),
+    ] {
+        store.seed_for_tests(e).await;
+    }
 
     let res = store
         .search_scored_with_links("cobalt", None, false, 5)
@@ -176,12 +206,12 @@ async fn incident_and_evolution_siblings_are_linked() {
 #[tokio::test]
 async fn no_hit_query_abstains_with_empty_linked() {
     let (_dir, store) = temp_store();
-    store
-        .seed_for_tests(entry("d1", "decision one", "deliverable:urn:x:#1"))
-        .await;
-    store
-        .seed_for_tests(entry("d2", "decision two", "deliverable:urn:x:#2"))
-        .await;
+    for e in [
+        entry("d1", "decision one", "deliverable:urn:x:#1"),
+        entry("d2", "decision two", "deliverable:urn:x:#2"),
+    ] {
+        store.seed_for_tests(e).await;
+    }
 
     let res = store
         .search_scored_with_links("nonexistent", None, false, 5)
@@ -213,9 +243,8 @@ async fn hits_always_outrank_linked_neighbors_even_with_lower_scores() {
         store.seed_for_tests(e).await;
     }
     for (id, idx) in [("n1", 2), ("n2", 3), ("n3", 4)] {
-        store
-            .seed_for_tests(entry(id, "unrelated sibling", &format!("{base}:#{idx}")))
-            .await;
+        let e = entry(id, "unrelated sibling", &format!("{base}:#{idx}"));
+        store.seed_for_tests(e).await;
     }
     let diluted = format!(
         "cobalt {}",

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::engine::memory::{MemoryStore, MemoryStoreRegistry};
 use crate::tools::trait_def::*;
 
-pub use crate::engine::memory::search::{entry_score, query_terms, IMPORTANCE_WEIGHT, LINK_WEIGHT};
+pub use crate::engine::memory::search::{entry_score, query_terms, IMPORTANCE_WEIGHT};
 
 const DEFAULT_LIMIT: usize = 5;
 

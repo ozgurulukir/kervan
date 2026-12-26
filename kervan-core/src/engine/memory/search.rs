@@ -7,8 +7,6 @@ use super::links::{self, ScoredSearch};
 use super::temporal;
 use super::{MemoryCategory, MemoryEntry};
 
-pub use super::links::{provenance_link_key, LINK_WEIGHT};
-
 /// Weight of entry importance relative to the query-match ratio when scoring.
 pub const IMPORTANCE_WEIGHT: f64 = 0.25;
 
