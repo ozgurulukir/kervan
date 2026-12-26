@@ -52,11 +52,14 @@ prompt for them. Under the default `read_only` policy they carry a
 live-context read-only bridge: `always_deny_rules` and `always_ask_rules`
 are evaluated for every tool (read-only ones included), while
 `always_allow_rules` are ignored — so every mutating tool is denied even
-when an allow rule covers it, and an uncovered call fails closed instead
-of prompting. Setting the knob changes how sub-agent tool calls resolve:
+when an allow rule covers it (a fall-through Ask whose out-of-cwd target
+is already in a granted directory still proceeds directly), and an
+uncovered call fails closed instead of prompting. Setting the knob
+changes how sub-agent tool calls resolve:
 
 - `"read_only"` (default) — live deny/ask rules apply; allow rules are
-  ignored, so mutating tools fail closed and read-only tools work.
+  ignored, so mutating tools fail closed (granted-dir fall-through Asks
+  excepted) and read-only tools work.
 - `"inherit"` — sub-agents share the daemon's **live** permission state:
   `always_allow_rules` / `always_deny_rules` and the granted search/write
   directories (including mid-session "Always allow" grants). Uncovered
@@ -143,10 +146,12 @@ built from the kit — team sub-agents, background tasks (`TaskTool`
 starts and their `on_completion` wake follow-ups), and the shared
 cron/wake runner. Under `bypass`, unattended cron/wake prompts therefore
 run mutating tools allow-by-default (deny rules and `path_deny` still
-win; an Ask no rule covers still fails closed immediately). Under the
-default `read_only` policy the kit carries a live-context read-only
-bridge (deny/ask rules apply, allow rules ignored), so mutating tools
-still fail closed exactly as before.
+win; only an explicit `always_ask`-rule Ask fails closed headless — a
+fall-through Ask is allowed by bypass). Under the default `read_only`
+policy the kit carries a live-context read-only bridge (deny/ask rules
+apply, allow rules ignored), so mutating tools still fail closed —
+except a fall-through Ask whose out-of-cwd target is already in a
+granted search/write directory, which proceeds directly.
 
 ## Runtime modification
 

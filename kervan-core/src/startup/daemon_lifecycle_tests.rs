@@ -70,7 +70,7 @@ fn seeding_uses_resolved_root_and_config_dirs() {
 /// #1087: the shared cron/wake runner inherits the kit's headless
 /// permission bridge exactly like background tasks — with a bridge on
 /// the kit the runner config carries it (non-interactive, same
-/// manager); a `read_only` kit without one stays permission-less.
+/// manager); a bridge-less test kit stays permission-less.
 #[test]
 fn headless_runner_config_inherits_kit_permission_bridge() {
     let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
@@ -96,7 +96,7 @@ fn headless_runner_config_inherits_kit_permission_bridge() {
         )
     };
 
-    // Default (read_only) kit: no bridge — permission-less as before.
+    // Bridge-less test kit (`for_test()`): no bridge — permission-less.
     let bare = engine::kit::HeadlessEngineKit::for_test();
     assert!(bare.permission.is_none(), "test kit ships without a bridge");
     let config = build(&bare);
