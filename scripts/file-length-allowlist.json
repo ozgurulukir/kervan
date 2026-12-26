@@ -196,12 +196,12 @@
     "reason": "two-file memory journal with crash-safe archive recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 547,
-    "reason": "idle-time consolidation proposal runner wiring and cadence hook (#1369)"
+    "max": 553,
+    "reason": "idle-time consolidation proposal runner wiring and cadence hook (#1369); live memory.proposals config gate on stage 2 (#1414)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 798,
-    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363); Experience category and trajectory distillation (#1364); consolidation_interval_hours config field (#1365)"
+    "max": 863,
+    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363); Experience category and trajectory distillation (#1364); consolidation_interval_hours config field (#1365); enabled-by-default memory knobs and proposals opt-out (#1414)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 781,
