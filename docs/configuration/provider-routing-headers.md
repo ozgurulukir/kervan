@@ -99,6 +99,17 @@ semantics and the `validate_memory_content` security scan. Off means zero model
 calls and zero writes from distillation; like every `memory.*` key it is
 propagated to live stores on `/config reload`.
 
+`memory.consolidation_interval_hours` (number, default `0` = disabled) sets an
+independent cadence for the deterministic consolidation pass inside the
+periodic memory maintenance loop (#1365). When greater than zero, every store
+in the registry (global and per-project) gets duplicate/multi-active topic
+versions compacted and dangling supersede links repaired; same-category actives
+with `query_terms` Jaccard similarity >= 0.9 are counted as near-duplicate
+clusters on a **report-only** basis (no merging or closing on similarity alone
+in v1). The pass makes no model calls, never changes entry content, is
+idempotent, and skips degraded stores; with the gate off, existing stores stay
+byte-identical. See [Memory Mechanism](../internals/memory.md) for details.
+
 The legacy **flat format** still works and is auto-migrated to a `"primary"`
 profile (plus `fallback_N` profiles) on load:
 

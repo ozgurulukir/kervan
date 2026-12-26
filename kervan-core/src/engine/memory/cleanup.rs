@@ -5,6 +5,8 @@
 //! 1. Applies decay to all memories based on time since last recall
 //! 2. Archives memories below the importance threshold
 //! 3. Cleans up the archive when it exceeds max_entries
+//! 4. On its own opt-in cadence, runs deterministic consolidation
+//!    (`consolidation.rs`) over every live store
 //!
 //! The scheduler runs asynchronously without blocking the main flow.
 
@@ -12,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+use super::consolidation::{consolidate_stores, ConsolidationSummary};
 use crate::engine::memory::{DecayConfig, MemoryArchive, MemoryStore, MemoryStoreRegistry};
 
 // DEFAULT_CLEANUP_INTERVAL_HOURS is now configured via DecayConfig.cleanup_interval_hours
@@ -39,6 +42,9 @@ pub struct CleanupResult {
 pub struct CleanupState {
     /// Last cleanup timestamp (ISO8601).
     pub last_run: Option<String>,
+    /// Last deterministic consolidation timestamp (ISO8601), tracked
+    /// separately so the two cadences are independent (#1365).
+    pub last_consolidation_run: Option<String>,
     /// Number of cleanup runs since startup.
     pub run_count: u32,
     /// Total memories archived across all runs.
@@ -166,6 +172,21 @@ impl MemoryCleanupScheduler {
             deleted_count += result.deleted_count;
         }
 
+        // Second, independent cadence: deterministic consolidation (#1365).
+        // Disabled by default; due-check mirrors `is_cleanup_due`.
+        if self.is_consolidation_due().await {
+            let summary = self.run_consolidation().await;
+            crate::log_lifecycle!(
+                info,
+                "Memory consolidation: {} processed, {} skipped, {} closed, {} repaired, {} clusters",
+                summary.stores_processed,
+                summary.stores_skipped,
+                summary.entries_closed,
+                summary.links_repaired,
+                summary.clusters_found
+            );
+        }
+
         let duration_ms = start.elapsed().as_millis() as u64;
 
         crate::log_lifecycle!(
@@ -211,6 +232,44 @@ impl MemoryCleanupScheduler {
                 elapsed >= self.interval_secs
             }
         }
+    }
+
+    /// Whether the deterministic consolidation cadence is due. `0` (the
+    /// default) disables the pass, leaving existing stores byte-identical.
+    /// Due-check mirrors `is_cleanup_due` and reads live config so a reload
+    /// of `memory.consolidation_interval_hours` takes effect immediately.
+    pub async fn is_consolidation_due(&self) -> bool {
+        let interval_hours = self.decay_config().consolidation_interval_hours;
+        if interval_hours == 0 {
+            return false;
+        }
+        let interval_secs = interval_hours.saturating_mul(3600);
+        let state = self.state.lock().await;
+        match &state.last_consolidation_run {
+            None => true,
+            Some(last) => {
+                let last_time = chrono::DateTime::parse_from_rfc3339(last)
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .unwrap_or_else(|_| chrono::Utc::now() - chrono::Duration::days(365));
+                let elapsed = (chrono::Utc::now() - last_time).num_seconds() as u64;
+                elapsed >= interval_secs
+            }
+        }
+    }
+
+    /// Run one deterministic consolidation pass over every live store
+    /// (registry-wide when attached, else the single store).
+    pub async fn run_consolidation(&self) -> ConsolidationSummary {
+        let stores = match &self.stores {
+            Some(registry) => registry.all_stores(),
+            None => vec![Arc::clone(&self.memory_store)],
+        };
+        let summary = consolidate_stores(&stores).await;
+        {
+            let mut state = self.state.lock().await;
+            state.last_consolidation_run = Some(chrono::Utc::now().to_rfc3339());
+        }
+        summary
     }
 
     /// Signal the scheduler to stop.
@@ -295,6 +354,7 @@ mod tests {
             relevant_prefetch: false,
             endpoint_repeat: false,
             experience_distillation: false,
+            consolidation_interval_hours: 0,
         }
     }
 

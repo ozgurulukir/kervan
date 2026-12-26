@@ -136,6 +136,14 @@ pub struct DecayConfig {
     /// writes from distillation.
     #[serde(default)]
     pub experience_distillation: bool,
+
+    /// Hours between deterministic consolidation passes inside the periodic
+    /// memory maintenance loop (#1365). `0` (default) disables the pass so
+    /// existing stores stay byte-identical. When set, the pass compacts
+    /// duplicate/multi-active topic versions, repairs dangling supersede
+    /// links, and reports near-duplicate clusters without merging them.
+    #[serde(default)]
+    pub consolidation_interval_hours: u64,
 }
 
 fn default_decay_rate() -> f64 {
@@ -180,6 +188,7 @@ impl Default for DecayConfig {
             relevant_prefetch: false,
             endpoint_repeat: false,
             experience_distillation: false,
+            consolidation_interval_hours: 0,
         }
     }
 }
@@ -606,6 +615,7 @@ mod tests {
             relevant_prefetch: true,
             endpoint_repeat: true,
             experience_distillation: true,
+            consolidation_interval_hours: 6,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();

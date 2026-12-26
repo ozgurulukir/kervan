@@ -24,7 +24,7 @@ pub(crate) async fn start_background_tasks(shared: &SharedState, is_daemon: bool
         });
     }
 
-    // Start memory cleanup scheduler.
+    // Start memory cleanup scheduler (decay/archive + opt-in consolidation).
     {
         let memory_cleanup = Arc::clone(&shared.memory_cleanup);
         tokio::spawn(async move {

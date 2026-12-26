@@ -32,3 +32,11 @@ The engine internals documentation was reorganized into the [Internals](internal
 - [File-Length Ratchet](internals/file-length-ratchet.md) — the `scripts/check-file-length.mjs` policy.
 - [Fixture Schedule & Template Confinement](internals/fixture-schedule.md) — fixture scheduling rules.
 - [Desktop Shell Bridge](internals/desktop-shell-bridge.md) — `kervan-desktop` IPC bridge.
+
+## Memory maintenance cadences
+
+The maintenance section of [Memory Mechanism](internals/memory.md)
+describes both the decay/archive cadence and the opt-in deterministic
+consolidation cadence (`memory.consolidation_interval_hours`), including the
+report-only near-duplicate similarity rule (Jaccard >= 0.9; no merging on
+similarity alone in v1).

@@ -13,6 +13,7 @@
 pub mod archive;
 pub mod audit;
 pub mod cleanup;
+pub mod consolidation;
 pub mod decay;
 pub mod extractor;
 pub mod incidents;
@@ -23,6 +24,7 @@ pub mod prompt_memory;
 pub mod registry;
 pub mod search;
 pub mod store;
+mod store_consolidation;
 mod store_persist;
 mod store_reload;
 mod store_upsert;
