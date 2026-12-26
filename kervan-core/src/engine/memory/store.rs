@@ -423,9 +423,9 @@ impl MemoryStore {
     /// `Some` means the in-memory entries are NOT the operator's memories: the
     /// file could not be read, so the store treats them as unknown and refuses
     /// every whole-file rewrite. Set by a failed load, `load_for_project` or
-    /// `switch_project`; cleared only by a successful load or `switch_project`
-    /// (there is no runtime reload, so a repaired file needs a restart or a
-    /// project switch to be picked up).
+    /// `switch_project`; cleared by a successful load, `switch_project`, or
+    /// `reload_from_disk` (#1368), so a repaired file can be picked up without
+    /// a daemon restart.
     pub async fn degraded_reason(&self) -> Option<String> {
         self.degraded
             .lock()

@@ -13,7 +13,7 @@
 /help        Show all commands
 /tokens      (CLI-only) Show token usage (terminal token counter UI)
 /cost        (CLI-only) Show cost estimate (terminal unit-pricing calculator)
-/memory      Memory system info (/memory list|stats|reload to view, inspect, or re-read entries)
+/memory      Memory system info (/memory list|add|delete|clear|stats|reload; see below)
 /model       Current model configuration (API keys masked automatically)
 /config      View or reload configuration: /config [reload|show]
 /session     Session info and listing: /session [list|info]
@@ -57,10 +57,11 @@
 > its own `memory.jsonl`, replacing the in-memory snapshot with the file's
 > contents — file wins, no merge with in-memory edits. The response reports
 > `success` plus per-store `path`, `entries_loaded`, `degraded`, and an `error`
-> when that store's file could not be read. A failed store keeps its in-memory
-> entries and degraded state instead of clearing memory; a successful reload
-> clears degraded state. Reloading an unchanged file is a no-op that never
-> rewrites it. This is distinct from `/config reload` (`config.reload`), which
+> when that store's file could not be read or contained a malformed JSONL line.
+> A failed store keeps its in-memory entries and degraded state instead of
+> clearing memory; a successful reload clears degraded state. Reloading an
+> unchanged file is a no-op that never rewrites it. This is distinct from
+> `/config reload` (`config.reload`), which
 > applies `memory.*` config values to live stores but does **not** re-read
 > `memory.jsonl`. See [Memory Mechanism](../internals/memory.md).
 

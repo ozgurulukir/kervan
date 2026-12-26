@@ -6,11 +6,11 @@
 //! unreadable file must not erase the operator's memories, and a degraded
 //! store stays degraded until a reload actually succeeds.
 
-use std::sync::Arc;
+use tracing::warn;
 
 use crate::engine::security::redact_secrets;
 
-use super::store::MemoryStore;
+use super::store::{MemoryEntry, MemoryStore};
 use super::MemoryStoreRegistry;
 
 /// Outcome of reloading one registered store, mirroring `scm_memory_stats`
@@ -51,15 +51,9 @@ impl MemoryStore {
             return Err("no state root for memory reload".to_string());
         }
         let loaded_path = path.clone();
-        let loaded = tokio::task::spawn_blocking(move || {
-            MemoryStore::try_load_with_path(loaded_path).and_then(|fresh| {
-                Arc::try_unwrap(fresh.entries)
-                    .map(|mutex| mutex.into_inner())
-                    .map_err(|_| std::io::Error::other("freshly loaded store entries are shared"))
-            })
-        })
-        .await
-        .map_err(|e| format!("Memory reload task failed: {e}"))?;
+        let loaded = tokio::task::spawn_blocking(move || read_strict(&loaded_path))
+            .await
+            .map_err(|e| format!("Memory reload task failed: {e}"))?;
         match loaded {
             Ok(entries) => {
                 let count = entries.len();
@@ -77,6 +71,54 @@ impl MemoryStore {
     }
 }
 
+/// Strict reload read: replay a pending two-file journal (same as
+/// `try_load_with_path`), then reject any malformed `memory.jsonl` line as
+/// `InvalidData`. Startup's lenient `parse_entries` skips bad lines, but a
+/// reload that silently truncated the file would clear in-memory memories and
+/// let the next write republish the damaged file (#1368).
+fn read_strict(path: &std::path::Path) -> std::io::Result<Vec<MemoryEntry>> {
+    super::journal::recover_pending_journal(&super::journal::journal_path_for(path))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut entries = Vec::new();
+    let mut seen_visible = std::collections::HashSet::new();
+    for (line_no, line) in content.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut entry: MemoryEntry = serde_json::from_str(line).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "corrupted memory entry at line {} in {}: {e}",
+                    line_no + 1,
+                    path.display()
+                ),
+            )
+        })?;
+        super::temporal::normalize_loaded_entry(&mut entry);
+        // Same visible-row dedup as `parse_entries`: closed/archived history
+        // must not suppress a revert, and reload must match startup counts.
+        if seen_visible.contains(&entry.content) {
+            warn!(
+                "WARNING: duplicate memory entry at line {} in {} skipped",
+                line_no,
+                path.display()
+            );
+            continue;
+        }
+        if !entry.archived && super::temporal::is_open(&entry) {
+            seen_visible.insert(entry.content.clone());
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 impl MemoryStoreRegistry {
     /// Reload every live store (default + all registered project stores) from
     /// its own on-disk path, succeeding store by store.
@@ -84,13 +126,13 @@ impl MemoryStoreRegistry {
         let mut outcomes = Vec::with_capacity(self.all_stores().len());
         for store in self.all_stores() {
             let path = redact_secrets(&store.file_path().await.display().to_string());
-            let error = match store.reload_from_disk().await {
-                Ok(_) => None,
-                Err(e) => Some(redact_secrets(&e)),
+            let (entries_loaded, error) = match store.reload_from_disk().await {
+                Ok(count) => (count, None),
+                Err(e) => (store.list().await.len(), Some(redact_secrets(&e))),
             };
             outcomes.push(StoreReloadOutcome {
                 path,
-                entries_loaded: store.list().await.len(),
+                entries_loaded,
                 degraded: store.degraded_reason().await.is_some(),
                 error,
             });
@@ -107,3 +149,7 @@ pub fn reload_succeeded(outcomes: &[StoreReloadOutcome]) -> bool {
 #[cfg(test)]
 #[path = "store_reload_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_reload_corrupt_tests.rs"]
+mod corrupt_tests;

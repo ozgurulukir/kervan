@@ -206,15 +206,18 @@ rename (unique sibling temp name) and owner-only (0600) permissions. In-memory l
 are released before disk I/O, preventing thread pool stalls and lock contention.
 Hand-editing `memory.jsonl` while the daemon runs is picked up by an explicit
 `/memory reload` (IPC `memoryReload`) — no restart needed. It re-loads each
-registered store from its on-disk path through `try_load_with_path` under the
-persist lock, swapping entries atomically (file wins, no merge) and cancelling
-pending trailing recall writes so they cannot republish the pre-reload snapshot.
+registered store from its on-disk path under the persist lock with strict JSONL
+parsing (any malformed line is an error, never silently skipped), swapping
+entries atomically (file wins, no merge) and cancelling pending trailing recall
+writes so they cannot republish the pre-reload snapshot.
 Stores reload independently: a store whose file fails to parse or read keeps its
 in-memory entries and reports the error, never clearing memory; a degraded store
 whose file is now valid is repaired and its degraded marker cleared, while a
 still-invalid file leaves it degraded. Reloading an unchanged file is a no-op
-that does not rewrite the file. `config.reload` stays config-only: it pushes the
-new `DecayConfig` into live stores (`apply_memory_config`) without re-reading
+that does not rewrite the file. Reload covers active `memory.jsonl` stores only;
+`memory_archive.jsonl` is not reloaded, so restoring an old `memory.jsonl` can
+duplicate entries still present in the archive. `config.reload` stays config-only:
+it pushes the new `DecayConfig` into live stores (`apply_memory_config`) without re-reading
 `memory.jsonl`, so config changes and memory file reloads are separate operations.
 
 **Live recall:** `MemorySearch` gives the model keyword search over everything
