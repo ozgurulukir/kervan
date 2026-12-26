@@ -116,7 +116,7 @@ fn disk_rows(dir: &Path) -> Vec<MemoryEntry> {
 #[tokio::test]
 async fn eval_group1_extraction_retrieval_precision_at_5() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let entries = vec![
+    let known = vec![
         entry(
             "fact-postgres",
             "postgres primary listens on port 5433",
@@ -190,6 +190,94 @@ async fn eval_group1_extraction_retrieval_precision_at_5() {
             0.6,
         ),
     ];
+    // Higher-importance distractors that share only part of a query's terms:
+    // full query coverage must outrank importance, so a broken ranking
+    // (e.g. reversed or importance-only) fails precision@5 and top-1 loudly.
+    let distractors = [
+        (
+            "dist-pg-redis",
+            "postgres redis nightly backups use object storage",
+            MemoryCategory::Fact,
+        ),
+        (
+            "dist-redis-30",
+            "redis cache keys expire after 30 minutes",
+            MemoryCategory::Fact,
+        ),
+        (
+            "dist-concise-rust",
+            "concise answers and code style in rust",
+            MemoryCategory::Preference,
+        ),
+        (
+            "dist-spaces-yaml",
+            "user prefers spaces in yaml files",
+            MemoryCategory::Preference,
+        ),
+        (
+            "dist-noise-jsonl",
+            "noise xx transport protects jsonl logs",
+            MemoryCategory::Decision,
+        ),
+        (
+            "dist-tokio-rename",
+            "tokio fs writes and atomic rename",
+            MemoryCategory::Decision,
+        ),
+        (
+            "dist-tempdir-fsync",
+            "hermetic tempdir fsync rename deadlock tests",
+            MemoryCategory::Experience,
+        ),
+        (
+            "dist-mutex-async",
+            "mutex scopes prevent async partial writes",
+            MemoryCategory::Experience,
+        ),
+        (
+            "dist-primary-5433",
+            "nightly backups and primary 5433 notes",
+            MemoryCategory::Fact,
+        ),
+        (
+            "dist-append-fsync",
+            "append only audit logs with fsync",
+            MemoryCategory::Decision,
+        ),
+        (
+            "dist-python-daemon",
+            "python daemon launch flags",
+            MemoryCategory::Preference,
+        ),
+        (
+            "dist-vocab-a",
+            "postgres nightly concise rust noise tokio hermetic mutex",
+            MemoryCategory::Fact,
+        ),
+        (
+            "dist-vocab-b",
+            "primary redis object review python xx atomic tempdir scopes",
+            MemoryCategory::Decision,
+        ),
+        (
+            "dist-vocab-c",
+            "5433 expires 02:00 code daemon handshake rewrites isolate async",
+            MemoryCategory::Preference,
+        ),
+        (
+            "dist-tabs-jsonl",
+            "jsonl fsync tabs yaml",
+            MemoryCategory::Experience,
+        ),
+    ];
+    let entries: Vec<MemoryEntry> = known
+        .into_iter()
+        .chain(
+            distractors
+                .iter()
+                .map(|(id, text, cat)| entry(id, text, cat.clone(), 0.9)),
+        )
+        .collect();
     let store = seeded_store(dir.path(), "memory.jsonl", &entries);
 
     let cases: Vec<(&str, &str, Option<MemoryCategory>)> = vec![
@@ -227,9 +315,15 @@ async fn eval_group1_extraction_retrieval_precision_at_5() {
         }
     }
     let queries = cases.len();
+    let mut categories: Vec<MemoryCategory> = Vec::new();
+    for e in &entries {
+        if !categories.contains(&e.category) {
+            categories.push(e.category.clone());
+        }
+    }
     let mut card = Scorecard::new("group1_extraction_retrieval");
     card.add("seeded_entries", entries.len());
-    card.add("categories", 4);
+    card.add("categories", categories.len());
     card.add("queries", queries);
     card.add("top1_hits", top1_hits);
     card.add("top5_hits", top5_hits);
@@ -325,13 +419,13 @@ async fn eval_group2_multi_session_merged_fragment() {
     );
 
     let mut card = Scorecard::new("group2_multi_session");
-    card.add("global_entries", 2);
-    card.add("project_entries", 2);
+    card.add("global_entries", global.list().await.len());
+    card.add("project_entries", project.list().await.len());
     card.add("merged_global_shown", merged.global_shown_ids.len());
     card.add("merged_project_shown", merged.project_shown_ids.len());
     card.add("shared_rendered", shared_rendered);
     card.add("merged_char_len", text.chars().count());
-    card.add("project_heading", 1);
+    card.add("project_heading", text.matches("## Project memory").count());
     card.add("global_only_identical", global_only_identical);
     card.report();
     assert_eq!(merged.global_shown_ids.len(), 2, "\n{card}");
@@ -467,7 +561,7 @@ async fn eval_group4_knowledge_update_policy_and_idempotency() {
         "current default policy documented"
     );
 
-    let (_assist_dir, assist) = temp_store();
+    let (assist_dir, assist) = temp_store();
     assist.set_decay_config(DecayConfig {
         write_policy: MemoryWritePolicy::Assist,
         ..temporal.clone()
@@ -543,7 +637,7 @@ Deterministic event replay and atomic compare-and-swap."#;
     let mut card = Scorecard::new("group4_knowledge_update");
     card.add("default_write_policy", temporal.write_policy.as_str());
     card.add("assist_active", assist_active);
-    card.add("assist_disk_rows", 2);
+    card.add("assist_disk_rows", disk_rows(assist_dir.path()).len());
     card.add("manual_active", manual_active);
     card.add(
         "manual_ids_distinct",

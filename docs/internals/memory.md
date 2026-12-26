@@ -7,6 +7,7 @@
 - [Long-Term Memory (`memory.jsonl`)](#long-term-memory-memoryjsonl)
 - [Auto-Decision Extraction from Deliverables (`extractor.rs`)](#auto-decision-extraction-from-deliverables-extractorrs)
 - [Episodic Staleness & Incident Memory Cases (`incidents.rs`)](#episodic-staleness--incident-memory-cases-incidentsrs)
+- [Hermetic Behavioral Eval Suite (`eval_tests.rs`)](#hermetic-behavioral-eval-suite-eval_testsrs)
 
 ## 1. 🧠 Memory Mechanism
 
@@ -400,6 +401,19 @@ itself follows a fixed section layout (**Task Overview / Current State / Key
 Discoveries / Next Steps / Context to Preserve**) with a copy-literals-
 verbatim rule, so exact identifiers, paths and error messages survive
 compaction.
+
+### Hermetic Behavioral Eval Suite (`eval_tests.rs`)
+
+`engine/memory/eval_tests.rs` (#1370) pins end-to-end long-term memory behavior over
+tempdir stores (no daemon, network, or real `~/.kervan`): top-5 retrieval
+precision, merged global+project vs global-only fragments, temporal supersede
+visibility, `write_policy` assist/manual with deliverable idempotency, and
+abstention plus fragment budget/truncation. Run it with
+`cargo test -p kervan-core --lib engine::memory::eval_tests -- --nocapture`;
+each scenario prints greppable `eval <key>=<value>` scorecard lines. Any issue
+flipping `memory.temporal_enabled` or `memory.write_policy` must cite its
+before/after numbers, as recorded in
+[Hermetic memory behavioral eval suite](../INTERNALS.md#hermetic-memory-behavioral-eval-suite).
 
 ---
 
