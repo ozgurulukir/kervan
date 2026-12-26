@@ -12,7 +12,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::trait_def::tool_names_equivalent;
 use super::Tool;
+
+fn is_tool_excluded(tool: &dyn Tool, excluded: &[&str]) -> bool {
+    excluded.iter().any(|&ex| {
+        tool_names_equivalent(tool.name(), ex)
+            || tool
+                .aliases()
+                .iter()
+                .any(|alias| tool_names_equivalent(alias, ex))
+    })
+}
 
 pub type ToolRegistryHandle = Arc<ToolRegistry>;
 
@@ -28,7 +39,7 @@ pub enum ToolSource {
 impl ToolSource {
     pub fn resolve(&self) -> Vec<Arc<dyn Tool>> {
         match self {
-            ToolSource::Static(tools) => tools.clone(),
+            ToolSource::Static(tools) => tools.iter().filter(|t| t.is_enabled()).cloned().collect(),
             ToolSource::Registry(registry) => registry.snapshot(),
         }
     }
@@ -39,7 +50,7 @@ impl ToolSource {
         match self {
             ToolSource::Static(tools) => tools
                 .iter()
-                .filter(|t| !names.contains(&t.name()))
+                .filter(|t| t.is_enabled() && !is_tool_excluded(t.as_ref(), names))
                 .cloned()
                 .collect(),
             ToolSource::Registry(registry) => registry.snapshot_without(names),
@@ -96,30 +107,35 @@ impl ToolRegistry {
             .remove(server);
     }
 
-    /// Full catalog: head + buckets + tail.
+    /// Full catalog: head + buckets + tail (excluding disabled tools).
     pub fn snapshot(&self) -> Vec<Arc<dyn Tool>> {
-        let mut out = self.head.clone();
+        let mut out: Vec<Arc<dyn Tool>> = self
+            .head
+            .iter()
+            .filter(|t| t.is_enabled())
+            .cloned()
+            .collect();
         for bucket in self
             .buckets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
         {
-            out.extend(bucket.iter().cloned());
+            out.extend(bucket.iter().filter(|t| t.is_enabled()).cloned());
         }
         if let Some(tail) = self.tail.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            out.extend(tail.iter().cloned());
+            out.extend(tail.iter().filter(|t| t.is_enabled()).cloned());
         }
         out
     }
 
-    /// Snapshot excluding the named tools. AgentTool's sub-agent catalog
-    /// excludes both tail tools; ToolSearchTool excludes only itself (the
-    /// clone-before-push dance this replaces).
+    /// Snapshot excluding the named tools (case-insensitive, alias-aware).
+    /// AgentTool's sub-agent catalog excludes both tail tools; ToolSearchTool
+    /// excludes only itself (the clone-before-push dance this replaces).
     pub fn snapshot_without(&self, names: &[&str]) -> Vec<Arc<dyn Tool>> {
         self.snapshot()
             .into_iter()
-            .filter(|t| !names.contains(&t.name()))
+            .filter(|t| !is_tool_excluded(t.as_ref(), names))
             .collect()
     }
 
@@ -133,97 +149,5 @@ impl ToolRegistry {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tools::trait_def::{JsonSchema, ProgressSender, ToolContext, ToolError, ToolResult};
-    use serde_json::{json, Value};
-
-    struct Fake {
-        name: &'static str,
-    }
-
-    #[async_trait::async_trait]
-    impl Tool for Fake {
-        fn name(&self) -> &str {
-            self.name
-        }
-        fn input_schema(&self) -> JsonSchema {
-            JsonSchema {
-                schema_type: "object".into(),
-                properties: None,
-                required: None,
-                description: None,
-            }
-        }
-        fn prompt(&self) -> String {
-            format!("tool {}", self.name)
-        }
-        async fn call(
-            &self,
-            _input: Value,
-            _context: &ToolContext,
-            _progress: &dyn ProgressSender,
-        ) -> Result<ToolResult, ToolError> {
-            Ok(ToolResult {
-                data: json!({}),
-                is_error: false,
-            })
-        }
-    }
-
-    fn tool(name: &'static str) -> Arc<dyn Tool> {
-        Arc::new(Fake { name })
-    }
-
-    #[test]
-    fn canonical_order_head_buckets_tail() {
-        let registry = ToolRegistry::new(vec![tool("A"), tool("B")]);
-        registry.install_tail(vec![tool("ZAgent"), tool("ZSearch")]);
-
-        registry.replace_server_tools("srv-b", vec![tool("mcp__srv-b__x")]);
-        registry.replace_server_tools("srv-a", vec![tool("mcp__srv-a__y")]);
-
-        let snapshot = registry.snapshot();
-        let names: Vec<&str> = snapshot.iter().map(|t| t.name()).collect();
-        // Buckets sort by server name; tail comes last.
-        assert_eq!(
-            names,
-            vec![
-                "A",
-                "B",
-                "mcp__srv-a__y",
-                "mcp__srv-b__x",
-                "ZAgent",
-                "ZSearch"
-            ]
-        );
-    }
-
-    #[test]
-    fn snapshot_without_excludes_named_tools() {
-        let registry = ToolRegistry::new(vec![tool("A")]);
-        registry.install_tail(vec![tool("TeamTool"), tool("ToolSearchTool")]);
-        let agent_snapshot = registry.snapshot_without(&["TeamTool", "ToolSearchTool"]);
-        let agent_view: Vec<&str> = agent_snapshot.iter().map(|t| t.name()).collect();
-
-        assert_eq!(agent_view, vec!["A"]);
-        let search_snapshot = registry.snapshot_without(&["ToolSearchTool"]);
-        let search_view: Vec<&str> = search_snapshot.iter().map(|t| t.name()).collect();
-        assert_eq!(search_view, vec!["A", "TeamTool"]);
-    }
-
-    #[test]
-    fn replace_and_remove_are_visible_on_next_snapshot() {
-        let registry = ToolRegistry::new(vec![]);
-        registry.replace_server_tools("srv", vec![tool("old")]);
-        assert_eq!(registry.snapshot()[0].name(), "old");
-        registry.replace_server_tools("srv", vec![tool("new")]);
-        assert_eq!(registry.snapshot()[0].name(), "new");
-    }
-
-    #[test]
-    fn empty_registry_is_empty() {
-        let registry = ToolRegistry::new(vec![]);
-        assert!(registry.is_empty());
-    }
-}
+#[path = "registry_tests.rs"]
+mod tests;

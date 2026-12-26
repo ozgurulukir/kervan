@@ -126,6 +126,10 @@ pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     // with the team, is unbounded by the agent policy and missing from the
     // team rollup. Governance requires sub-agents not to start one.
     "TaskTool",
+    // CronTool and WakeTool likewise spawn out-of-team persistent sessions
+    // outside team budget, policy, and abort control.
+    "CronTool",
+    "WakeTool",
 ];
 
 /// Whether `tool` is excluded from sub-agent toolsets, matching the
@@ -508,7 +512,8 @@ fn subagent_engine_config(
         task_id: None,
         session_memory: None,
         // from_kit carries kit.permission: the headless rule source from
-        // teams.tool_permissions (None under the read_only default) —
+        // teams.tool_permissions (a live-context read-only child under the
+        // read_only default — deny/ask rules apply, allow rules do not) —
         // lets sub-agents use tools covered by the operator's allow
         // rules or bypass, while an uncovered Ask still fails closed
         // instead of prompting.
@@ -3892,7 +3897,9 @@ mod tests {
                 "Evolve",
                 // #450 finding 4: background tasks live outside team
                 // governance — sub-agents must not start one.
-                "TaskTool"
+                "TaskTool",
+                "CronTool",
+                "WakeTool",
             ]
         );
     }

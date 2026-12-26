@@ -12,8 +12,23 @@ fn teams_with(policy: TeamToolPermissions) -> crate::config::TeamsConfig {
 }
 
 #[tokio::test]
-async fn read_only_yields_no_bridge() {
-    let (_gate, manager) = build_permission_state(&KervanConfig::default()).await;
+async fn read_only_enforces_deny_and_ask_rules_while_blocking_mutating_tools() {
+    let mut cfg = KervanConfig::default();
+    cfg.extra.insert(
+        "permissions".to_string(),
+        serde_json::json!({
+            "always_deny_rules": {
+                "system": [{"tool_name": "FileRead", "rule_content": null}]
+            },
+            "always_ask_rules": {
+                "system": [{"tool_name": "Grep", "rule_content": null}]
+            },
+            "always_allow_rules": {
+                "user": [{"tool_name": "Bash", "rule_content": null}]
+            }
+        }),
+    );
+    let (_gate, manager) = build_permission_state(&cfg).await;
     let bridge = build_team_permission_bridge(
         &teams_with(TeamToolPermissions::ReadOnly),
         &manager,
@@ -21,11 +36,44 @@ async fn read_only_yields_no_bridge() {
         &permissions::GrantedWriteDirs::default(),
         &[],
     )
-    .await;
-    assert!(
-        bridge.is_none(),
-        "read_only must keep the fail-closed default"
-    );
+    .await
+    .expect("read_only must resolve a headless bridge so deny/ask rules apply");
+
+    assert!(!bridge.interactive);
+    assert!(!bridge.auto_grant_worktree_root);
+    // Deny rules on read-only tools are enforced.
+    assert!(matches!(
+        bridge
+            .manager
+            .read()
+            .await
+            .check_permission("FileRead", None),
+        PermissionResult::Deny { .. }
+    ));
+    // Explicit ask rules on read-only tools are enforced (fails closed on headless).
+    assert!(matches!(
+        bridge.manager.read().await.check_permission("Grep", None),
+        PermissionResult::Ask { .. }
+    ));
+    // Parent always_allow_rules on mutating tools are ignored in ReadOnly mode.
+    assert!(matches!(
+        bridge.manager.read().await.check_permission("Bash", None),
+        PermissionResult::Ask { .. }
+    ));
+    // Mid-session deny rules propagate immediately to the ReadOnly bridge.
+    manager.write().await.update_context(|ctx| {
+        ctx.always_deny_rules
+            .entry("runtime".to_string())
+            .or_default()
+            .push(permissions::manager::PermissionRule {
+                tool_name: "Glob".to_string(),
+                rule_content: None,
+            });
+    });
+    assert!(matches!(
+        bridge.manager.read().await.check_permission("Glob", None),
+        PermissionResult::Deny { .. }
+    ));
 }
 
 #[tokio::test]
@@ -81,14 +129,14 @@ async fn auto_grant_knob_is_stamped_onto_inherit_and_bypass_bridges() {
         assert!(on.worktree_root.is_none());
     }
 
-    // read_only never creates a bridge, whatever the knob says.
+    // read_only never enables auto_grant_worktree_root, whatever the knob says.
     let mut read_only = teams_with(TeamToolPermissions::ReadOnly);
     read_only.auto_grant_worktree_root = true;
-    assert!(
-        build_team_permission_bridge(&read_only, &manager, &empty_search, &empty_write, &[],)
+    let ro_bridge =
+        build_team_permission_bridge(&read_only, &manager, &empty_search, &empty_write, &[])
             .await
-            .is_none()
-    );
+            .expect("read_only bridge");
+    assert!(!ro_bridge.auto_grant_worktree_root);
 }
 
 // --- Headless toolbelt seeding (issue #164) ---
@@ -236,7 +284,7 @@ async fn toolbelt_names_outside_the_safe_list_gain_nothing() {
 }
 
 #[tokio::test]
-async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
+async fn bypass_shares_live_context_and_never_touches_the_main_mode() {
     let mut cfg = KervanConfig::default();
     cfg.extra.insert(
         "permissions".to_string(),
@@ -262,7 +310,7 @@ async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
     // interactive main session.
     assert!(!Arc::ptr_eq(&bridge.manager, &manager));
 
-    // Deny rules survive the snapshot; everything else is allowed.
+    // Deny rules survive; everything else is allowed.
     assert!(matches!(
         bridge.manager.read().await.check_permission("Bash", None),
         PermissionResult::Deny { .. }
@@ -287,10 +335,30 @@ async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
         manager.read().await.check_permission("FileWrite", None),
         PermissionResult::Ask { .. }
     ));
+
+    // Mid-session always_deny_rules added to the parent propagate immediately
+    // to the Bypass bridge (live shared context, not a startup snapshot).
+    manager.write().await.update_context(|ctx| {
+        ctx.always_deny_rules
+            .entry("runtime".to_string())
+            .or_default()
+            .push(permissions::manager::PermissionRule {
+                tool_name: "FileWrite".to_string(),
+                rule_content: None,
+            });
+    });
+    assert!(matches!(
+        bridge
+            .manager
+            .read()
+            .await
+            .check_permission("FileWrite", None),
+        PermissionResult::Deny { .. }
+    ));
 }
 
-/// #1097: the production Bypass snapshot must inherit the daemon
-/// manager's armed state-root protection — a snapshot built purely
+/// #1097: the production Bypass bridge must inherit the daemon
+/// manager's armed state-root protection — a child built purely
 /// from the rule context carries `state_root_protected: None` and
 /// would let team sub-agents rewrite the state-root instruction and
 /// config files (the persistence channel the step-0 deny closes).

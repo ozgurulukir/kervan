@@ -13,19 +13,22 @@ pub(super) async fn record_dir_grant(
 ) {
     push_granted_dir(granted_dirs, grant_dir.clone());
     let dir_str = grant_dir.to_string_lossy().to_string();
-    let manager = manager_lock.write().await;
-    manager.update_context(|c| {
-        let list = if is_write {
-            &mut c.additional_write_dirs
-        } else {
-            &mut c.additional_search_dirs
-        };
-        if !list.contains(&dir_str) {
-            list.push(dir_str.clone());
-        }
-    });
-    if persist_grants {
-        crate::permissions::persist_context_to_config(&manager.get_context());
+    let ctx = {
+        let manager = manager_lock.write().await;
+        manager.update_context(|c| {
+            let list = if is_write {
+                &mut c.additional_write_dirs
+            } else {
+                &mut c.additional_search_dirs
+            };
+            if !list.contains(&dir_str) {
+                list.push(dir_str.clone());
+            }
+        });
+        persist_grants.then(|| manager.get_context())
+    };
+    if let Some(ctx) = ctx {
+        crate::permissions::persist_context_to_config(&ctx);
     }
 }
 
@@ -68,10 +71,13 @@ pub(super) async fn record_allow_always_grant(
             // covers this call only.
             AllowAlwaysGrant::OneShot => return,
         };
-        let manager = permission.bridge.manager.write().await;
-        manager.add_allow_always_rule("user", tool_name, rule);
-        if persist_grants {
-            crate::permissions::persist_context_to_config(&manager.get_context());
+        let ctx = {
+            let manager = permission.bridge.manager.write().await;
+            manager.add_allow_always_rule("user", tool_name, rule);
+            persist_grants.then(|| manager.get_context())
+        };
+        if let Some(ctx) = ctx {
+            crate::permissions::persist_context_to_config(&ctx);
         }
     }
 }

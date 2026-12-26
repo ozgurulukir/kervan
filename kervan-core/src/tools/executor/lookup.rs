@@ -14,6 +14,9 @@ impl<'a> ToolMap<'a> {
         let mut index = std::collections::HashMap::<String, usize>::with_capacity(tools.len() * 2);
         let mut warned_aliases = std::collections::HashSet::new();
         for (i, tool) in tools.iter().enumerate() {
+            if !tool.is_enabled() {
+                continue;
+            }
             let primary = tool.name().to_ascii_lowercase();
             if let Some(&existing) = index.get(&primary) {
                 let existing_name = tools.get(existing).expect("owner indexed").name();
@@ -60,6 +63,9 @@ impl<'a> ToolMap<'a> {
 /// Zero heap allocations: compares names and aliases using `eq_ignore_ascii_case`.
 pub fn find_tool<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> Option<&'a Arc<dyn Tool>> {
     tools.iter().find(|t| {
+        if !t.is_enabled() {
+            return false;
+        }
         if t.name().eq_ignore_ascii_case(name) {
             return true;
         }

@@ -90,7 +90,8 @@ pub struct PermissionBridge {
     /// the global config at startup by `build_team_permission_bridge`. When
     /// true, team dispatch scopes each worktree agent's bridge to its own
     /// worktree root via [`PermissionBridge::for_worktree_root`]. Inert on
-    /// the interactive bridge and on the `read_only` policy (no bridge).
+    /// the interactive bridge and on the `read_only` policy (the bridge
+    /// exists there, but `auto_grant_worktree_root` stays false).
     pub auto_grant_worktree_root: bool,
     /// #1332: canonical root of the worktree this headless bridge is scoped
     /// to, set ONLY by [`PermissionBridge::for_worktree_root`]. `None` for

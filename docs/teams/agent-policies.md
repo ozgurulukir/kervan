@@ -117,11 +117,11 @@ denied immediately (fail-closed). The `teams.tool_permissions` knob in
 `~/.kervan/config.json` controls what sub-agents may do beyond that.
 It is read at daemon startup — changing it requires a restart.
 
-| Value       | Behavior                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read_only` | Default. Mutating tools (Shell, FileWrite, FileEdit, TodoWriteTool, …) are denied even when `permissions.always_allow_rules` covers them, because sub-agent tool contexts resolve no rules. Read-only tools work.                                                                                                                                                                  |
-| `inherit`   | Sub-agent tool calls resolve against the daemon's **live** permission state: `permissions.always_allow_rules` / `always_deny_rules`, plus the granted search/write directories including mid-session "Always allow" grants. A call not covered by any rule is denied immediately (never a prompt, never a timeout stall).                                                          |
-| `bypass`    | Everything not matched by an `always_deny_rules` rule is allowed. `always_ask` rules are skipped. The snapshot is taken at startup, and the daemon's own session mode is untouched; being a copy, it does not see runtime rule changes (use `inherit` for live state). The out-of-cwd write boundary (`permissions.additional_write_dirs`) still applies at the tools' validators. |
+| Value       | Behavior                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_only` | Default. Mutating tools (Shell, FileWrite, FileEdit, TodoWriteTool, …) are denied even when `permissions.always_allow_rules` covers them: sub-agent tool contexts resolve live `always_deny_rules`/`always_ask_rules` but ignore allow rules, so deny/ask rules still bind read-only tools too. Read-only tools work.                                                                                    |
+| `inherit`   | Sub-agent tool calls resolve against the daemon's **live** permission state: `permissions.always_allow_rules` / `always_deny_rules`, plus the granted search/write directories including mid-session "Always allow" grants. A call not covered by any rule is denied immediately (never a prompt, never a timeout stall).                                                                                |
+| `bypass`    | Everything not matched by a deny or ask rule is allowed. `always_ask` rules are evaluated before bypass (and fail closed headless). The bridge shares the daemon's live rule context, so mid-session deny/ask changes propagate immediately, and the daemon's own session mode is untouched. The out-of-cwd write boundary (`permissions.additional_write_dirs`) still applies at the tools' validators. |
 
 ```json
 {
@@ -147,8 +147,9 @@ per-agent and runtime-only (the daemon-wide lists and `config.json` are
 untouched; the interactive session and sibling agents inherit nothing), and
 `path_deny`, state-root protection, deny rules and explicit `always_ask_rules`
 stay authoritative; paths outside the worktree and non-path mutating tools
-(e.g. `Shell`) keep failing closed. `read_only` never creates a scoped
-bridge. Requires a daemon restart to take effect.
+(e.g. `Shell`) keep failing closed. `read_only` never enables
+`auto_grant_worktree_root`, so its bridge is never scoped. Requires a
+daemon restart to take effect.
 
 With `inherit`, the user's existing allow rules (for example
 `Shell → *`, `FileWrite`, `FileEdit`, `TodoWriteTool`) apply to team workers

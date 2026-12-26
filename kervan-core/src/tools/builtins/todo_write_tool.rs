@@ -75,6 +75,10 @@ impl Tool for TodoWriteTool {
         "TodoWriteTool"
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("operation")
+    }
+
     fn aliases(&self) -> Vec<&str> {
         vec!["Todo"]
     }

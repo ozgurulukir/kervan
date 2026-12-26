@@ -102,7 +102,7 @@ fn an_existing_bash_rule_covers_the_shell_rename() {
 
     // Removal is alias-aware too: `kervan permissions remove Shell` drops the
     // old `Bash` entry rather than leaving an unreachable rule behind.
-    assert_eq!(manager.remove_rule(None, "Shell", Some("git *")), 1);
+    assert_eq!(manager.remove_rule(None, "Shell", Some("git *")), Ok(1));
     assert!(manager.get_context().always_allow_rules["config"].is_empty());
 }
 
@@ -277,4 +277,95 @@ fn temp_scratch_knob_defaults_on_and_round_trips() {
 
     let serialized = serde_json::to_value(&ctx).expect("serialize");
     assert_eq!(serialized["allow_temp_scratch_writes"], false);
+}
+
+#[test]
+fn remove_rule_rejects_invalid_category_without_mutating_rules() {
+    let manager = PermissionManager::new(empty_context());
+    manager
+        .add_rule("allow", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("deny", "user", "Bash", Some("rm *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("ask", "user", "Bash", Some("cargo *".to_string()))
+        .unwrap();
+
+    let err = manager
+        .remove_rule(Some("alow"), "Bash", None)
+        .expect_err("typo category must be rejected");
+    assert!(err.contains("Invalid permission category 'alow'"));
+
+    let ctx = manager.get_context();
+    assert_eq!(ctx.always_allow_rules["user"].len(), 1);
+    assert_eq!(ctx.always_deny_rules["user"].len(), 1);
+    assert_eq!(ctx.always_ask_rules["user"].len(), 1);
+}
+
+#[test]
+fn remove_rule_none_category_removes_across_all_three_categories() {
+    let manager = PermissionManager::new(empty_context());
+    manager
+        .add_rule("allow", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("deny", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("ask", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+
+    assert_eq!(manager.remove_rule(None, "Bash", Some("git *")), Ok(3));
+    let ctx = manager.get_context();
+    assert!(ctx.always_allow_rules["user"].is_empty());
+    assert!(ctx.always_deny_rules["user"].is_empty());
+    assert!(ctx.always_ask_rules["user"].is_empty());
+}
+
+#[test]
+fn add_rule_deduplicates_identical_rules_across_categories() {
+    let manager = PermissionManager::new(empty_context());
+    for category in ["allow", "deny", "ask"] {
+        manager
+            .add_rule(category, "user", "Bash", Some("git *".to_string()))
+            .unwrap();
+        manager
+            .add_rule(category, "user", "Bash", Some("git *".to_string()))
+            .unwrap();
+        manager.add_rule(category, "user", "Bash", None).unwrap();
+    }
+
+    let ctx = manager.get_context();
+    assert_eq!(ctx.always_allow_rules["user"].len(), 2);
+    assert_eq!(ctx.always_deny_rules["user"].len(), 2);
+    assert_eq!(ctx.always_ask_rules["user"].len(), 2);
+}
+
+#[test]
+fn add_rule_dedupes_case_and_shell_alias_variants() {
+    // add_rule must dedupe by the same tool-name equivalence as
+    // add_allow_always_rule/remove_rule: "bash", "Bash" and the canonical
+    // "Shell" name are one tool, so re-adding under a variant must not
+    // accumulate a second rule for the same content.
+    let manager = PermissionManager::new(empty_context());
+    manager
+        .add_rule("allow", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("allow", "user", "bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("allow", "user", "Shell", Some("git *".to_string()))
+        .unwrap();
+    manager.add_rule("allow", "user", "shell", None).unwrap();
+    manager.add_rule("allow", "user", "BASH", None).unwrap();
+
+    let ctx = manager.get_context();
+    let rules = &ctx.always_allow_rules["user"];
+    assert_eq!(rules.len(), 2, "equivalent tool names must not accumulate");
+    assert!(rules
+        .iter()
+        .any(|r| r.rule_content == Some("git *".to_string())));
+    assert!(rules.iter().any(|r| r.rule_content.is_none()));
 }

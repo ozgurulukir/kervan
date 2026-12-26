@@ -436,10 +436,10 @@ pub enum TeamToolPermissions {
     /// mid-session. Calls not covered by any rule fail closed immediately
     /// (sub-agents cannot prompt a human).
     Inherit,
-    /// Sub-agents run with bypass semantics: everything not matched by a
-    /// deny rule is allowed. `always_ask` rules are not consulted. The
-    /// out-of-cwd write boundary (granted write dirs) still applies at the
-    /// tools' own validators. The snapshot is taken at daemon startup.
+    /// Sub-agents run with bypass semantics: everything not matched by a deny or ask rule
+    /// is allowed; `always_ask` still applies (checked before bypass, fails closed
+    /// headless). The bridge shares the daemon's live rule context via a mode override
+    /// on a derived child — parent mode never mutated; granted-dir boundary still applies.
     Bypass,
 }
 

@@ -73,7 +73,12 @@ pub(super) async fn prompt_and_resolve_ask(
         .or(write_grant.as_ref())
         .map(|p| p.to_string_lossy().to_string());
 
-    let _ = permission
+    let rx = permission
+        .bridge
+        .gate
+        .request(&permission.bridge.session_id, &tool_use_id);
+
+    if permission
         .event_tx
         .send(EngineEvent::PermissionRequest {
             tool_name: tool_name.clone(),
@@ -82,12 +87,19 @@ pub(super) async fn prompt_and_resolve_ask(
             ask_timeout_secs: ask_timeout.as_secs().max(1),
             target_path,
         })
-        .await;
-
-    let rx = permission
-        .bridge
-        .gate
-        .request(&permission.bridge.session_id, &tool_use_id);
+        .await
+        .is_err()
+    {
+        permission
+            .bridge
+            .gate
+            .cancel(&permission.bridge.session_id, &tool_use_id);
+        return tool_error_result(
+            tool_use_id,
+            tool_name,
+            "Permission denied: permission prompt channel closed".to_string(),
+        );
+    }
     let (decision, timed_out) = match tokio::time::timeout(ask_timeout, rx).await {
         Ok(Ok(decision)) => (decision, false),
         // Denied either by the ask timeout or by a closed channel; retire

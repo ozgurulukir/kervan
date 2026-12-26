@@ -61,7 +61,7 @@
   },
   "kervan-core/src/engine/api_builder.rs": {
     "max": 1405,
-    "reason": "EngineServices locality/caller fields threaded through the api builder for remote subagents (#1389)"
+    "reason": "locality and caller node plumbing into engine services (#1389)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 626,
@@ -233,11 +233,11 @@
   },
   "kervan-core/src/engine/query_engine.rs": {
     "max": 2844,
-    "reason": "locality/caller propagation through QueryEngine construction for remote subagents (#1389)"
+    "reason": "EngineServices locality fields (#1389)"
   },
   "kervan-core/src/engine/query_engine/loop_config.rs": {
     "max": 408,
-    "reason": "EngineServices locality/caller_node_urn fields and their QueryLoopConfig propagation (#1389)"
+    "reason": "QueryLoopConfig locality and caller_node_urn fields (#1389)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1917,
@@ -288,8 +288,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5179,
-    "reason": "remote subagent locality params, alias-aware exclusion helper and its tests (#1389)"
+    "max": 5186,
+    "reason": "locality params, alias-aware subagent exclusion, cumulative with wave-3 excluded-tools (#1389)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -309,7 +309,7 @@
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
     "max": 743,
-    "reason": "AgentPolicy allowed/denied tool-list forwarding in remote subagent dispatch plus its wire test (#1389)"
+    "reason": "remote subagent policy forwarding and locality stamps (#1389)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1732,
@@ -405,7 +405,7 @@
   },
   "kervan-core/src/main.rs": {
     "max": 1799,
-    "reason": "locality/caller fields populated in daemon engine services construction (#1389)"
+    "reason": "remote runner locality wiring (#1389)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -497,7 +497,7 @@
   },
   "kervan-core/src/mesh/worker.rs": {
     "max": 972,
-    "reason": "MeshWorker disabled-tool and validate_input refusal gates plus their tests (#1389)"
+    "reason": "inbound is_enabled and validate_input seam parity (#1389)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 1060,
@@ -512,12 +512,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/permissions/distributed_gate.rs": {
-    "max": 512,
-    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
+    "max": 577,
+    "reason": "wave-1 permission-gate hardening: consent-gate registration, cleanup guard and session-scoped allow tests (#1387)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 767,
-    "reason": "state-root protection root getter promoted to pub for the bin-crate Bypass bridge inheritance (#1097)"
+    "max": 804,
+    "reason": "read_only_child and with_mode_override live-context child managers, cumulative with wave-1 rule changes (#1390)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 786,
@@ -532,8 +532,8 @@
     "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361); memoryAdd topic_key passthrough (#1362)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 347,
-    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
+    "max": 368,
+    "reason": "wave-1 permission-gate hardening: explicit send-failure handling at each permission IPC reply site (#1387)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 369,
@@ -568,8 +568,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
-    "max": 353,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 357,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 604,
@@ -580,8 +580,8 @@
     "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
-    "max": 978,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 982,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
     "max": 599,
@@ -597,19 +597,19 @@
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
     "max": 1411,
-    "reason": "per-run scoped boundary tools, fail-closed sandbox grants, policy construction and cut-wire tests (#1389)"
+    "reason": "scoped boundary tools, sandbox kit, and policy/locality propagation (#1389)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2610,
-    "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
+    "max": 3001,
+    "reason": "workspace trust gate, trust-scope stamp, and gate tests (#1390)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 413,
-    "reason": "corruption/pagination teaching (#1103)"
+    "max": 417,
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
     "max": 313,
@@ -632,8 +632,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2532,
-    "reason": "test PermissionBridge literal gains the worktree-scope fields (#1332)"
+    "max": 2565,
+    "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388)"
   },
   "kervan-core/src/tools/trait_def.rs": {
     "max": 354,

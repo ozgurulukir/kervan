@@ -44,17 +44,22 @@ pub(crate) async fn build_permission_state(
 }
 
 /// Resolve `teams.tool_permissions` into the headless permission bridge the
-/// kit carries for team sub-agent engines. `ReadOnly` (the default) yields
-/// `None`: sub-agents fail closed at their tools' own checks, as before.
+/// kit carries for team sub-agent engines. `ReadOnly` (the default) yields a
+/// headless bridge backed by a live-context read-only child manager
+/// (`PermissionMode::Default`, ignoring `always_allow_rules`): `always_deny_rules`
+/// and `always_ask_rules` are evaluated for every tool (including read-only
+/// ones), while non-read-only tools still fail closed on the headless gate.
 /// `Inherit` derives a headless child manager that shares the daemon's live
 /// rule context, so config allow/deny rules and mid-session "Always allow"
 /// grants apply to sub-agents — and seeds it with `declared_toolbelt`
 /// (issue #164): the toolbelt names the headless harness declares, turned
 /// into whole-tool allow rules for headless-safe tools on the headless
-/// instance ONLY, so the interactive session still prompts. `Bypass`
-/// snapshots the context with the mode flipped to BypassPermissions — deny
-/// rules still win, ask rules are skipped, and the snapshot is taken once
-/// at startup (already allow-all short of deny rules, so no seeding).
+/// instance ONLY, so the interactive session still prompts. `Bypass` derives
+/// a live-context child manager with `PermissionMode::BypassPermissions`
+/// override — mid-session `always_deny_rules` and `always_ask_rules`
+/// propagate immediately, `always_ask_rules` are evaluated before
+/// `BypassPermissions` (and fail closed on headless bridges), and the
+/// parent's mode is never mutated.
 pub(crate) async fn build_team_permission_bridge(
     teams_config: &crate::config::TeamsConfig,
     permission_manager: &Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
@@ -65,7 +70,15 @@ pub(crate) async fn build_team_permission_bridge(
     use permissions::manager::PermissionMode;
 
     match teams_config.tool_permissions {
-        crate::config::TeamToolPermissions::ReadOnly => None,
+        crate::config::TeamToolPermissions::ReadOnly => {
+            let child = permission_manager.read().await.read_only_child();
+            let bridge = permissions::PermissionBridge::headless(
+                Arc::new(tokio::sync::RwLock::new(child)),
+                Arc::clone(granted_search_dirs),
+                Arc::clone(granted_write_dirs),
+            );
+            Some(bridge)
+        }
         crate::config::TeamToolPermissions::Inherit => {
             // Headless derivation: the child shares the live rule context
             // (inherit semantics preserved) but carries the toolbelt seeds
@@ -85,18 +98,10 @@ pub(crate) async fn build_team_permission_bridge(
             Some(bridge)
         }
         crate::config::TeamToolPermissions::Bypass => {
-            let parent = permission_manager.read().await;
-            let mut ctx = parent.get_context();
-            ctx.mode = PermissionMode::BypassPermissions;
-            let mut child = permissions::manager::PermissionManager::new(ctx);
-            // The snapshot carries only the rule context, so it must
-            // inherit the parent's armed state-root protection (#1097) —
-            // same inheritance as `headless_toolbelt_child`. Without
-            // this, `teams.tool_permissions = bypass` is the one path
-            // that can rewrite the state-root instruction/config files.
-            if let Some(root) = parent.state_root_write_protection_root() {
-                child.enable_state_root_write_protection(root.to_path_buf());
-            }
+            let child = permission_manager
+                .read()
+                .await
+                .with_mode_override(PermissionMode::BypassPermissions);
             let mut bridge = permissions::PermissionBridge::headless(
                 Arc::new(tokio::sync::RwLock::new(child)),
                 Arc::clone(granted_search_dirs),

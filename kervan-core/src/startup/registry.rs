@@ -163,7 +163,8 @@ pub(crate) async fn build_engine_registry(
     registry.install_tail(vec![
         Arc::new(
             TeamTool::new_with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
-                .with_teams_config(kervan_config.teams.clone()),
+                .with_teams_config(kervan_config.teams.clone())
+                .with_trust_gate_cell(Arc::clone(&skill_trust_cell)),
         ),
         Arc::new(TaskTool::new(Arc::clone(&task_manager))),
         Arc::new(ToolSearchTool::with_registry(registry.clone())),

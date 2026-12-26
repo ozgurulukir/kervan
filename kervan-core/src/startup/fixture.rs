@@ -66,12 +66,11 @@ pub(crate) async fn start_fixture_engine(shared: &SharedState) {
         }
     };
     let fixture_count = registry.all().len();
-    // Sub-agent toolbelt: exclude the team/agent tail tools so a fixture run
-    // cannot recursively spawn teams.
-    let subagent_tools =
-        shared
-            .tool_registry
-            .snapshot_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+    // Sub-agent toolbelt: exclude orchestration, mutation, and out-of-team
+    // session tools using the single canonical exclusion list.
+    let subagent_tools = shared
+        .tool_registry
+        .snapshot_without(crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS);
     let executor = std::sync::Arc::new(
         crate::engine::team::TeamExecutor::new(
             std::sync::Arc::clone(&shared.api_client),

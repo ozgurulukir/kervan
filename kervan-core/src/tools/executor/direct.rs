@@ -32,8 +32,10 @@ pub async fn execute_tool(
 
     // Step 2: Check permissions
     let permission = tool.check_permissions(&request.input, context).await;
-    match permission {
-        ToolPermissionCheckResult::Allow { .. } => {}
+    let effective_input = match permission {
+        ToolPermissionCheckResult::Allow { updated_input } => {
+            (!updated_input.is_null()).then_some(updated_input)
+        }
         ToolPermissionCheckResult::Deny { message } => {
             return ToolExecutionResult::normal(
                 tool_use_id,
@@ -42,8 +44,16 @@ pub async fn execute_tool(
                 true,
             );
         }
-        ToolPermissionCheckResult::Ask { message, .. } => {
-            if tool.is_read_only(&request.input) {
+        ToolPermissionCheckResult::Ask {
+            message,
+            updated_input,
+        } => {
+            let candidate_input = if updated_input.is_null() {
+                &request.input
+            } else {
+                &updated_input
+            };
+            if tool.is_read_only(candidate_input) {
                 // #1194: the bypass is a decision, so it lands in the queryable
                 // events feed — not only in a warn log nobody can search.
                 emit_global(read_only_ask_bypass_event(
@@ -51,6 +61,7 @@ pub async fn execute_tool(
                     &tool_use_id,
                     "direct",
                 ));
+                (!updated_input.is_null()).then_some(updated_input)
             } else {
                 return ToolExecutionResult::normal(
                     tool_use_id,
@@ -63,10 +74,35 @@ pub async fn execute_tool(
                 );
             }
         }
+    };
+
+    // A substituted input never went through Step 1, so re-validate it
+    // before the tool call can act on it. Unchanged inputs keep the
+    // single validation above.
+    if let Some(effective) = &effective_input {
+        if effective != &request.input {
+            if let ValidationResult::Invalid { message, .. } =
+                tool.validate_input(effective, context).await
+            {
+                return ToolExecutionResult::normal(
+                    tool_use_id,
+                    tool_name,
+                    Value::String(format!("Validation error: {}", message)),
+                    true,
+                );
+            }
+        }
     }
 
+    let effective_request_owned = effective_input.map(|input| ToolUseRequest {
+        id: request.id.clone(),
+        name: request.name.clone(),
+        input,
+    });
+    let effective_request = effective_request_owned.as_ref().unwrap_or(request);
+
     // Step 3: Call the tool with abort awareness
-    let call_result = call_tool_with_abort(tool, request, context, progress).await;
+    let call_result = call_tool_with_abort(tool, effective_request, context, progress).await;
     match call_result {
         Ok(result) => {
             let max_size = tool
