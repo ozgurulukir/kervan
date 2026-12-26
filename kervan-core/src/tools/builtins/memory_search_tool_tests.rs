@@ -141,6 +141,7 @@ async fn search_zero_results_carries_retry_guidance() {
         .unwrap();
     assert!(!res.is_error);
     assert_eq!(res.data["count"], 0);
+    assert_eq!(res.data["linked"], json!([]));
     assert!(res.data["note"]
         .as_str()
         .unwrap()
@@ -207,4 +208,36 @@ async fn test_search_with_category_filter_and_source() {
         .unwrap();
     assert_eq!(res_facts.data["count"], 1);
     assert_eq!(res_facts.data["results"][0]["category"], "fact");
+}
+
+#[tokio::test]
+async fn search_reports_linked_siblings_additively() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, tool) = make_tool(dir.path());
+    let ctx = make_ctx(dir.path());
+    let progress = NoopProgress;
+    let base = "deliverable:urn:kervan:artifact:proj:rfc-002.md";
+    for (id, idx, content) in [
+        ("d1", 1, "Decision one uses postgres"),
+        ("d2", 2, "Decision two uses cobalt queue"),
+        ("d3", 3, "Decision three uses redis"),
+    ] {
+        let mut e = crate::engine::memory::MemoryEntry::new(
+            content.to_string(),
+            crate::engine::memory::store::MemoryCategory::Decision,
+            format!("{base}:#{idx}"),
+            0.5,
+        );
+        e.id = id.to_string();
+        store.seed_for_tests(e).await;
+    }
+
+    let res = tool
+        .call(json!({ "query": "cobalt" }), &ctx, &progress)
+        .await
+        .unwrap();
+    assert_eq!(res.data["count"], 3);
+    assert_eq!(res.data["results"][0]["id"], "d2");
+    assert_eq!(res.data["linked"], json!(["d1", "d3"]));
+    assert_eq!(res.data["query"], "cobalt");
 }

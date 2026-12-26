@@ -3,8 +3,11 @@
 //! Provides query term extraction, importance-weighted scoring,
 //! and category/incident filtering.
 
+use super::links::{self, ScoredSearch};
 use super::temporal;
 use super::{MemoryCategory, MemoryEntry};
+
+pub use super::links::{provenance_link_key, LINK_WEIGHT};
 
 /// Weight of entry importance relative to the query-match ratio when scoring.
 pub const IMPORTANCE_WEIGHT: f64 = 0.25;
@@ -57,9 +60,11 @@ pub fn score_entries(
     score_entries_with_temporal(entries, query, category, incident_only, limit, false)
 }
 
-/// [`score_entries`] with bi-temporal filtering: when `temporal_enabled`,
-/// entries whose validity window has closed are excluded alongside
-/// archived ones. Disabled, the output is identical to [`score_entries`].
+/// [`score_entries`] with bi-temporal filtering and 1-hop link expansion
+/// (#1366): when `temporal_enabled`, entries whose validity window has closed
+/// are excluded alongside archived ones. Disabled, temporal validity is not
+/// enforced on keyword hits, but link expansion still lifts only active
+/// neighbours so closed versions never re-enter via a link.
 pub fn score_entries_with_temporal(
     entries: &[MemoryEntry],
     query: &str,
@@ -68,13 +73,34 @@ pub fn score_entries_with_temporal(
     limit: usize,
     temporal_enabled: bool,
 ) -> Vec<(f64, MemoryEntry)> {
+    score_entries_with_links(
+        entries,
+        query,
+        category,
+        incident_only,
+        limit,
+        temporal_enabled,
+    )
+    .entries
+}
+
+/// [`score_entries_with_temporal`] plus the ids of entries admitted only
+/// through 1-hop provenance / supersede link expansion (#1366).
+pub fn score_entries_with_links(
+    entries: &[MemoryEntry],
+    query: &str,
+    category: Option<MemoryCategory>,
+    incident_only: bool,
+    limit: usize,
+    temporal_enabled: bool,
+) -> ScoredSearch {
     let terms = query_terms(query);
     if terms.is_empty() || limit == 0 {
-        return Vec::new();
+        return ScoredSearch::default();
     }
     let now_iso = chrono::Utc::now().to_rfc3339();
 
-    let mut scored: Vec<(f64, MemoryEntry)> = entries
+    let visible: Vec<&MemoryEntry> = entries
         .iter()
         .filter(|e| temporal::is_visible(e, &now_iso, temporal_enabled))
         .filter(|e| {
@@ -86,14 +112,21 @@ pub fn score_entries_with_temporal(
                 true
             }
         })
-        .filter_map(|e| {
-            entry_score(&e.content.to_lowercase(), &terms, e.importance).map(|s| (s, e.clone()))
-        })
         .collect();
 
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    scored.truncate(limit);
-    scored
+    let mut hits: Vec<(f64, MemoryEntry)> = visible
+        .iter()
+        .filter_map(|e| {
+            entry_score(&e.content.to_lowercase(), &terms, e.importance).map(|s| (s, (*e).clone()))
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.id.cmp(&b.1.id))
+    });
+
+    links::expand(&visible, hits, &now_iso, limit)
 }
 
 #[cfg(test)]

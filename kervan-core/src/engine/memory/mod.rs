@@ -17,6 +17,7 @@ pub mod decay;
 pub mod extractor;
 pub mod incidents;
 pub(crate) mod journal;
+pub mod links;
 pub mod merged_prompt;
 pub mod prompt_memory;
 pub mod registry;
@@ -39,6 +40,7 @@ pub use extractor::{
     ExtractedDecision,
 };
 pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use links::{provenance_link_key, ScoredSearch, LINK_WEIGHT};
 pub use merged_prompt::{
     build_merged_prompt_memory, project_prompt_char_budget, MergedPromptMemory,
     PROJECT_PROMPT_CHAR_BUDGET,
@@ -48,7 +50,9 @@ pub use prompt_memory::{
     RELEVANT_PREFETCH_CHAR_BUDGET, RELEVANT_PREFETCH_MIN_SCORE,
 };
 pub use registry::MemoryStoreRegistry;
-pub use search::{entry_score, query_terms, score_entries, score_entries_with_temporal};
+pub use search::{
+    entry_score, query_terms, score_entries, score_entries_with_links, score_entries_with_temporal,
+};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};
 pub use store_reload::{reload_succeeded, StoreReloadOutcome};
 pub use temporal::{derive_topic_key, is_active};

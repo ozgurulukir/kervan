@@ -226,6 +226,22 @@ keyword coverage + importance, and every returned entry is recorded as a
 recall (`recall_count`, `last_recalled_at`, importance boost) — the signal
 that keeps frequently-used memories off the age-only decay→archive path.
 
+**1-hop link expansion (#1366):** after keyword scoring, the top-`limit` hits
+seed one expansion hop over the same visibility/category-filtered entries. A
+non-hit entry gets `+LINK_WEIGHT` (`0.1`, `engine/memory/links.rs`) when it
+shares a provenance key with a hit or is a direct `supersedes` /
+`superseded_by` neighbour of one. Provenance keys reuse the #1361 `topic_key`
+derived on load from `deliverable:<urn>` (with the trailing `:#<n>` decision
+index stripped), `incident:<key>`, and `evolution:<id>`; unstructured `auto` /
+`user` sources and explicit non-provenance topic keys have no link key, so they
+never gain bonuses. Neighbours must be temporally active even when
+`memory.temporal_enabled` is off: a closed version can appear only as a keyword
+hit, never via expansion. Hits always outrank neighbours after the single
+re-sort, so expansion lets siblings cross the result cutoff without displacing
+a keyword match. `MemorySearch` adds an additive `linked: [entry_id...]` field
+listing only the expanded neighbours included in results; existing fields are
+unchanged. `UnifiedSearch` inherits the scoring benefit with no new fields.
+
 **Write-path etiquette (MemoryTool):** `content` (one declarative sentence),
 `category`, an optional `importance` (0.0–1.0, default 0.5), and an optional
 `topic_key` — importance ranks entries in the fragment and slows their decay;
