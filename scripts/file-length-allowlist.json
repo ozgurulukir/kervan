@@ -512,11 +512,11 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/permissions/distributed_gate.rs": {
-    "max": 512,
-    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
+    "max": 577,
+    "reason": "wave-1 permission-gate hardening: consent-gate registration, cleanup guard and session-scoped allow tests (#1387)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 767,
+    "max": 764,
     "reason": "state-root protection root getter promoted to pub for the bin-crate Bypass bridge inheritance (#1097)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
@@ -532,8 +532,8 @@
     "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361); memoryAdd topic_key passthrough (#1362)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 347,
-    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
+    "max": 368,
+    "reason": "wave-1 permission-gate hardening: explicit send-failure handling at each permission IPC reply site (#1387)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 369,
@@ -569,7 +569,7 @@
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
     "max": 357,
-    "reason": "permission_field() canonical action field for allow-rule scoping (#1388)"
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 604,
@@ -581,7 +581,7 @@
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 982,
-    "reason": "permission_field() canonical action field for allow-rule scoping (#1388)"
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
     "max": 599,
@@ -609,7 +609,7 @@
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 417,
-    "reason": "permission_field() canonical action field for allow-rule scoping (#1388)"
+    "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
     "max": 313,
@@ -632,8 +632,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2536,
-    "reason": "permission parity test companion declaration (#1388)"
+    "max": 2565,
+    "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388)"
   },
   "kervan-core/src/tools/trait_def.rs": {
     "max": 354,
