@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1403,
-    "reason": "shared instruction_candidate_paths extraction for stat signature (#1143)"
+    "max": 1405,
+    "reason": "EngineServices locality/caller fields threaded through the api builder for remote subagents (#1389)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 626,
@@ -232,12 +232,12 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2838,
-    "reason": "stat-signature cache cell replacing Option<String> instruction cache (#1143)"
+    "max": 2844,
+    "reason": "locality/caller propagation through QueryEngine construction for remote subagents (#1389)"
   },
   "kervan-core/src/engine/query_engine/loop_config.rs": {
-    "max": 399,
-    "reason": "per-query prompt memory assembly: prefetch query derivation and prompt-shown recall boost at the from_engine seam (#1363); merged global+project memory prompt resolution via the registry (#1367); spawn-override cwd guard and operator-config boost parity (#1367)"
+    "max": 408,
+    "reason": "EngineServices locality/caller_node_urn fields and their QueryLoopConfig propagation (#1389)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1917,
@@ -288,8 +288,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5094,
-    "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
+    "max": 5179,
+    "reason": "remote subagent locality params, alias-aware exclusion helper and its tests (#1389)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -308,8 +308,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias in cas-return logs and errors (#997)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 662,
-    "reason": "exact subagent_task wire key-set pin lands in the round-trip test (#958)"
+    "max": 743,
+    "reason": "AgentPolicy allowed/denied tool-list forwarding in remote subagent dispatch plus its wire test (#1389)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1732,
@@ -404,8 +404,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1797,
-    "reason": "interactive PermissionBridge literal gains the worktree-scope fields (#1332); memory registry wired into interactive services and the headless kit (#1367)"
+    "max": 1799,
+    "reason": "locality/caller fields populated in daemon engine services construction (#1389)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -496,8 +496,8 @@
     "reason": "record_pending_consent factored method on MeshServerState, inbound + outbound recording (#1300 review B1)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 824,
-    "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
+    "max": 972,
+    "reason": "MeshWorker disabled-tool and validate_input refusal gates plus their tests (#1389)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 1060,
@@ -596,8 +596,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 815,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1411,
+    "reason": "per-run scoped boundary tools, fail-closed sandbox grants, policy construction and cut-wire tests (#1389)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,

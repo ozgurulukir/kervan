@@ -1650,3 +1650,111 @@ async fn grace_call_survives_429_retry() {
     assert_eq!(results[0].status, QueryStatus::Complete);
     assert_eq!(results[0].text.as_deref(), Some("final handoff"));
 }
+
+/// `(locality, caller_node_urn)` pairs a capturing tool observed.
+type LocalityObservations = Vec<(crate::tools::trait_def::ExecutionLocality, Option<String>)>;
+
+/// Records the `ToolContext` locality/caller it observes per call.
+struct LocalityCapturingTool {
+    seen: std::sync::Arc<std::sync::Mutex<LocalityObservations>>,
+}
+
+#[async_trait::async_trait]
+impl Tool for LocalityCapturingTool {
+    fn name(&self) -> &str {
+        "Probe"
+    }
+    fn input_schema(&self) -> JsonSchema {
+        JsonSchema {
+            schema_type: "object".into(),
+            properties: None,
+            required: None,
+            description: None,
+        }
+    }
+    fn prompt(&self) -> String {
+        "Locality capturing probe".into()
+    }
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+    async fn call(
+        &self,
+        _input: Value,
+        context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((context.locality.clone(), context.caller_node_urn.clone()));
+        Ok(ToolResult {
+            data: serde_json::json!({ "ok": true }),
+            is_error: false,
+        })
+    }
+    async fn check_permissions(
+        &self,
+        _input: &Value,
+        _context: &ToolContext,
+    ) -> ToolPermissionCheckResult {
+        ToolPermissionCheckResult::Allow {
+            updated_input: Value::Null,
+        }
+    }
+}
+
+/// Cut-wire for `query_loop.rs` ToolContext construction: the locality and
+/// caller URN stamped on `QueryLoopConfig` must reach the tool's
+/// `ToolContext` on a real tool turn — not just survive in the config
+/// struct (loop_config_tests stops at the config).
+#[tokio::test]
+async fn tool_context_carries_config_locality_and_caller_node_urn() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) =
+        spawn_sse_server(vec![sse_tool_turn("Probe", "tu1"), sse_text_turn("Done.")]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tool: Arc<dyn Tool> = Arc::new(LocalityCapturingTool {
+        seen: std::sync::Arc::clone(&seen),
+    });
+
+    let mut config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let remote = crate::tools::trait_def::ExecutionLocality::Remote {
+        node_urn: "urn:kervan:node:worker-42".to_string(),
+        node_alias: "worker-42".to_string(),
+        owner_pubkey_hex: "cafe01".to_string(),
+    };
+    config.locality = remote.clone();
+    config.caller_node_urn = Some("urn:kervan:node:caller-9".to_string());
+
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("do the thing")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("locality probe query must terminate");
+
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![(remote, Some("urn:kervan:node:caller-9".to_string()))],
+        "tool must observe the config locality + caller URN exactly once"
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "tool turn + text finish"
+    );
+}

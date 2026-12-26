@@ -20,8 +20,12 @@ use crate::engine::projects::ProjectRegistry;
 use crate::engine::team::executor::{TeamError, TeamExecutor};
 use crate::engine::team::policy::{default_max_turns, AgentPolicy, AgentResult};
 use crate::engine::team::worktree::WorktreeManager;
+use crate::tools::builtins::{
+    FileEditTool, FileReadTool, FileWriteTool, GlobTool, GrepTool, NotebookEditTool,
+};
 use crate::tools::trait_def::{
-    ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
+    tool_names_equivalent, ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext,
+    ToolError, ToolResult,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -68,21 +72,142 @@ pub struct ExecutorSubagentRunner {
     pub tools: Vec<Arc<dyn Tool>>,
 }
 
-/// Derive a sandbox-scoped `HeadlessEngineKit` whose `PermissionBridge`
-/// grants read/write access ONLY to `cwd` (canonicalized if possible, fallback
-/// to `cwd`), stripping any host-wide `granted_dirs` and `granted_write_dirs`
-/// (such as `~/.kervan`, OS temp, or `additional_write_dirs`).
+/// The canonical execution directory for a sandbox-scoped run, or `None`
+/// when `cwd` cannot serve as a grant root. Fail closed, mirroring
+/// `PermissionBridge::for_worktree_root`: an empty, missing, non-directory
+/// or unresolvable path yields NO grant — never a lexical guess (an empty
+/// grant entry would match every path via `Path::starts_with`).
+fn sandbox_scoped_cwd(cwd: &std::path::Path) -> Option<PathBuf> {
+    if cwd.as_os_str().is_empty() {
+        return None;
+    }
+    let canonical = crate::platform::canonical::canonicalize_existing_prefix(cwd);
+    let meta = std::fs::metadata(&canonical).ok()?;
+    meta.is_dir().then_some(canonical)
+}
+
+/// Derive a sandbox-scoped `HeadlessEngineKit`: the bridge's read/write
+/// grant cells are replaced with fresh cells holding ONLY the validated
+/// execution `cwd` (empty when `cwd` is not a usable directory — fail
+/// closed), and `worktree_root` names that same root. Host-wide grants
+/// (`~/.kervan`, OS temp, `additional_write_dirs`) are stripped at the
+/// bridge layer; the boundary tools additionally get fresh scoped cells
+/// via [`scoped_tools_for_cwd`], because they captured the host-wide
+/// `Arc`s at registry build and check them internally on every call —
+/// including the executor's permission-Allow fast path, which never
+/// consults bridge grants.
 fn sandbox_kit_for_cwd(kit: &HeadlessEngineKit, cwd: &std::path::Path) -> HeadlessEngineKit {
     let mut scoped_kit = kit.clone();
     if let Some(ref bridge) = kit.permission {
-        let scoped_cwd = crate::platform::canonical::canonicalize_existing_prefix(cwd);
+        let scoped_cwd = sandbox_scoped_cwd(cwd);
         let mut scoped_bridge = bridge.clone();
-        scoped_bridge.granted_dirs = Arc::new(std::sync::RwLock::new(vec![scoped_cwd.clone()]));
-        scoped_bridge.granted_write_dirs = Arc::new(std::sync::RwLock::new(vec![scoped_cwd]));
+        scoped_bridge.granted_dirs = Arc::new(std::sync::RwLock::new(
+            scoped_cwd.clone().into_iter().collect(),
+        ));
+        scoped_bridge.granted_write_dirs = Arc::new(std::sync::RwLock::new(
+            scoped_cwd.clone().into_iter().collect(),
+        ));
+        scoped_bridge.worktree_root = scoped_cwd;
         scoped_bridge.interactive = false;
         scoped_kit.permission = Some(scoped_bridge);
     }
     scoped_kit
+}
+
+/// Which built-in boundary tool a registry entry is, matched by canonical
+/// name or alias (alias-aware so an alias-registered instance is rebuilt
+/// too, never left holding host-wide grant cells).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundaryToolKind {
+    FileRead,
+    FileWrite,
+    FileEdit,
+    Glob,
+    Grep,
+    Notebook,
+}
+
+fn boundary_tool_kind(tool: &dyn Tool) -> Option<BoundaryToolKind> {
+    const TABLE: &[(BoundaryToolKind, &[&str])] = &[
+        (BoundaryToolKind::FileRead, &["FileRead", "Read"]),
+        (BoundaryToolKind::FileWrite, &["FileWrite", "Write"]),
+        (BoundaryToolKind::FileEdit, &["FileEdit", "Edit"]),
+        (BoundaryToolKind::Glob, &["GlobTool", "Glob", "FindFiles"]),
+        (BoundaryToolKind::Grep, &["GrepTool", "Grep"]),
+        (
+            BoundaryToolKind::Notebook,
+            &["NotebookEditTool", "NotebookEdit"],
+        ),
+    ];
+    let mut candidates = vec![tool.name()];
+    candidates.extend(tool.aliases());
+    TABLE.iter().find_map(|(kind, names)| {
+        candidates
+            .iter()
+            .any(|c| names.iter().any(|n| tool_names_equivalent(n, c)))
+            .then_some(*kind)
+    })
+}
+
+/// Rebuild the six boundary tools (FileRead/FileWrite/FileEdit/Glob/Grep/
+/// NotebookEdit) with fresh grant cells scoped to the validated execution
+/// `cwd`, leaving every other tool's `Arc` untouched. These tools captured
+/// the daemon-wide granted-dir `Arc`s at registry build
+/// (`startup::registry`) and consult them inside `call`, so scoping only
+/// the permission bridge leaves the executor's Allow fast path — and the
+/// direct read-only path — reading host-wide grants. Fresh instances are
+/// equivalent to the registry ones (their `additional_dirs` is empty
+/// there); only the grant cell differs. An unusable `cwd` yields empty
+/// cells: boundary tools then admit nothing beyond `cwd` itself.
+fn scoped_tools_for_cwd(tools: &[Arc<dyn Tool>], cwd: &std::path::Path) -> Vec<Arc<dyn Tool>> {
+    let scoped: Vec<PathBuf> = sandbox_scoped_cwd(cwd).into_iter().collect();
+    let read_cell: crate::permissions::GrantedSearchDirs =
+        Arc::new(std::sync::RwLock::new(scoped.clone()));
+    let write_cell: crate::permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(scoped));
+    tools
+        .iter()
+        .map(|tool| match boundary_tool_kind(tool.as_ref()) {
+            Some(BoundaryToolKind::FileRead) => {
+                Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(&read_cell)))
+                    as Arc<dyn Tool>
+            }
+            Some(BoundaryToolKind::FileWrite) => {
+                Arc::new(FileWriteTool::new(vec![]).with_granted_dirs(Arc::clone(&write_cell)))
+                    as Arc<dyn Tool>
+            }
+            Some(BoundaryToolKind::FileEdit) => {
+                Arc::new(FileEditTool::new(vec![]).with_granted_dirs(Arc::clone(&write_cell)))
+                    as Arc<dyn Tool>
+            }
+            Some(BoundaryToolKind::Glob) => {
+                Arc::new(GlobTool::with_granted_dirs(Arc::clone(&read_cell))) as Arc<dyn Tool>
+            }
+            Some(BoundaryToolKind::Grep) => {
+                Arc::new(GrepTool::with_granted_dirs(Arc::clone(&read_cell))) as Arc<dyn Tool>
+            }
+            Some(BoundaryToolKind::Notebook) => {
+                Arc::new(NotebookEditTool::new().with_granted_dirs(Arc::clone(&write_cell)))
+                    as Arc<dyn Tool>
+            }
+            None => Arc::clone(tool),
+        })
+        .collect()
+}
+
+/// Build the executing run's `AgentPolicy` from the wire spec: caller tool
+/// lists ride through verbatim, budget caps and the timeout default apply
+/// as before.
+fn agent_policy_for_spec(spec: &SubagentRunSpec) -> AgentPolicy {
+    AgentPolicy {
+        allowed_tools: spec.allowed_tools.clone(),
+        denied_tools: spec.denied_tools.clone(),
+        max_turns: spec.max_turns,
+        max_cost_usd: spec.max_cost_usd,
+        max_tokens: spec.max_tokens,
+        timeout_secs: spec
+            .timeout_secs
+            .unwrap_or_else(default_remote_timeout_secs),
+    }
 }
 
 fn parse_tool_name_set(input: &Value, key: &str) -> HashSet<String> {
@@ -107,20 +232,12 @@ impl SubagentRunner for ExecutorSubagentRunner {
         spec: SubagentRunSpec,
         abort_rx: watch::Receiver<bool>,
     ) -> Result<AgentResult, TeamError> {
-        let policy = AgentPolicy {
-            allowed_tools: spec.allowed_tools,
-            denied_tools: spec.denied_tools,
-            max_turns: spec.max_turns,
-            max_cost_usd: spec.max_cost_usd,
-            max_tokens: spec.max_tokens,
-            timeout_secs: spec
-                .timeout_secs
-                .unwrap_or_else(default_remote_timeout_secs),
-        };
+        let policy = agent_policy_for_spec(&spec);
         let scoped_kit = sandbox_kit_for_cwd(&self.kit, &spec.cwd);
+        let scoped_tools = scoped_tools_for_cwd(&self.tools, &spec.cwd);
         TeamExecutor::execute_single_agent(
             self.api_client.clone(),
-            self.tools.clone(),
+            scoped_tools,
             spec.cwd,
             spec.model,
             spec.prompt,
@@ -941,11 +1058,354 @@ mod tests {
         let scoped_read = scoped_bridge.granted_dirs.read().unwrap().clone();
         let scoped_write = scoped_bridge.granted_write_dirs.read().unwrap().clone();
         assert_eq!(scoped_read, vec![expected_cwd.clone()]);
-        assert_eq!(scoped_write, vec![expected_cwd]);
+        assert_eq!(scoped_write, vec![expected_cwd.clone()]);
+        assert_eq!(scoped_bridge.worktree_root, Some(expected_cwd));
         assert!(!scoped_bridge.interactive);
 
         // Original host-wide grants must remain untouched.
         assert_eq!(host_read.read().unwrap().len(), 2);
         assert_eq!(host_write.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_sandbox_kit_for_cwd_empty_or_missing_cwd_grants_nothing() {
+        // Fail closed: an empty grant entry would match every path
+        // (`Path::starts_with("")` is always true), so an unusable cwd
+        // must yield empty cells and no worktree root.
+        let mut kit = HeadlessEngineKit::for_test();
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            Arc::new(tokio::sync::RwLock::new(
+                crate::permissions::manager::PermissionManager::new(
+                    crate::permissions::manager::ToolPermissionContext::default(),
+                ),
+            )),
+            Arc::new(std::sync::RwLock::new(vec![PathBuf::from("/host")])),
+            Arc::new(std::sync::RwLock::new(vec![PathBuf::from("/host")])),
+        ));
+        let missing = TempDir::new().unwrap();
+        let missing_path = missing.path().join("does-not-exist");
+        let file_cwd = TempDir::new().unwrap();
+        let file_path = file_cwd.path().join("a-file");
+        std::fs::write(&file_path, "x").unwrap();
+
+        for bad in [
+            std::path::Path::new(""),
+            missing_path.as_path(),
+            file_path.as_path(),
+        ] {
+            let scoped = sandbox_kit_for_cwd(&kit, bad);
+            let bridge = scoped.permission.expect("scoped bridge present");
+            assert!(
+                bridge.granted_dirs.read().unwrap().is_empty(),
+                "unusable cwd {bad:?} must grant no read dirs"
+            );
+            assert!(
+                bridge.granted_write_dirs.read().unwrap().is_empty(),
+                "unusable cwd {bad:?} must grant no write dirs"
+            );
+            assert_eq!(bridge.worktree_root, None, "cwd {bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_agent_policy_for_spec_carries_tool_lists_and_defaults() {
+        let spec = SubagentRunSpec {
+            agent_id: "a1".to_string(),
+            prompt: "p".to_string(),
+            role: None,
+            team_task: None,
+            model: "m".to_string(),
+            cwd: PathBuf::from("/tmp"),
+            session_id: None,
+            team_id: None,
+            max_turns: 7,
+            max_cost_usd: Some(1.5),
+            max_tokens: Some(99),
+            timeout_secs: None,
+            allowed_tools: ["FileRead".to_string()].into_iter().collect(),
+            denied_tools: ["Shell".to_string()].into_iter().collect(),
+            locality: ExecutionLocality::Local,
+            caller_node_urn: None,
+        };
+        let policy = agent_policy_for_spec(&spec);
+        assert!(policy.allowed_tools.contains("FileRead"));
+        assert!(policy.denied_tools.contains("Shell"));
+        assert_eq!(policy.max_turns, 7);
+        assert_eq!(policy.max_cost_usd, Some(1.5));
+        assert_eq!(policy.max_tokens, Some(99));
+        assert_eq!(policy.timeout_secs, default_remote_timeout_secs());
+        // The spec keeps its lists (policy construction must not consume it).
+        assert!(spec.allowed_tools.contains("FileRead"));
+    }
+
+    #[tokio::test]
+    async fn test_scoped_tools_deny_file_read_outside_exec_dir() {
+        let exec_dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::write(exec_dir.path().join("inside.txt"), "inside-content").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "outside-secret").unwrap();
+        let outside_canonical =
+            crate::platform::canonical::canonicalize_existing_prefix(outside.path());
+
+        // Host-wide tool: the daemon-wide grant cell admits the outside dir.
+        let host_cell: crate::permissions::GrantedSearchDirs =
+            Arc::new(std::sync::RwLock::new(vec![outside_canonical]));
+        let host_read: Arc<dyn Tool> =
+            Arc::new(FileReadTool::new(vec![]).with_granted_dirs(host_cell));
+        let other: Arc<dyn Tool> = Arc::new(crate::tools::builtins::TodoWriteTool::new());
+        let tools = vec![Arc::clone(&host_read), Arc::clone(&other)];
+
+        let ctx = ToolContext {
+            cwd: exec_dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        // Control: the unscoped host tool DOES read outside its cwd.
+        let control = host_read
+            .call(
+                serde_json::json!({ "file_path": outside.path().join("secret.txt") }),
+                &ctx,
+                &NoopProgressSender,
+            )
+            .await
+            .expect("host-granted FileRead reads outside cwd (control)");
+        assert_eq!(control.data["content"], "outside-secret");
+
+        let scoped = scoped_tools_for_cwd(&tools, exec_dir.path());
+        // Non-boundary tools keep their identity; boundary tools are rebuilt.
+        assert!(Arc::ptr_eq(&scoped[1], &other));
+        assert!(!Arc::ptr_eq(&scoped[0], &host_read));
+        let scoped_read = scoped
+            .iter()
+            .find(|t| t.name() == "FileRead")
+            .expect("scoped FileRead present");
+
+        let denied = scoped_read
+            .call(
+                serde_json::json!({ "file_path": outside.path().join("secret.txt") }),
+                &ctx,
+                &NoopProgressSender,
+            )
+            .await
+            .expect_err("scoped FileRead must deny outside exec_dir");
+        assert!(
+            denied
+                .to_string()
+                .contains("outside the allowed working directories"),
+            "denial must name the boundary: {denied}"
+        );
+
+        let allowed = scoped_read
+            .call(
+                serde_json::json!({ "file_path": exec_dir.path().join("inside.txt") }),
+                &ctx,
+                &NoopProgressSender,
+            )
+            .await
+            .expect("scoped FileRead still reads inside exec_dir");
+        assert_eq!(allowed.data["content"], "inside-content");
+    }
+
+    /// Minimal Anthropic SSE bodies for the run-level cut-wire test below.
+    fn sse_frame(payload: &str) -> String {
+        format!("data: {payload}\n\n")
+    }
+
+    fn sse_text_turn(text: &str) -> String {
+        let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+        let mut out = String::new();
+        out.push_str(&sse_frame(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ));
+        out.push_str(&sse_frame(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+        ));
+        out.push_str(&sse_frame(&format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{escaped}}}}}"#
+        )));
+        out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+        out.push_str(&sse_frame(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+        ));
+        out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+        out
+    }
+
+    fn sse_file_read_turn(file_path: &str) -> String {
+        let input_json = serde_json::to_string(&serde_json::json!({ "file_path": file_path }))
+            .expect("input json");
+        let delta = serde_json::to_string(&input_json).expect("delta json");
+        let mut out = String::new();
+        out.push_str(&sse_frame(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ));
+        out.push_str(&sse_frame(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"FileRead","id":"tu1"}}"#,
+        ));
+        out.push_str(&sse_frame(&format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{delta}}}}}"#
+        )));
+        out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+        out.push_str(&sse_frame(
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        ));
+        out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+        out
+    }
+
+    /// Local SSE server that captures every request body and answers from a
+    /// scripted queue (text turn once exhausted). Returns base URL + captures.
+    fn spawn_capturing_sse_server(bodies: Vec<String>) -> (String, Arc<StdMutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let queue: Arc<StdMutex<std::collections::VecDeque<String>>> =
+            Arc::new(StdMutex::new(bodies.into_iter().collect()));
+        let captured: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        let captured_worker = Arc::clone(&captured);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&buf);
+                            if let Some(hdr_end) = text.find("\r\n\r\n") {
+                                let len = text[..hdr_end]
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if buf.len() >= hdr_end + 4 + len {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                captured_worker
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf).into_owned());
+                let body = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| sse_text_turn("script exhausted"));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Cut-wire test for the BLOCKING-1 fix: a remote-style run through
+    /// `ExecutorSubagentRunner::run` must scope FileRead to the exec dir
+    /// even on the permission-Allow (bypass) fast path, where the executor
+    /// never consults bridge grants. Removing the `scoped_tools_for_cwd`
+    /// call in `run` lets the host-granted FileRead return the outside
+    /// secret into the next request and fails this test.
+    #[tokio::test]
+    async fn test_remote_run_scopes_file_read_to_exec_dir_on_allow_path() {
+        let home = TempDir::new().unwrap();
+        let _home_env = crate::brand_home::test_env::HomeEnv::new(Some(home.path()), None);
+        let exec_dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let secret_path = outside.path().join("secret.txt");
+        std::fs::write(&secret_path, "TOP-SECRET-OUTSIDE").unwrap();
+        let outside_canonical =
+            crate::platform::canonical::canonicalize_existing_prefix(outside.path());
+
+        let (base_url, captured) = spawn_capturing_sse_server(vec![
+            sse_file_read_turn(&secret_path.to_string_lossy()),
+            sse_text_turn("Done."),
+        ]);
+
+        let perm_ctx = crate::permissions::manager::ToolPermissionContext {
+            mode: crate::permissions::manager::PermissionMode::BypassPermissions,
+            ..Default::default()
+        };
+        let manager = Arc::new(tokio::sync::RwLock::new(
+            crate::permissions::manager::PermissionManager::new(perm_ctx),
+        ));
+        let host_read_cell: crate::permissions::GrantedSearchDirs =
+            Arc::new(std::sync::RwLock::new(vec![outside_canonical.clone()]));
+        let host_write_cell: crate::permissions::GrantedWriteDirs =
+            Arc::new(std::sync::RwLock::new(vec![outside_canonical]));
+        let mut kit = HeadlessEngineKit::for_test();
+        kit.api_timeout_secs = Some(30);
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            manager,
+            Arc::clone(&host_read_cell),
+            host_write_cell,
+        ));
+        let api_client = Arc::new(crate::api::unified::UnifiedClient::new_anthropic(
+            crate::api::protocol::ApiClientConfig {
+                api_key: "test-key".to_string(),
+                base_url: Some(base_url),
+                api_path: None,
+            },
+        ));
+        let runner = ExecutorSubagentRunner {
+            api_client,
+            kit,
+            tools: vec![
+                Arc::new(FileReadTool::new(vec![]).with_granted_dirs(host_read_cell))
+                    as Arc<dyn Tool>,
+            ],
+        };
+        let spec = SubagentRunSpec {
+            agent_id: "remote-1".to_string(),
+            prompt: "read the secret file".to_string(),
+            role: None,
+            team_task: None,
+            model: "test-model".to_string(),
+            cwd: exec_dir.path().to_path_buf(),
+            session_id: Some("remote-scoped-session".to_string()),
+            team_id: None,
+            max_turns: 4,
+            max_cost_usd: None,
+            max_tokens: None,
+            timeout_secs: Some(60),
+            allowed_tools: HashSet::new(),
+            denied_tools: HashSet::new(),
+            locality: ExecutionLocality::Remote {
+                node_urn: "urn:kervan:node:caller-1".to_string(),
+                node_alias: "caller-1".to_string(),
+                owner_pubkey_hex: "cafe01".to_string(),
+            },
+            caller_node_urn: Some("urn:kervan:node:caller-1".to_string()),
+        };
+        let (_abort_tx, abort_rx) = watch::channel(false);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            runner.run(spec, abort_rx),
+        )
+        .await
+        .expect("remote-style run must terminate")
+        .expect("remote-style run must complete");
+        assert!(result.success, "scripted run should succeed: {result:?}");
+
+        let bodies = captured.lock().unwrap().join("\n");
+        assert!(
+            bodies.contains("outside the allowed working directories"),
+            "tool-level boundary denial must ride the next request"
+        );
+        assert!(
+            !bodies.contains("TOP-SECRET-OUTSIDE"),
+            "outside secret must never reach the model in a scoped remote run"
+        );
     }
 }
