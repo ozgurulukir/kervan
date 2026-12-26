@@ -661,6 +661,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_gated_ask_closed_event_channel_cancels_gate_and_denies_immediately() {
+        let tool = MockTool::new("BashTool");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-gate-closed", "BashTool");
+        let (channels, event_rx) =
+            make_channels(manager_ctx_with_timeout(30), PermissionGate::new());
+        drop(event_rx);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress),
+        )
+        .await
+        .expect("closed event channel must fail closed immediately without waiting for timeout");
+
+        assert!(result.is_error);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert_eq!(channels.bridge.gate.pending_count(), 0);
+        assert!(
+            !channels
+                .bridge
+                .gate
+                .respond("", "req-gate-closed", PermissionDecision::Allow),
+            "pending gate entry must be cancelled when event_tx.send fails"
+        );
+    }
+
+    #[tokio::test]
     async fn test_gated_ask_timeout_auto_denies() {
         let tool = MockTool::new("BashTool");
         let ctx = make_context();

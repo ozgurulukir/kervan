@@ -613,32 +613,24 @@ impl PermissionManager {
             tool_name: tool_name.to_string(),
             rule_content,
         };
-        match category.to_ascii_lowercase().as_str() {
-            "allow" | "always_allow" => {
-                ctx.always_allow_rules
-                    .entry(source.to_string())
-                    .or_default()
-                    .push(rule);
-                Ok(())
+        let target_map = match category.to_ascii_lowercase().as_str() {
+            "allow" | "always_allow" => &mut ctx.always_allow_rules,
+            "deny" | "always_deny" => &mut ctx.always_deny_rules,
+            "ask" | "always_ask" => &mut ctx.always_ask_rules,
+            other => {
+                return Err(format!(
+                    "Invalid permission category '{other}'. Expected 'allow', 'deny', or 'ask'."
+                ));
             }
-            "deny" | "always_deny" => {
-                ctx.always_deny_rules
-                    .entry(source.to_string())
-                    .or_default()
-                    .push(rule);
-                Ok(())
-            }
-            "ask" | "always_ask" => {
-                ctx.always_ask_rules
-                    .entry(source.to_string())
-                    .or_default()
-                    .push(rule);
-                Ok(())
-            }
-            other => Err(format!(
-                "Invalid permission category '{other}'. Expected 'allow', 'deny', or 'ask'."
-            )),
+        };
+        let rules = target_map.entry(source.to_string()).or_default();
+        if !rules.iter().any(|r| {
+            tool_names_equivalent(&r.tool_name, &rule.tool_name)
+                && r.rule_content == rule.rule_content
+        }) {
+            rules.push(rule);
         }
+        Ok(())
     }
 
     /// Remove matching rules from all categories or a specific category.
@@ -647,7 +639,7 @@ impl PermissionManager {
         category: Option<&str>,
         tool_name: &str,
         rule_content: Option<&str>,
-    ) -> usize {
+    ) -> Result<usize, String> {
         let mut ctx = self.write_context();
         let mut removed = 0;
 
@@ -680,14 +672,19 @@ impl PermissionManager {
             Some(ref c) if c == "ask" || c == "always_ask" => {
                 removed += filter_rules(&mut ctx.always_ask_rules);
             }
-            _ => {
+            None => {
                 removed += filter_rules(&mut ctx.always_allow_rules);
                 removed += filter_rules(&mut ctx.always_deny_rules);
                 removed += filter_rules(&mut ctx.always_ask_rules);
             }
+            Some(other) => {
+                return Err(format!(
+                    "Invalid permission category '{other}'. Expected 'allow', 'deny', or 'ask'."
+                ));
+            }
         }
 
-        removed
+        Ok(removed)
     }
 
     /// Set the permission mode.
