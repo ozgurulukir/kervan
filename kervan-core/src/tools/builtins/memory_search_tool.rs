@@ -119,6 +119,7 @@ impl Tool for MemorySearchTool {
                 data: json!({
                     "results": [],
                     "count": 0,
+                    "linked": [],
                     "query": query,
                     "note": "Empty query. Pass the keywords to look for."
                 }),
@@ -127,10 +128,11 @@ impl Tool for MemorySearchTool {
         }
 
         let scored = store
-            .search_scored(query, target_category, false, limit)
+            .search_scored_with_links(query, target_category, false, limit)
             .await;
 
         let results: Vec<Value> = scored
+            .entries
             .iter()
             .map(|(_, e)| {
                 json!({
@@ -145,7 +147,12 @@ impl Tool for MemorySearchTool {
             })
             .collect();
 
-        let mut data = json!({ "results": results, "count": results.len(), "query": query });
+        let mut data = json!({
+            "results": results,
+            "count": results.len(),
+            "linked": scored.linked,
+            "query": query
+        });
         if results.is_empty() {
             data["note"] = json!(
                 "No memories matched. Retry with fewer or rarer keywords, or exact literals \
