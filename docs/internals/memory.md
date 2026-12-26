@@ -201,6 +201,43 @@ days (`elapsed_seconds / 86400`), so a sub-daily `cleanup_interval_hours`
 (e.g. 7) decays continuously as `decay_rate^(elapsed_hours/24)` in both
 maintenance and ranking instead of skipping every pass within 24h (#1246).
 
+#### Periodic Maintenance & Consolidation Cadences (`cleanup.rs`, `consolidation.rs`, #1365)
+
+`MemoryCleanupScheduler::start` (kicked off at `startup/background.rs`) runs two
+independent, deterministic cadences over the same registry-wide store set
+(`MemoryStoreRegistry::all_stores`, covering global and per-project stores):
+
+1. **Decay/archive cadence** (`memory.cleanup_interval_hours`, default 24):
+   applies fractional decay and archives low-importance entries, then cleans
+   the archive. Unchanged by consolidation.
+2. **Consolidation cadence** (`memory.consolidation_interval_hours`, `0` or
+   absent = disabled by default): due-check mirrors `is_cleanup_due` against a
+   separate `last_consolidation_run` timestamp and reads live config, so a
+   config reload takes effect without a restart. With the gate off, no
+   consolidation code runs and existing stores stay byte-identical. When on,
+   the pass makes **no model calls** and never changes entry content:
+   - **Duplicate-topic compaction:** multiple active entries under one
+     `(topic_key, category)` with identical content keep the newest active
+     (`valid_from`), close the rest (`valid_until = now`,
+     `superseded_by = kept id`) and link the kept row back via `supersedes`.
+   - **Multi-active repair:** multiple actives under one topic with different
+     content keep the latest `valid_from` and close the rest with chain links
+     (cleans up stores written before #1362's topic semantics).
+   - **Chain integrity:** `superseded_by` / `supersedes` pointing at a missing
+     id are cleared and logged; no content or validity timestamps change.
+   - **Near-duplicate detection (report-only):** same-category active entries
+     are clustered by `query_terms` Jaccard similarity >=
+     `NEAR_DUPLICATE_JACCARD_THRESHOLD` (`0.9`). v1 only counts and logs
+     clusters — similarity alone never closes or merges entries; a separate
+     model-assisted follow-up decides those.
+
+All mutations go through `MemoryStore::apply_consolidation` under the `persist`
+lock with degraded-store refusal and exact pre-pass snapshot rollback on write
+failure; a degraded store is skipped once per pass with a warning and never
+aborts the other stores. The pass is idempotent (a second consecutive pass is a
+no-op) and logs one counts-only summary line per store (path, entries closed,
+links repaired, clusters found) with no raw memory content.
+
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,
 so credentials/injection text never enter the store), deduplicated (an exact

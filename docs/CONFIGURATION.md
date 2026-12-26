@@ -17,3 +17,10 @@ The configuration reference was reorganized into the [Configuration](configurati
 - [Project-Local Overrides](configuration/project-overrides.md) — project config, instructions, and fleet visibility.
 - [Dynamic Configuration Hot-Reload](configuration/hot-reload.md) — live reload commands, RPCs, and registry.
 - [Bundled Skills](configuration/bundled-skills.md) — installer-managed vs user-authored skills.
+
+## Memory maintenance keys
+
+- `memory.cleanup_interval_hours` — decay/archive cadence (default `24`).
+- `memory.consolidation_interval_hours` — opt-in deterministic consolidation
+  cadence (`0` or absent = disabled, so existing stores stay byte-identical).
+  Full key description: [Provider Routing Headers](configuration/provider-routing-headers.md).
