@@ -344,6 +344,7 @@ async fn terminal_trajectory_distills_once_and_revised_lesson_supersedes() {
 
     fx.engine.record_trajectory(completed.clone()).await;
     let entries = wait_for_entries(&fx.store, 1).await;
+    fx.wait_for_idle().await;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].category, MemoryCategory::Experience);
     assert_eq!(entries[0].source, "evolution:traj-1");
@@ -477,6 +478,7 @@ async fn single_flight_gate_drops_overlapping_trajectories() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     release.notify_one();
     wait_for_entries(&fx.store, 1).await;
+    fx.wait_for_idle().await;
     assert_eq!(fx.store.list().await[0].source, "evolution:t-1");
 
     // Gate released: the next trajectory still processes.
