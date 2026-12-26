@@ -1488,10 +1488,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     // #334: stamp the global bundled-script allowance onto the headless bridge
-    // AFTER the bridge is resolved (ReadOnly ⇒ None, nothing to stamp). Team
-    // and sub-agent kits clone this kit, so stamping here reaches every
-    // headless execution path; a project-local config can never set it, because
-    // `allow_skill_scripts` is read from the GLOBAL config only.
+    // AFTER the bridge is resolved. Every `teams.tool_permissions` policy now
+    // resolves a bridge (ReadOnly included), so the stamp lands there too.
+    // Team/sub-agent kits clone this kit, reaching every headless path; a
+    // project-local config can never set it (GLOBAL config only).
     if let Some(bridge) = headless_kit.permission.as_mut() {
         bridge.allow_skill_scripts = kervan_config.trust_gate.allow_skill_scripts;
         bridge.skill_script_dirs = Some(Arc::clone(&skill_script_dirs));

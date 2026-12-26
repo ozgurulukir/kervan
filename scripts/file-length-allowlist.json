@@ -288,8 +288,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5094,
-    "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
+    "max": 5101,
+    "reason": "subagent excluded-tools consolidation with CronTool/WakeTool (#1390)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -516,8 +516,8 @@
     "reason": "wave-1 permission-gate hardening: consent-gate registration, cleanup guard and session-scoped allow tests (#1387)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 764,
-    "reason": "state-root protection root getter promoted to pub for the bin-crate Bypass bridge inheritance (#1097)"
+    "max": 804,
+    "reason": "read_only_child and with_mode_override live-context child managers, cumulative with wave-1 rule changes (#1390)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 786,
@@ -604,8 +604,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2610,
-    "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
+    "max": 3001,
+    "reason": "workspace trust gate, trust-scope stamp, and gate tests (#1390)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 417,

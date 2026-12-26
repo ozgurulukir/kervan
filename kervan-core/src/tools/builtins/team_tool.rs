@@ -28,6 +28,7 @@ pub struct TeamTool {
     kit: crate::engine::kit::HeadlessEngineKit,
     config: TeamsConfig,
     project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
+    trust_gate_cell: Option<crate::tools::builtins::SkillTrustCell>,
 }
 
 impl TeamTool {
@@ -43,6 +44,7 @@ impl TeamTool {
             kit,
             config: TeamsConfig::default(),
             project_registry: None,
+            trust_gate_cell: None,
         }
     }
 
@@ -58,7 +60,22 @@ impl TeamTool {
             kit,
             config: TeamsConfig::default(),
             project_registry: None,
+            trust_gate_cell: None,
         }
+    }
+
+    /// Attach a shared live trust-gate cell so `TeamTool::call` evaluates
+    /// workspace trust on the target cwd and stamps `TrustScopeStatus` onto
+    /// the `TeamExecutor` (and observes `config reload` updates).
+    pub fn with_trust_gate_cell(mut self, cell: crate::tools::builtins::SkillTrustCell) -> Self {
+        self.trust_gate_cell = Some(cell);
+        self
+    }
+
+    /// Attach a static trust-gate configuration (primarily for tests).
+    pub fn with_trust_gate(mut self, gate: crate::engine::trust::TrustGateConfig) -> Self {
+        self.trust_gate_cell = Some(crate::tools::builtins::trust_cell(Some(gate)));
+        self
     }
 
     /// Set a custom teams configuration.
@@ -571,6 +588,40 @@ impl Tool for TeamTool {
             .resolve_target_project(target_project_name.as_deref(), &context.cwd)
             .await?;
 
+        // Workspace trust gate (Phase 2): evaluate directly after target
+        // resolution — BEFORE deliverable verification, the stale-skip
+        // shortcut, or the event drainer can produce a success-shaped
+        // result for an untrusted workspace. The daemon-owned home
+        // workspace is exempt, mirroring the IPC team gate
+        // (`gate_team_target`): Unchecked, never a block.
+        let trust_scope = if is_trust_exempt_home(&cwd_path) {
+            crate::engine::trust::TrustScopeStatus::Unchecked
+        } else if let Some(ref cell) = self.trust_gate_cell {
+            let gate_opt = cell.read().unwrap_or_else(|e| e.into_inner()).clone();
+            match gate_opt {
+                Some(ref trust_gate) => {
+                    use crate::engine::trust::{self, GateOutcome};
+                    match trust::gate(trust_gate, &cwd_path, false, false) {
+                        GateOutcome::NeedsPrompt {
+                            reason,
+                            canonical_path,
+                        } => {
+                            return Err(ToolError::ExecutionFailed(format!(
+                                "Workspace '{canonical_path}' is not trusted ({reason:?})"
+                            )));
+                        }
+                        GateOutcome::Block { message } => {
+                            return Err(ToolError::ExecutionFailed(message));
+                        }
+                        outcome => trust::seed_scope(&outcome),
+                    }
+                }
+                None => crate::engine::trust::TrustScopeStatus::Unchecked,
+            }
+        } else {
+            crate::engine::trust::TrustScopeStatus::Unchecked
+        };
+
         let mut team_kit = self.kit.clone();
         if let Some(target_store) = self.catalog_store_for_target(&cwd_path).await {
             team_kit.catalog = Some(target_store);
@@ -617,9 +668,9 @@ impl Tool for TeamTool {
             return Ok(skipped);
         }
 
-        let subagent_tools =
-            self.tools
-                .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+        let subagent_tools = self
+            .tools
+            .resolve_without(crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS);
         let policy = build_team_policy(&self.config, &input);
 
         let (event_tx, event_rx) = tokio::sync::broadcast::channel(64);
@@ -663,6 +714,7 @@ impl Tool for TeamTool {
             policy,
             team_kit,
         )
+        .with_trust_scope(trust_scope)
         .with_telemetry_emit(self.config.telemetry_emit)
         .with_max_upstream_chars(self.config.max_upstream_chars)
         .with_event_sender(event_tx)
@@ -684,6 +736,19 @@ impl Tool for TeamTool {
             &budget_warnings,
         ))
     }
+}
+
+/// Whether `cwd` is exempt from the TeamTool workspace trust gate: only
+/// the daemon-owned home workspace (`default_home_workspace_dir` — the
+/// same object the IPC team gate compares against via
+/// `crate::startup::home_directory()` in `gate_team_target`). The
+/// operator's real home is *not* exempt: the IPC gate does not exempt
+/// it, so TeamTool must not either. Exemption resolves to `Unchecked`
+/// — never a block. An empty home-workspace sentinel (no state root)
+/// exempts nothing.
+fn is_trust_exempt_home(cwd: &std::path::Path) -> bool {
+    let home_workspace = crate::engine::session_persistence::default_home_workspace_dir();
+    !home_workspace.as_os_str().is_empty() && cwd == home_workspace
 }
 
 /// Agent ids become session ids, worktree directories and branch names, so
@@ -2606,5 +2671,331 @@ mod tests {
             .unwrap();
         assert_eq!(deliverables.len(), 1);
         assert_eq!(deliverables[0].as_str(), Some("docs/report.md"));
+    }
+
+    #[tokio::test]
+    async fn team_tool_trust_gate_blocks_untrusted_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let untrusted_ws = temp.path().join("untrusted-ws");
+        std::fs::create_dir_all(&untrusted_ws).unwrap();
+
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let gate = crate::engine::trust::TrustGateConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_trust_gate(gate);
+        let mut ctx = make_context();
+        ctx.cwd = untrusted_ws;
+
+        let input = serde_json::json!({
+            "task": "Audit untrusted repo",
+            "agents": [
+                {
+                    "id": "auditor",
+                    "prompt": "Run audit"
+                }
+            ]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let err = tool.call(input, &ctx, &NoopProgress).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("not trusted") || msg.contains("trust"),
+            "expected workspace trust denial, got: {msg}"
+        );
+    }
+
+    // ── Trusted read-only scope stamps onto sub-agents (#1390) ──
+    //
+    // Scripted loopback Anthropic SSE harness (same shape as
+    // `dispatch_pinning_tests::spawn_sse_server`): each API call pops
+    // the next queued body.
+
+    fn sse_frame(payload: &str) -> String {
+        format!("data: {payload}\n\n")
+    }
+
+    fn sse_text_turn(text: &str) -> String {
+        let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+        let mut out = String::new();
+        out.push_str(&sse_frame(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ));
+        out.push_str(&sse_frame(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+        ));
+        out.push_str(&sse_frame(&format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{escaped}}}}}"#
+        )));
+        out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+        out.push_str(&sse_frame(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+        ));
+        out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+        out
+    }
+
+    fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
+        let mut out = String::new();
+        out.push_str(&sse_frame(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ));
+        out.push_str(&sse_frame(&format!(
+            r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","name":"{tool}","id":"{tool_id}"}}}}"#
+        )));
+        out.push_str(&sse_frame(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+        ));
+        out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+        out.push_str(&sse_frame(
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        ));
+        out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+        out
+    }
+
+    fn spawn_sse_server(bodies: Vec<String>) -> String {
+        use std::collections::VecDeque;
+        use std::io::{Read, Write};
+        let queue = Arc::new(std::sync::Mutex::new(
+            bodies.into_iter().collect::<VecDeque<_>>(),
+        ));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                while header_end.is_none() {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            header_end =
+                                buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                    let want = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut have = buf.len() - end;
+                    while have < want {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => have += n,
+                        }
+                    }
+                }
+                let body = queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front()
+                    .unwrap_or_else(|| sse_text_turn("script exhausted"));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// Fake mutating tool: records every invocation. `is_read_only` stays
+    /// at the trait default (`false`); the self-grant mirrors the
+    /// query-loop probe precedent so only the trust-scope check (which
+    /// runs before rule resolution) can stop it.
+    struct MutWriteTool {
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl Tool for MutWriteTool {
+        fn name(&self) -> &str {
+            "MutWrite"
+        }
+
+        fn prompt(&self) -> String {
+            "Mutating test tool (records calls)".to_string()
+        }
+
+        fn input_schema(&self) -> JsonSchema {
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+
+        async fn call(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+            _progress: &dyn ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            self.calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push("called".to_string());
+            Ok(ToolResult {
+                data: json!({"written": true}),
+                is_error: false,
+            })
+        }
+
+        async fn check_permissions(
+            &self,
+            _input: &Value,
+            _context: &ToolContext,
+        ) -> crate::tools::trait_def::ToolPermissionCheckResult {
+            crate::tools::trait_def::ToolPermissionCheckResult::Allow {
+                updated_input: Value::Null,
+            }
+        }
+    }
+
+    /// A workspace trusted `ReadOnly` must deny a mutating sub-agent tool
+    /// downstream even when the headless bridge's manager would allow it
+    /// (Bypass mode here): the trust-scope check runs before rule
+    /// resolution. Cutting `.with_trust_scope(trust_scope)` in
+    /// `TeamTool::call` leaves the bridge `Unchecked`, the bypass manager
+    /// allows, and `MutWriteTool` records a call — failing this test.
+    #[tokio::test]
+    async fn trusted_read_only_scope_denies_mutating_subagent_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("trusted-ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // Extra text turns: the denied path may consume one more call
+        // than the allowed path before the agent ends.
+        let base_url = spawn_sse_server(vec![
+            sse_tool_turn("MutWrite", "toolu_1"),
+            sse_text_turn("done"),
+            sse_text_turn("done"),
+            sse_text_turn("done"),
+        ]);
+        let client = Arc::new(UnifiedClient::new_anthropic(
+            crate::api::protocol::ApiClientConfig {
+                api_key: "test-key".to_string(),
+                base_url: Some(base_url),
+                api_path: None,
+            },
+        ));
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mutating: Arc<dyn Tool> = Arc::new(MutWriteTool {
+            calls: Arc::clone(&calls),
+        });
+
+        let manager = crate::permissions::manager::PermissionManager::default();
+        manager.set_mode(crate::permissions::manager::PermissionMode::BypassPermissions);
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.sessions_dir = Some(temp.path().join("sessions"));
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            Arc::new(tokio::sync::RwLock::new(manager)),
+            crate::permissions::GrantedSearchDirs::default(),
+            crate::permissions::GrantedWriteDirs::default(),
+        ));
+
+        let gate = crate::engine::trust::TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![crate::engine::trust::build_entry(
+                &ws,
+                crate::engine::trust::TrustScope::ReadOnly,
+                crate::engine::trust::TrustGrantVia::Cli,
+            )],
+            ..Default::default()
+        };
+        let tool = TeamTool::new_with_full_tools(client, vec![mutating], kit).with_trust_gate(gate);
+        let mut ctx = make_context();
+        ctx.cwd = ws;
+
+        let input = json!({
+            "task": "Write something",
+            "agents": [{"id": "writer", "prompt": "Call MutWrite"}]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            tool.call(input, &ctx, &NoopProgress),
+        )
+        .await
+        .expect("team run must finish (no hang)");
+        assert!(res.is_ok(), "team call completes: {res:?}");
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "trusted ReadOnly scope must deny the mutating tool downstream: {:?}",
+            calls.lock().unwrap()
+        );
+    }
+
+    /// Exemption parity with the IPC gate (`gate_team_target`, which
+    /// compares against `default_home_workspace_dir` only): the daemon
+    /// home workspace is exempt, the operator's real home is not, and
+    /// the empty no-state-root sentinel never matches.
+    #[test]
+    fn trust_exemption_matches_ipc_gate_daemon_home_only() {
+        let operator_home = tempfile::tempdir().unwrap();
+        let state_root = tempfile::tempdir().unwrap();
+        {
+            let _env = crate::brand_home::test_env::HomeEnv::new(
+                Some(operator_home.path()),
+                Some(state_root.path()),
+            );
+            let daemon_home = crate::engine::session_persistence::default_home_workspace_dir();
+            assert!(
+                is_trust_exempt_home(&daemon_home),
+                "daemon home workspace must be exempt: {}",
+                daemon_home.display()
+            );
+            assert!(
+                !is_trust_exempt_home(operator_home.path()),
+                "operator real home must not be exempt (IPC gate does not exempt it)"
+            );
+        }
+        {
+            let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+            assert!(
+                !is_trust_exempt_home(std::path::Path::new("")),
+                "empty sentinel must never match"
+            );
+        }
+    }
+
+    #[test]
+    fn subagent_excluded_tools_includes_cron_and_wake() {
+        assert!(
+            crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS.contains(&"CronTool"),
+            "CronTool must be excluded from sub-agent toolsets"
+        );
+        assert!(
+            crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS.contains(&"WakeTool"),
+            "WakeTool must be excluded from sub-agent toolsets"
+        );
     }
 }

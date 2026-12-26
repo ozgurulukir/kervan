@@ -154,6 +154,14 @@ pub struct PermissionManager {
     /// headless children inherit the parent's root, so headless engines
     /// are protected exactly like interactive ones.
     state_root_protected: Option<std::path::PathBuf>,
+    /// Optional per-instance mode override for derived managers (e.g. Bypass
+    /// or ReadOnly team bridges) that share the parent's live rule context
+    /// without mutating the parent's mode.
+    mode_override: Option<PermissionMode>,
+    /// When true, `always_allow_rules` from the shared context are skipped
+    /// (used by `TeamToolPermissions::ReadOnly` so parent allow rules cannot
+    /// grant mutating tools while deny/ask rules remain live).
+    ignore_allow_rules: bool,
 }
 
 /// Simple glob matching with `*` wildcard (case-insensitive ASCII).
@@ -377,6 +385,8 @@ impl PermissionManager {
             context: Arc::new(RwLock::new(context)),
             headless_toolbelt_allow: RwLock::new(Vec::new()),
             state_root_protected: None,
+            mode_override: None,
+            ignore_allow_rules: false,
         }
     }
 
@@ -389,7 +399,33 @@ impl PermissionManager {
             context,
             headless_toolbelt_allow: RwLock::new(Vec::new()),
             state_root_protected: None,
+            mode_override: None,
+            ignore_allow_rules: false,
         }
+    }
+
+    /// Derive a child manager that shares this manager's live rule context
+    /// and state-root write protection while overriding the effective
+    /// [`PermissionMode`] on evaluation. Mid-session deny/ask rule updates
+    /// propagate immediately without mutating the parent's mode.
+    pub fn with_mode_override(&self, mode: PermissionMode) -> Self {
+        let mut child = Self::from_shared_context(self.shared_context());
+        if let Some(root) = self.state_root_write_protection_root() {
+            child.enable_state_root_write_protection(root.to_path_buf());
+        }
+        child.mode_override = Some(mode);
+        child
+    }
+
+    /// Derive a read-only child manager that shares this manager's live
+    /// `always_deny_rules` and `always_ask_rules` (plus state-root write
+    /// protection) while forcing [`PermissionMode::Default`] and ignoring
+    /// `always_allow_rules`, so mutating tools always fail closed on headless
+    /// bridges even if the interactive parent granted them.
+    pub fn read_only_child(&self) -> Self {
+        let mut child = self.with_mode_override(PermissionMode::Default);
+        child.ignore_allow_rules = true;
+        child
     }
 
     /// Arm state-root instruction/config write protection (#1097): the
@@ -518,13 +554,15 @@ impl PermissionManager {
             return PermissionResult::Allow;
         }
 
-        // Step 3: Check allow rules
-        if find_matching_rule_in_map(
-            &ctx.always_allow_rules,
-            tool_name,
-            input_description,
-            allow_scope,
-        ) {
+        // Step 3: Check allow rules (skipped for ReadOnly-derived children)
+        if !self.ignore_allow_rules
+            && find_matching_rule_in_map(
+                &ctx.always_allow_rules,
+                tool_name,
+                input_description,
+                allow_scope,
+            )
+        {
             return PermissionResult::Allow;
         }
 
@@ -544,14 +582,16 @@ impl PermissionManager {
             };
         }
 
+        let effective_mode = self.mode_override.as_ref().unwrap_or(&ctx.mode);
+
         // Step 5: In BypassPermissions mode, allow all remaining non-denied,
         // non-ask tools.
-        if ctx.mode == PermissionMode::BypassPermissions {
+        if *effective_mode == PermissionMode::BypassPermissions {
             return PermissionResult::Allow;
         }
 
         // Step 6: Plan mode - allow only tools that declare themselves read-only.
-        if ctx.mode == PermissionMode::Plan {
+        if *effective_mode == PermissionMode::Plan {
             if is_read_only {
                 return PermissionResult::Allow;
             }

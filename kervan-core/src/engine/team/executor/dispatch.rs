@@ -220,7 +220,8 @@ impl TeamExecutor {
         // #1332: when `teams.auto_grant_worktree_root` is on (stamped on the
         // kit's headless bridge at startup), this agent's bridge is scoped to
         // its own worktree root (fresh grant cells, runtime-only). `read_only`
-        // has no bridge, so nothing is created. A remote agent's worktree is
+        // carries a bridge but `auto_grant_worktree_root` stays false there,
+        // so nothing is created. A remote agent's worktree is
         // on the peer host (`agent_cwd == pre.cwd`), so it gets no local
         // scope. A failed resolution (missing root) logs and leaves the
         // unscoped bridge — fail closed, never widen.
