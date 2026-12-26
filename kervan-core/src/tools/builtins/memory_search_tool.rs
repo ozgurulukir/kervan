@@ -58,20 +58,20 @@ impl Tool for MemorySearchTool {
                 "limit": { "type": "integer", "description": "Maximum results to return (1-20, default 5)" },
                 "category": {
                     "type": "string",
-                    "enum": ["fact", "preference", "decision"],
-                    "description": "Optional category filter: 'fact', 'preference', or 'decision'. If omitted, searches across all categories."
+                    "enum": ["fact", "preference", "decision", "experience"],
+                    "description": "Optional category filter: 'fact', 'preference', 'decision', or 'experience'. If omitted, searches across all categories."
                 }
             })),
             required: Some(vec!["query".to_string()]),
             description: Some(
-                "Search long-term memory for previously saved facts, preferences and decisions (read-only: searching never changes memory)"
+                "Search long-term memory for previously saved facts, preferences, decisions and experiences (read-only: searching never changes memory)"
                     .to_string(),
             ),
         }
     }
 
     fn prompt(&self) -> String {
-        "Search long-term memory (facts, preferences and decisions saved across sessions). \
+        "Search long-term memory (facts, preferences, decisions and distilled experiences saved across sessions). \
          Use it when the prompt's long-term memory section does not cover what you need, and \
          before asking the user for context you may already have been told. Matching is \
          keyword-based: query with distinctive words, identifiers or error codes rather than \

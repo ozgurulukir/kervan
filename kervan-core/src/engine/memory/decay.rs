@@ -129,6 +129,13 @@ pub struct DecayConfig {
     /// at the very end of the main fragment (#1363). Default: false.
     #[serde(default)]
     pub endpoint_repeat: bool,
+
+    /// Whether terminal evolution trajectories are distilled into
+    /// `Experience` memory entries by a background, single-flight model
+    /// call (#1364). Default: false — off means zero model calls and zero
+    /// writes from distillation.
+    #[serde(default)]
+    pub experience_distillation: bool,
 }
 
 fn default_decay_rate() -> f64 {
@@ -172,6 +179,7 @@ impl Default for DecayConfig {
             prompt_recall_boost: false,
             relevant_prefetch: false,
             endpoint_repeat: false,
+            experience_distillation: false,
         }
     }
 }
@@ -597,6 +605,7 @@ mod tests {
             prompt_recall_boost: true,
             relevant_prefetch: true,
             endpoint_repeat: true,
+            experience_distillation: true,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();

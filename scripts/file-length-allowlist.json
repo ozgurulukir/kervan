@@ -152,8 +152,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 3025,
-    "reason": "trajectory store lock field and writer serialization (#1073)"
+    "max": 3047,
+    "reason": "trajectory store lock field and writer serialization (#1073); Experience category and trajectory distillation (#1364)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -196,12 +196,12 @@
     "reason": "two-file memory journal with crash-safe archive recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 424,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy config field in test fixture (#1362); prompt-memory config fields in test fixture (#1363)"
+    "max": 425,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy config field in test fixture (#1362); prompt-memory config fields in test fixture (#1363); Experience category and trajectory distillation (#1364)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 779,
-    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363)"
+    "max": 788,
+    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363); Experience category and trajectory distillation (#1364)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 781,
@@ -212,8 +212,8 @@
     "reason": "prompt-memory assembly grows for #1363 review fixes: genuine-turn alignment, endpoint repeat counted in the fragment budget, one shared snapshot for fragment and prefetch (#1363); project-section fragment rendering for the merged global+project prompt (#1367)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1563,
-    "reason": "two-file memory journal with atomic incident/archive writes and recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
+    "max": 1576,
+    "reason": "two-file memory journal with atomic incident/archive writes and recovery (#1245); bi-temporal validity fields and gated read filtering (#1361); Experience category and trajectory distillation (#1364)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
     "max": 567,
@@ -404,8 +404,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1799,
-    "reason": "remote runner locality wiring (#1389)"
+    "max": 1815,
+    "reason": "remote runner locality wiring (#1389); Experience category and trajectory distillation (#1364)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -667,6 +667,10 @@
     "max": 316,
     "reason": "clamp oversize --limit, reject extra export destinations, accept inline flag-like values (#1296)"
   },
+  "ts-ipc/cli/commands/memory.ts": {
+    "max": 316,
+    "reason": "Experience category and trajectory distillation (#1364)"
+  },
   "ts-ipc/cli/commands/meshActions.ts": {
     "max": 345,
     "reason": "strict positive-int parsing for /mesh scan --timeout (#1315)"
@@ -724,8 +728,8 @@
     "reason": "evolution.candidates typed entry (#1053); memoryReload typed method entry (#1368)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1074,
-    "reason": "EvolutionRateResult message field parity (#1071); MemoryAddParams topic_key passthrough (#1362); MemoryReloadResult and MemoryReloadStoreResult shapes (#1368)"
+    "max": 1075,
+    "reason": "EvolutionRateResult message field parity (#1071); MemoryAddParams topic_key passthrough (#1362); MemoryReloadResult and MemoryReloadStoreResult shapes (#1368); Experience category and trajectory distillation (#1364)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,

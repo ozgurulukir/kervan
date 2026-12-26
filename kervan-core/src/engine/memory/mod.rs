@@ -2,7 +2,7 @@
 //!
 //! This module provides long-term memory storage and retrieval for Kervan.
 //! It includes:
-//! - `MemoryStore`: Persistent storage for facts, preferences, and decisions
+//! - `MemoryStore`: Persistent storage for facts, preferences, decisions, and distilled experiences
 //! - `DecayConfig`: Configuration for memory importance decay
 //! - `DecisionExtractionConfig`: Configuration for auto-decision extraction
 //! - `MemoryArchive`: Storage for archived low-importance memories

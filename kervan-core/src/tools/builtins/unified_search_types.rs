@@ -46,6 +46,8 @@ pub fn classify_memory_entry(entry: &MemoryEntry, project: &str) -> UnifiedSearc
         ("incident".to_string(), "[INCIDENT]".to_string())
     } else if entry.category == MemoryCategory::Preference {
         ("preference".to_string(), "[PREFERENCE]".to_string())
+    } else if entry.category == MemoryCategory::Experience {
+        ("experience".to_string(), "[EXPERIENCE]".to_string())
     } else {
         ("fact".to_string(), "[FACT]".to_string())
     };
@@ -204,6 +206,7 @@ impl From<&crate::mesh::search::UnifiedSearchResultItem> for UnifiedSearchHit {
             "decision" => "[DECISION]",
             "incident" => "[INCIDENT]",
             "preference" => "[PREFERENCE]",
+            "experience" => "[EXPERIENCE]",
             _ => "[FACT]",
         };
         UnifiedSearchHit {

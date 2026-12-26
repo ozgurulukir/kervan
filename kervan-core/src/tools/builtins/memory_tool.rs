@@ -61,8 +61,8 @@ impl Tool for MemoryTool {
                 "content": { "type": "string", "description": "The information to remember, as a single concise declarative fact" },
                 "category": {
                     "type": "string",
-                    "enum": ["fact", "preference", "decision"],
-                    "description": "Category: fact (user told me X), preference (user prefers Y), decision (we decided Z)"
+                    "enum": ["fact", "preference", "decision", "experience"],
+                    "description": "Category: fact (user told me X), preference (user prefers Y), decision (we decided Z), experience (distilled lesson from a recorded trajectory)"
                 },
                 "importance": {
                     "type": "number",
@@ -85,7 +85,8 @@ impl Tool for MemoryTool {
         "Save important information to long-term memory. Use this when you discover user preferences, \
          important facts, or decisions that should be remembered across conversations. \
          Categories: 'fact' for things the user told you, 'preference' for user preferences and habits, \
-         'decision' for decisions made during conversations. Be concise — store the key information only, \
+         'decision' for decisions made during conversations, and 'experience' for distilled lessons \
+         from earlier attempts (what worked and what failed). Be concise — store the key information only, \
          as one declarative sentence per save (duplicates are ignored). For a fact that may change over \
          time, pass a stable topic_key (e.g. 'user:model-provider') so re-saves on the same topic dedup \
          or replace instead of accumulating. Never store credentials or secrets. \

@@ -45,11 +45,26 @@ The experimental self-evolution engine records interaction data and can create o
 ```
 Every user interaction
     ├── Append trajectory to trajectories.jsonl
+    ├── IF memory.experience_distillation AND terminal outcome (Completed | Error):
+    │     → Fire-and-forget, single-flight Experience distillation
+    │       → one cheap-model Title/Description/Content call
+    │       → Experience memory entry (source=evolution:<id>, topic=exp:<hash>)
     ├── Increment task_count
     ├── IF tool_count ≥ 3 AND outcome = Completed:
     │     → Auto-extract SkillCandidate → save to candidates/{name}.json
     └── Every 15 tasks → write pending_eval.json (one-shot nudge)
 ```
+
+**Experience distillation (#1364):** off by default
+(`memory.experience_distillation: false`). When on,
+`engine/evolution/distill.rs` distills terminal trajectories into `Experience`
+memory entries via one cheap-model call behind a single-flight gate, never
+blocking trajectory recording. The lesson passes `validate_memory_content` and
+is written under `topic_key="exp:<sha256(normalized title)>"` with
+`source="evolution:<trajectory_id>"` and `importance=0.7`, so re-distilling the
+same lesson no-ops and a revised lesson supersedes under
+`memory.write_policy=assist` with `memory.temporal_enabled` on. See
+[Memory Mechanism](memory.md#experience-distillation-from-trajectories-engineevolutiondistillrs-1364).
 
 **Session close** (`on_session_close`) — pure Rust, no LLM call:
 

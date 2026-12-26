@@ -83,6 +83,7 @@ async fn test_schema_typing_full_roundtrip() {
         prompt_recall_boost: false,
         relevant_prefetch: false,
         endpoint_repeat: false,
+        experience_distillation: false,
     };
 
     let gateways_cfg = GatewaysConfig {
@@ -343,6 +344,7 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         prompt_recall_boost: false,
         relevant_prefetch: false,
         endpoint_repeat: false,
+        experience_distillation: false,
     };
     store.set_decay_config(custom_decay.clone());
 
