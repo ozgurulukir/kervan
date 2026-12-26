@@ -341,3 +341,31 @@ fn add_rule_deduplicates_identical_rules_across_categories() {
     assert_eq!(ctx.always_deny_rules["user"].len(), 2);
     assert_eq!(ctx.always_ask_rules["user"].len(), 2);
 }
+
+#[test]
+fn add_rule_dedupes_case_and_shell_alias_variants() {
+    // add_rule must dedupe by the same tool-name equivalence as
+    // add_allow_always_rule/remove_rule: "bash", "Bash" and the canonical
+    // "Shell" name are one tool, so re-adding under a variant must not
+    // accumulate a second rule for the same content.
+    let manager = PermissionManager::new(empty_context());
+    manager
+        .add_rule("allow", "user", "Bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("allow", "user", "bash", Some("git *".to_string()))
+        .unwrap();
+    manager
+        .add_rule("allow", "user", "Shell", Some("git *".to_string()))
+        .unwrap();
+    manager.add_rule("allow", "user", "shell", None).unwrap();
+    manager.add_rule("allow", "user", "BASH", None).unwrap();
+
+    let ctx = manager.get_context();
+    let rules = &ctx.always_allow_rules["user"];
+    assert_eq!(rules.len(), 2, "equivalent tool names must not accumulate");
+    assert!(rules
+        .iter()
+        .any(|r| r.rule_content == Some("git *".to_string())));
+    assert!(rules.iter().any(|r| r.rule_content.is_none()));
+}

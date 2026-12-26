@@ -624,10 +624,10 @@ impl PermissionManager {
             }
         };
         let rules = target_map.entry(source.to_string()).or_default();
-        if !rules
-            .iter()
-            .any(|r| r.tool_name == rule.tool_name && r.rule_content == rule.rule_content)
-        {
+        if !rules.iter().any(|r| {
+            tool_names_equivalent(&r.tool_name, &rule.tool_name)
+                && r.rule_content == rule.rule_content
+        }) {
             rules.push(rule);
         }
         Ok(())

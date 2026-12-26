@@ -679,6 +679,7 @@ mod tests {
 
         assert!(result.is_error);
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert_eq!(channels.bridge.gate.pending_count(), 0);
         assert!(
             !channels
                 .bridge
