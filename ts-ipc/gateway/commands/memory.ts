@@ -75,12 +75,21 @@ export async function handleGatewayMemory(
     );
   }
 
+  if (sub === "reload") {
+    const res = await client.request("memoryReload");
+    return (
+      `🧠 ${fmt.bold("Memory Reload")} ${res.success ? "✓" : "✗"}\n\n` +
+      fmt.codeBlock(JSON.stringify(res, null, 2), "json")
+    );
+  }
+
   return (
     `🧠 ${fmt.bold("Memory Commands")}\n\n` +
     `• ${fmt.code("/memory list")} — list memories\n` +
     `• ${fmt.code("/memory add <text>")} — add a memory\n` +
     `• ${fmt.code("/memory delete <id>")} — delete by ID\n` +
     `• ${fmt.code("/memory stats")} — memory statistics\n` +
+    `• ${fmt.code("/memory reload")} — re-read memory from disk\n` +
     `• ${fmt.code("/memory clear")} — clear all memories`
   );
 }

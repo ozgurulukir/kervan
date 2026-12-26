@@ -67,6 +67,7 @@ import type {
   MemoryClearResult,
   MemoryDeleteResult,
   MemoryListResult,
+  MemoryReloadResult,
   MemoryRestoreResult,
   MemoryStatsResult,
   ModelListResult,
@@ -196,6 +197,7 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   memoryDelete: { params: { id: string }; result: MemoryDeleteResult };
   memoryClear: { params: void; result: MemoryClearResult };
   memoryStats: { params: void; result: MemoryStatsResult };
+  memoryReload: { params: void; result: MemoryReloadResult };
   memoryArchive: { params: { id: string }; result: MemoryArchiveResult };
   memoryRestore: { params: { id: string }; result: MemoryRestoreResult };
   memoryArchiveList: { params: void; result: MemoryArchiveListResult };

@@ -1241,6 +1241,54 @@ describe("CommandRegistry", () => {
     assert.equal(prompted, true);
   });
 
+  test("memoryCommand reload queries memoryReload and prints per-store summary", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    try {
+      const ctx = createMockContext({
+        client: {
+          request: async (method: string) => {
+            requests.push(method);
+            return {
+              success: false,
+              stores: [
+                {
+                  path: "/tmp/memory.jsonl",
+                  entries_loaded: 2,
+                  degraded: true,
+                  error: "read failed: EISDIR",
+                },
+              ],
+            };
+          },
+          call: async () => ({}),
+          disconnect: async () => {},
+        } as any,
+        rl: { prompt: () => (prompted = true) } as any,
+      });
+      await memoryCommand.execute("reload", ctx);
+    } finally {
+      console.log = originalLog;
+    }
+    assert.deepEqual(requests, ["memoryReload"]);
+    assert.equal(prompted, true);
+    assert.ok(
+      lines.some(
+        (l) => l.includes("/tmp/memory.jsonl") && l.includes("entries=2"),
+      ),
+      `expected per-store summary, got ${JSON.stringify(lines)}`,
+    );
+    assert.ok(
+      lines.some((l) => l.includes("read failed: EISDIR")),
+      `expected error reporting, got ${JSON.stringify(lines)}`,
+    );
+  });
+
   test("memoryCommand archive sends memoryArchive with the id", async () => {
     let prompted = false;
     const requests: Array<{ method: string; params: any }> = [];

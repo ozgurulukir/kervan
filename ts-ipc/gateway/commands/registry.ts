@@ -48,7 +48,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   },
   "/memory": {
     description: "Manage long-term memory",
-    usage: "/memory list|add <text>|delete <id>|clear|stats|archive",
+    usage: "/memory list|add <text>|delete <id>|clear|stats|archive|reload",
     privileged: true,
   },
   "/cron": {

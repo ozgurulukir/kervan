@@ -178,12 +178,12 @@ pub struct MemoryStore {
     /// Active memory decay and budget configuration.
     decay_config: std::sync::RwLock<DecayConfig>,
     /// Timestamp of last record_recall file write for debouncing (#517).
-    last_recall_write: Arc<Mutex<Option<std::time::Instant>>>,
+    pub(super) last_recall_write: Arc<Mutex<Option<std::time::Instant>>>,
     /// Bumped on `switch_project` to invalidate trailing writes scheduled for
     /// the previous project (#545).
-    recall_generation: Arc<AtomicU64>,
+    pub(super) recall_generation: Arc<AtomicU64>,
     /// The single coalesced trailing recall write currently scheduled, if any.
-    pending_recall_write: Mutex<Option<JoinHandle<()>>>,
+    pub(super) pending_recall_write: Mutex<Option<JoinHandle<()>>>,
     /// Why the last read of this store failed, if it did. A degraded store
     /// looks empty to every reader (prompt fragment, search, IPC), so the
     /// whole-file rewrites refuse instead of publishing that emptiness over the
@@ -423,9 +423,9 @@ impl MemoryStore {
     /// `Some` means the in-memory entries are NOT the operator's memories: the
     /// file could not be read, so the store treats them as unknown and refuses
     /// every whole-file rewrite. Set by a failed load, `load_for_project` or
-    /// `switch_project`; cleared only by a successful load or `switch_project`
-    /// (there is no runtime reload, so a repaired file needs a restart or a
-    /// project switch to be picked up).
+    /// `switch_project`; cleared by a successful load, `switch_project`, or
+    /// `reload_from_disk` (#1368), so a repaired file can be picked up without
+    /// a daemon restart.
     pub async fn degraded_reason(&self) -> Option<String> {
         self.degraded
             .lock()
@@ -433,7 +433,7 @@ impl MemoryStore {
             .clone()
     }
 
-    fn set_degraded(&self, reason: Option<String>) {
+    pub(super) fn set_degraded(&self, reason: Option<String>) {
         *self.degraded.lock().unwrap_or_else(|e| e.into_inner()) = reason;
     }
 

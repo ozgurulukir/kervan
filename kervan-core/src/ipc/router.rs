@@ -104,6 +104,8 @@ pub enum ClientMethod {
     MemoryClear,
     #[serde(rename = "memoryStats")]
     MemoryStats,
+    #[serde(rename = "memoryReload")]
+    MemoryReload,
     #[serde(rename = "memoryArchive")]
     MemoryArchive { id: String },
     #[serde(rename = "memoryRestore")]

@@ -93,6 +93,18 @@ export interface MemoryStatsResult {
   avg_importance: number;
 }
 
+export interface MemoryReloadStoreResult {
+  path: string;
+  entries_loaded: number;
+  degraded: boolean;
+  error?: string;
+}
+
+export interface MemoryReloadResult {
+  success: boolean;
+  stores: MemoryReloadStoreResult[];
+}
+
 // ── Long-Term Memory: archive family ──
 
 export interface MemoryArchiveResult {
