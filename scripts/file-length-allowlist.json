@@ -196,12 +196,12 @@
     "reason": "two-file memory journal with crash-safe archive recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 425,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy config field in test fixture (#1362); prompt-memory config fields in test fixture (#1363); Experience category and trajectory distillation (#1364)"
+    "max": 485,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy config field in test fixture (#1362); prompt-memory config fields in test fixture (#1363); Experience category and trajectory distillation (#1364); deterministic consolidation cadence due-check and pass wiring (#1365)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
-    "max": 788,
-    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363); Experience category and trajectory distillation (#1364)"
+    "max": 798,
+    "reason": "fractional decay with idempotent recency anchor advancement (#1246); bi-temporal validity fields and gated read filtering (#1361); memory.write_policy manual/assist gate for topic writes (#1362); prompt_recall_boost/relevant_prefetch/endpoint_repeat config fields (#1363); Experience category and trajectory distillation (#1364); consolidation_interval_hours config field (#1365)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
     "max": 781,
