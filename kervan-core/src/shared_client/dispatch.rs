@@ -79,6 +79,7 @@ pub(crate) async fn handle_shared_client(
                     | ClientMethod::MemoryDelete { .. }
                     | ClientMethod::MemoryClear
                     | ClientMethod::MemoryStats
+                    | ClientMethod::MemoryReload
                     | ClientMethod::MemoryArchive { .. }
                     | ClientMethod::MemoryRestore { .. }
                     | ClientMethod::MemoryArchiveList

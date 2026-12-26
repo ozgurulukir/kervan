@@ -53,6 +53,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "memoryDelete",
   "memoryClear",
   "memoryStats",
+  "memoryReload",
   "memoryArchive",
   "memoryRestore",
   "memoryArchiveList",

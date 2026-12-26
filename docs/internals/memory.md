@@ -21,7 +21,7 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 | **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
 | **Injection**  | Stores loaded at daemon startup; the merged global+project fragment is re-rendered per query (`append_memory_prompt`, #1367) and appended to the system prompt                                                                                      |
 | **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
-| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                                                                                                                                                                                    |
+| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`, `/memory reload`                                                                                                                                                                  |
 
 When the daemon starts, `MemoryStore::load()` reads the global
 `~/.kervan/memory.jsonl`, and the prompt fragment becomes part of the
@@ -124,15 +124,16 @@ operation that would publish the in-memory snapshot over the file refuses instea
 of erasing the real `memory.jsonl`. Each path reports the refusal in its own
 vocabulary, and the differences matter:
 
-| operation                                        | outcome while degraded                                                                                                     |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                       |
-| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found` |
-| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                        |
-| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                      |
-| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update             |
-| `restore_from_archive`                           | allowed — appends one restored line, never republishes                                                                     |
-| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero        |
+| operation                                        | outcome while degraded                                                                                                       |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                         |
+| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found`   |
+| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                          |
+| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                        |
+| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update               |
+| `restore_from_archive`                           | allowed — appends one restored line, never republishes                                                                       |
+| `reload_from_disk` (`memoryReload`)              | attempts a fresh load; on success clears the marker and swaps entries, on failure leaves both untouched and reports degraded |
+| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero          |
 
 Policy: **dedup-promising operations refuse on a degraded store, because the
 in-memory index cannot see what is on disk and would duplicate; plain appends are
@@ -149,9 +150,9 @@ Every guard is re-checked _inside_ the `persist` critical section, so a
 `switch_project` that fails to read the new project's file cannot slip a rewrite
 between the check and the mutation.
 
-The marker is cleared only by a successful `switch_project` or by a restart:
-there is no runtime reload, so a repaired file is not picked up until one of
-those two happens. `try_archive_memories` rolls its own in-memory push back when
+The marker is cleared by a successful `switch_project`, a successful explicit
+reload (`memoryReload`), or a restart; a failed reload leaves the marker and the
+in-memory entries untouched. `try_archive_memories` rolls its own in-memory push back when
 the archive write fails, and `archive_low_importance` restores the exact
 pre-archive snapshot (order included) rather than appending the removed entries at
 the end.
@@ -203,7 +204,18 @@ re-save is idempotent), and visible to the prompt fragment without a restart.
 All disk writes and rewrites use asynchronous `tokio::fs` with atomic temporary-file
 rename (unique sibling temp name) and owner-only (0600) permissions. In-memory locks
 are released before disk I/O, preventing thread pool stalls and lock contention.
-Hand-editing `memory.jsonl` while the daemon runs requires a restart to be seen.
+Hand-editing `memory.jsonl` while the daemon runs is picked up by an explicit
+`/memory reload` (IPC `memoryReload`) — no restart needed. It re-loads each
+registered store from its on-disk path through `try_load_with_path` under the
+persist lock, swapping entries atomically (file wins, no merge) and cancelling
+pending trailing recall writes so they cannot republish the pre-reload snapshot.
+Stores reload independently: a store whose file fails to parse or read keeps its
+in-memory entries and reports the error, never clearing memory; a degraded store
+whose file is now valid is repaired and its degraded marker cleared, while a
+still-invalid file leaves it degraded. Reloading an unchanged file is a no-op
+that does not rewrite the file. `config.reload` stays config-only: it pushes the
+new `DecayConfig` into live stores (`apply_memory_config`) without re-reading
+`memory.jsonl`, so config changes and memory file reloads are separate operations.
 
 **Live recall:** `MemorySearch` gives the model keyword search over everything
 that didn't fit (or wasn't worth always-on injection). Matches are scored by

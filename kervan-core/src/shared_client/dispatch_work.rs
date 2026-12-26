@@ -43,6 +43,9 @@ pub(crate) async fn dispatch_work(
         ClientMethod::MemoryStats => {
             scm_memory_stats(shared, work_cwd, writer, id).await;
         }
+        ClientMethod::MemoryReload => {
+            scm_memory_reload(shared, writer, id).await;
+        }
         ClientMethod::MemoryArchive { id: mem_id } => {
             scm_memory_archive(shared, work_cwd, writer, id, mem_id).await;
         }

@@ -17,7 +17,7 @@ export const memoryCommand: CliCommand = {
   name: "/memory",
   section: "Templates & Automation",
   description:
-    "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats",
+    "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats|reload",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const memArgs = args.trim();
     const subCmd = memArgs.split(/\s+/)[0] || "";
@@ -112,6 +112,26 @@ export const memoryCommand: CliCommand = {
         for (const [k, v] of Object.entries(stats)) {
           console.log(
             `  ${FG_WHITE}${String(k).padEnd(24)}${RESET} ${FG_CYAN}${typeof v === "number" && !Number.isInteger(v) ? (v as number).toFixed(3) : v}${RESET}`,
+          );
+        }
+        console.log();
+      } catch (err) {
+        console.error(`${FG_RED}${err}${RESET}`);
+      }
+    } else if (subCmd === "reload") {
+      try {
+        const result = await ctx.client.request("memoryReload");
+        console.log(
+          `\n${FG_ORANGE}${BOLD}Memory Reload${RESET} ${result.success ? FG_GREEN : FG_RED}${result.success ? "✓" : "✗"}${RESET}\n`,
+        );
+        for (const s of result.stores) {
+          const status = s.error
+            ? `${FG_RED}${s.error}${RESET}`
+            : s.degraded
+              ? `${FG_YELLOW}degraded${RESET}`
+              : `${FG_GREEN}ok${RESET}`;
+          console.log(
+            `  ${FG_WHITE}${s.path}${RESET} ${DIM}entries=${s.entries_loaded} degraded=${s.degraded}${RESET} ${status}`,
           );
         }
         console.log();
@@ -246,6 +266,9 @@ export const memoryCommand: CliCommand = {
       );
       console.log(
         `  ${FG_WHITE}/memory stats${RESET}                  ${DIM}Memory statistics${RESET}`,
+      );
+      console.log(
+        `  ${FG_WHITE}/memory reload${RESET}                 ${DIM}Re-read memory from disk${RESET}`,
       );
       console.log(
         `  ${FG_WHITE}/memory archive <id>${RESET}           ${DIM}Archive a memory${RESET}`,

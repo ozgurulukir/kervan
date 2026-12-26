@@ -23,6 +23,7 @@ pub mod registry;
 pub mod search;
 pub mod store;
 mod store_persist;
+mod store_reload;
 mod store_upsert;
 mod store_write;
 pub mod temporal;
@@ -49,5 +50,6 @@ pub use prompt_memory::{
 pub use registry::MemoryStoreRegistry;
 pub use search::{entry_score, query_terms, score_entries, score_entries_with_temporal};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};
+pub use store_reload::{reload_succeeded, StoreReloadOutcome};
 pub use temporal::{derive_topic_key, is_active};
 pub use write::{MemoryWritePolicy, WriteOutcomeKind};
