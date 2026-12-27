@@ -4,6 +4,7 @@
 //! sub-300-line module: the redirection clauses and the heredoc bodies fail
 //! in different directions and are tested separately.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// Remove heredoc bodies so body lines never reach `split_segments`.
@@ -15,7 +16,23 @@ use std::collections::VecDeque;
 /// the end of the input when unterminated, which is the safe direction: a lost
 /// count, never leaked text. Several `<<` on one line queue their bodies in
 /// order; a `<<<` herestring is left for `strip_redirections` in `redirect.rs`.
-pub(super) fn strip_heredocs(cmd: &str) -> String {
+pub(crate) fn strip_heredocs(cmd: &str) -> String {
+    strip_heredocs_inner(cmd).0
+}
+
+/// Security-check variant of [`strip_heredocs`]: strip terminated bodies, but
+/// leave an unterminated heredoc's text intact so the command checks fail closed
+/// on what follows it instead of silently dropping the remainder.
+pub(crate) fn strip_heredocs_for_security(cmd: &str) -> Cow<'_, str> {
+    let (stripped, all_terminated) = strip_heredocs_inner(cmd);
+    if all_terminated {
+        Cow::Owned(stripped)
+    } else {
+        Cow::Borrowed(cmd)
+    }
+}
+
+fn strip_heredocs_inner(cmd: &str) -> (String, bool) {
     let chars: Vec<char> = cmd.chars().collect();
     let mut out = String::with_capacity(cmd.len());
     let mut quote: Option<char> = None;
@@ -23,12 +40,15 @@ pub(super) fn strip_heredocs(cmd: &str) -> String {
     // ignore leading tabs (`<<-`) and the tag itself.
     let mut pending: VecDeque<(bool, String)> = VecDeque::new();
     let mut i = 0;
+    let mut all_terminated = true;
     while i < chars.len() {
         if !pending.is_empty() && chars[i] == '\n' {
             // Keep the line break so commands after the heredoc stay their own
             // segments and are still counted.
             out.push('\n');
-            i = consume_heredoc_bodies(&chars, i + 1, &mut pending);
+            let (next, terminated) = consume_heredoc_bodies(&chars, i + 1, &mut pending);
+            all_terminated &= terminated;
+            i = next;
             continue;
         }
         let c = chars[i];
@@ -77,7 +97,7 @@ pub(super) fn strip_heredocs(cmd: &str) -> String {
             }
         }
     }
-    out
+    (out, all_terminated)
 }
 
 /// Extract the heredoc delimiter after `<<` (an optional `-`, then a bare or
@@ -105,15 +125,20 @@ fn heredoc_delimiter(chars: &[char], pos: usize) -> (Option<(bool, String)>, usi
         let tag: String = chars[start..k].iter().collect();
         return (tracked_tag(strip_tabs, tag), k + 1);
     }
-    let start = i;
-    let mut k = start;
+    let mut k = i;
+    let mut tag = String::new();
     while k < chars.len()
         && !chars[k].is_whitespace()
         && !matches!(chars[k], '|' | '&' | ';' | '<' | '>')
     {
+        // A backslash quotes the next character of an unquoted delimiter
+        // (`<<\EOF` terminates on a line reading `EOF`).
+        if chars[k] == '\\' && k + 1 < chars.len() {
+            k += 1;
+        }
+        tag.push(chars[k]);
         k += 1;
     }
-    let tag: String = chars[start..k].iter().collect();
     (tracked_tag(strip_tabs, tag), k)
 }
 
@@ -129,18 +154,19 @@ fn tracked_tag(strip_tabs: bool, tag: String) -> Option<(bool, String)> {
 /// newline. `pending` holds the delimiters in opening order; each body runs
 /// until a line equal to its delimiter (`<<-` ignores leading tabs), and an
 /// unterminated body runs to the end of the input. Returns the index of the
-/// first char after all pending bodies.
+/// first char after all pending bodies and whether every delimiter was found.
 fn consume_heredoc_bodies(
     chars: &[char],
     mut i: usize,
     pending: &mut VecDeque<(bool, String)>,
-) -> usize {
+) -> (usize, bool) {
     while let Some((strip_tabs, tag)) = pending.pop_front() {
         if tag.is_empty() {
             // Malformed operator: nothing after it can be a sane command.
-            return chars.len();
+            return (chars.len(), false);
         }
         let mut line = String::new();
+        let mut terminated = false;
         while i < chars.len() {
             let c = chars[i];
             i += 1;
@@ -151,6 +177,7 @@ fn consume_heredoc_bodies(
                     line.as_str()
                 };
                 if candidate.trim_end_matches('\r') == tag {
+                    terminated = true;
                     break;
                 }
                 line.clear();
@@ -160,8 +187,11 @@ fn consume_heredoc_bodies(
         }
         // A delimiter that never arrives leaves i at end-of-input, which is
         // exactly how much a real shell would have swallowed anyway.
+        if !terminated {
+            return (i, false);
+        }
     }
-    i
+    (i, true)
 }
 
 #[cfg(test)]
