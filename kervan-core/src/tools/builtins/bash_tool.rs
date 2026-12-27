@@ -343,7 +343,13 @@ impl Tool for BashTool {
                 let stderr = crate::engine::security::redact_secrets(&raw_stderr);
 
                 let exit_code = status.code().unwrap_or(-1);
-                let is_error = !status.success();
+                // A non-zero exit code is the command's outcome, not a tool
+                // malfunction: `grep` finding nothing (1) or `cargo test`
+                // going red (101) must not move tool-health counters. The
+                // exit code stays in the payload below for the model; only
+                // spawn failures, timeouts, and internal errors (the `Err`
+                // arm) are tool failures.
+                let is_error = false;
 
                 // Include sandbox info in output when sandboxed
                 let stdout = truncate_output(&stdout, output_cap, stdout_capped);

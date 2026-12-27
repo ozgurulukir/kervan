@@ -211,7 +211,7 @@ fn telemetry_events_scrub_planted_secrets_from_all_fields() {
 }
 
 #[test]
-fn aborted_and_blocked_are_excluded_from_tool_usage() {
+fn aborted_blocked_and_refused_are_excluded_from_tool_usage() {
     let dir = tempdir().unwrap();
     let collector = TelemetryCollector::with_path(&dir.path().join("usage.db")).unwrap();
     let call = |kind| ToolCallRecord {
@@ -236,6 +236,7 @@ fn aborted_and_blocked_are_excluded_from_tool_usage() {
                 call(ToolExecutionKind::Normal),
                 call(ToolExecutionKind::Aborted),
                 call(ToolExecutionKind::Blocked),
+                call(ToolExecutionKind::Refused),
             ],
         )
         .unwrap();

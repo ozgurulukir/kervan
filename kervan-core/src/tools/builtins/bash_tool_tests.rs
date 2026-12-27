@@ -200,8 +200,32 @@ async fn test_bash_failing_command() {
         .await
         .unwrap();
 
-    assert!(result.is_error);
+    // A non-zero exit code is the command's outcome, not a tool failure:
+    // is_error stays false for health accounting, and the exit code remains
+    // visible in the payload the model sees.
+    assert!(!result.is_error);
     assert_eq!(result.data.get("exit_code").unwrap().as_i64().unwrap(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_bash_nonzero_exit_codes_are_not_tool_errors() {
+    let tool = BashTool::new();
+    let ctx = make_context();
+    let progress = NoopProgress;
+
+    for code in [1, 2, 101] {
+        let result = tool
+            .call(json!({"command": format!("exit {code}")}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert!(!result.is_error, "exit {code} must not be a tool error");
+        assert_eq!(
+            result.data.get("exit_code").unwrap().as_i64().unwrap(),
+            code,
+            "exit code {code} must stay visible in the output"
+        );
+    }
 }
 
 #[cfg(unix)]

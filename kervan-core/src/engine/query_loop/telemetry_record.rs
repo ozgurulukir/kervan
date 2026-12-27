@@ -25,9 +25,12 @@ pub(super) fn format_tool_failure_reason(output: &serde_json::Value) -> String {
         .collect()
 }
 
-/// Feed one measured tool execution into health. Aborts and health-blocked
-/// refusals describe the turn/health state, not the tool, so they never move
-/// the failure counters (a blocked refusal must not extend its own disable).
+/// Feed one measured tool execution into health. Aborts, health-blocked
+/// refusals, and policy refusals describe the turn/health/guard state, not
+/// the tool, so they never move the failure counters — and record no success
+/// either, since a refusal is not a call outcome (a blocked refusal must not
+/// extend its own disable, and repeated guardrail refusals must not disable
+/// the tool they guard).
 pub(super) fn record_health(
     tracker: &crate::engine::tool_health::ToolHealthTracker,
     result: &crate::tools::executor::ToolExecutionResult,
@@ -37,7 +40,7 @@ pub(super) fn record_health(
     use crate::tools::executor::ToolExecutionKind;
     if matches!(
         result.kind,
-        ToolExecutionKind::Aborted | ToolExecutionKind::Blocked
+        ToolExecutionKind::Aborted | ToolExecutionKind::Blocked | ToolExecutionKind::Refused
     ) {
         return;
     }

@@ -35,8 +35,10 @@ pub fn classify(result: ToolExecutionResult, duration_ms: u64) -> MeasuredToolEx
             owned.as_str()
         }
     };
-    let permission_decision = if result.kind == ToolExecutionKind::Blocked
-        || (result.is_error && text.starts_with("Permission denied:"))
+    let permission_decision = if matches!(
+        result.kind,
+        ToolExecutionKind::Blocked | ToolExecutionKind::Refused
+    ) || (result.is_error && text.starts_with("Permission denied:"))
     {
         "deny"
     } else {
@@ -72,6 +74,37 @@ mod tests {
         assert_eq!(record.kind, ToolExecutionKind::Aborted);
         assert!(!record.timed_out);
         assert!(!record.success);
+    }
+
+    #[test]
+    fn refused_records_deny_and_own_kind() {
+        let result = ToolExecutionResult::refused(
+            "tu".into(),
+            "Shell".into(),
+            json!("Validation error: Command blocked for safety: rm -rf /"),
+        );
+        let record = classify(result, 3).to_record();
+        assert_eq!(record.kind, ToolExecutionKind::Refused);
+        assert_eq!(record.permission_decision, "deny");
+        assert!(!record.success);
+        assert!(!record.is_accounted());
+    }
+
+    #[test]
+    fn nonzero_exit_is_a_success_record_with_exit_code_in_output() {
+        let result = ToolExecutionResult::normal(
+            "tu".into(),
+            "Shell".into(),
+            json!({"exit_code": 101, "output": "1 test failed"}),
+            false,
+        );
+        let measured = classify(result, 9);
+        assert_eq!(measured.result.output["exit_code"], 101);
+        let record = measured.to_record();
+        assert_eq!(record.kind, ToolExecutionKind::Normal);
+        assert!(record.success);
+        assert_eq!(record.permission_decision, "allow");
+        assert!(record.is_accounted());
     }
 
     #[test]

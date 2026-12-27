@@ -126,7 +126,7 @@ mod tests {
             self
         }
 
-        fn with_permission(self, result: ToolPermissionCheckResult) -> Self {
+        pub(super) fn with_permission(self, result: ToolPermissionCheckResult) -> Self {
             *self.permission_result.lock().unwrap() = Some(result);
             self
         }

@@ -22,11 +22,10 @@ pub async fn execute_tool(
     // Step 1: Validate input
     let validation = tool.validate_input(&request.input, context).await;
     if let ValidationResult::Invalid { message, .. } = validation {
-        return ToolExecutionResult::normal(
+        return ToolExecutionResult::refused(
             tool_use_id,
             tool_name,
             Value::String(format!("Validation error: {}", message)),
-            true,
         );
     }
 
@@ -37,11 +36,10 @@ pub async fn execute_tool(
             (!updated_input.is_null()).then_some(updated_input)
         }
         ToolPermissionCheckResult::Deny { message } => {
-            return ToolExecutionResult::normal(
+            return ToolExecutionResult::refused(
                 tool_use_id,
                 tool_name,
                 Value::String(format!("Permission denied: {}", message)),
-                true,
             );
         }
         ToolPermissionCheckResult::Ask {
@@ -63,14 +61,13 @@ pub async fn execute_tool(
                 ));
                 (!updated_input.is_null()).then_some(updated_input)
             } else {
-                return ToolExecutionResult::normal(
+                return ToolExecutionResult::refused(
                     tool_use_id,
                     tool_name.clone(),
                     Value::String(format!(
                         "Permission denied: confirmation required for non-read-only tool '{}' ({}); no permission bridge is attached in direct execution mode — allow the action with a permission rule, or attach a headless bridge via teams.tool_permissions ('inherit' or 'bypass')",
                         tool_name, message
                     )),
-                    true,
                 );
             }
         }
@@ -84,11 +81,10 @@ pub async fn execute_tool(
             if let ValidationResult::Invalid { message, .. } =
                 tool.validate_input(effective, context).await
             {
-                return ToolExecutionResult::normal(
+                return ToolExecutionResult::refused(
                     tool_use_id,
                     tool_name,
                     Value::String(format!("Validation error: {}", message)),
-                    true,
                 );
             }
         }

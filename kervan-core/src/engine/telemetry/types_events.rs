@@ -50,11 +50,13 @@ impl ToolCallRecord {
         }
     }
 
-    /// Turn aborts and health-blocked refusals are not accounted tool work.
+    /// Turn aborts, health-blocked refusals, and policy refusals are not
+    /// accounted tool work. A refused call still rides the turn's
+    /// `tool_calls` row with its own kind, so it stays countable there.
     pub fn is_accounted(&self) -> bool {
         !matches!(
             self.kind,
-            ToolExecutionKind::Aborted | ToolExecutionKind::Blocked
+            ToolExecutionKind::Aborted | ToolExecutionKind::Blocked | ToolExecutionKind::Refused
         )
     }
 }

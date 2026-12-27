@@ -8,7 +8,7 @@ use crate::tools::trait_def::*;
 
 use super::ask::prompt_and_resolve_ask;
 use super::grants::dir_granted;
-use super::result::{call_tool_and_wrap, tool_error_result};
+use super::result::{call_tool_and_wrap, tool_refused_result};
 use super::{PermissionChannels, ToolUseRequest};
 
 pub(super) fn check_read_only_trust_scope(
@@ -36,7 +36,7 @@ pub(super) fn check_read_only_trust_scope(
                 .unwrap_or("")
                 .to_string(),
         ))),
-        None => Err(tool_error_result(
+        None => Err(tool_refused_result(
             request.id.clone(),
             tool_name.to_string(),
             format!(
@@ -172,7 +172,7 @@ pub async fn execute_tool_with_permission(
     if let ValidationResult::Invalid { message, .. } =
         tool.validate_input(&request.input, context).await
     {
-        return tool_error_result(
+        return tool_refused_result(
             tool_use_id,
             tool_name,
             format!("Validation error: {message}"),
@@ -181,7 +181,7 @@ pub async fn execute_tool_with_permission(
 
     let effective_input = match tool.check_permissions(&request.input, context).await {
         ToolPermissionCheckResult::Deny { message } => {
-            return tool_error_result(
+            return tool_refused_result(
                 tool_use_id,
                 tool_name,
                 format!("Permission denied: {message}"),
@@ -204,7 +204,7 @@ pub async fn execute_tool_with_permission(
             if let ValidationResult::Invalid { message, .. } =
                 tool.validate_input(effective, context).await
             {
-                return tool_error_result(
+                return tool_refused_result(
                     tool_use_id,
                     tool_name,
                     format!("Validation error: {message}"),
@@ -260,7 +260,7 @@ pub async fn execute_tool_with_permission(
             emit_skill_script_allowed(skill_script_audit);
             call_tool_and_wrap(tool, effective_request, context, progress).await
         }
-        PermissionResult::Deny { message } => tool_error_result(
+        PermissionResult::Deny { message } => tool_refused_result(
             tool_use_id,
             tool_name,
             format!("Permission denied: {message}"),

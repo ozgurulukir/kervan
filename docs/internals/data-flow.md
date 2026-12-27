@@ -60,6 +60,19 @@ cron/background-task engines that must fail closed. `QueryEngineConfig` and
 `QueryLoopConfig` remain separate structs — the loop config carries per-query
 snapshots (recent messages, budget, expanded tools) the engine config must not.
 
+**Tool-health accounting (#1400):** only genuine tool malfunctions move the
+health failure counters — spawn failures, timeouts, and internal errors reach
+the tracker as `Normal` results with `is_error`. Aborted turns, health-blocked
+dispatches, and policy refusals (`Refused`: input validation, permission
+denies, read-only trust scope, operator decline) record neither a failure nor
+a success, so repeated guardrail refusals cannot degrade or disable the tool
+they guard. A shell command's non-zero exit code is the command's outcome, not
+a malfunction: the shell tool reports success with `exit_code` in the payload
+the model sees. Health records are keyed by canonical tool name, so the
+`bash`/`sh`/`pwsh` aliases and historical `Bash` rows share the `Shell` record
+(including when persisted rows are loaded at boot). Thresholds are unchanged
+(degrade at 3, disable at 6 consecutive failures, 30-minute recovery).
+
 **Grace enforcement + rules snapshot (#1198):** the 100% iteration grace and
 the cost/token budget grace are enforced, not advisory — tool calls in a grace
 response are dropped and the query completes with the grace text. Grace and

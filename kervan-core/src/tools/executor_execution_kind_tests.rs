@@ -4,7 +4,9 @@
 use super::tests::{make_context, make_request, MockProgressSender, MockTool};
 use super::{call_tool_and_wrap, execute_tool};
 use crate::tools::execution_result::ToolExecutionKind;
-use crate::tools::trait_def::{ToolContext, ToolError, ValidationResult};
+use crate::tools::trait_def::{
+    ToolContext, ToolError, ToolPermissionCheckResult, ValidationResult,
+};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -51,7 +53,7 @@ async fn pre_abort_sets_aborted_kind() {
 }
 
 #[tokio::test]
-async fn normal_validation_failure_stays_normal() {
+async fn validation_refusal_is_refused_not_normal() {
     let tool = MockTool::new("BadInput").with_validation(ValidationResult::Invalid {
         message: "bad input".into(),
         code: None,
@@ -62,7 +64,27 @@ async fn normal_validation_failure_stays_normal() {
     let result = execute_tool(&tool, &request, &ctx, &MockProgressSender).await;
 
     assert!(result.is_error);
-    assert_eq!(result.kind, ToolExecutionKind::Normal);
+    assert_eq!(
+        result.kind,
+        ToolExecutionKind::Refused,
+        "a policy refusal before the tool ran must not count as a tool failure"
+    );
+    assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn permission_deny_is_refused_not_normal() {
+    let tool = MockTool::new("Shell").with_permission(ToolPermissionCheckResult::Deny {
+        message: "nope".into(),
+    });
+    let ctx = make_context();
+    let request = make_request("req-deny", "Shell");
+
+    let result = execute_tool(&tool, &request, &ctx, &MockProgressSender).await;
+
+    assert!(result.is_error);
+    assert_eq!(result.kind, ToolExecutionKind::Refused);
+    assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

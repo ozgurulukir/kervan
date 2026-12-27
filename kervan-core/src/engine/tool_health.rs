@@ -71,6 +71,23 @@ impl Clone for ToolHealthTracker {
     }
 }
 
+/// Health rows are keyed by the canonical tool name so shell aliases
+/// (`bash`/`sh`/`pwsh`) and the historical `Bash` row cannot split one
+/// tool's history across records. Non-alias names pass through unchanged.
+fn canonical_health_key(tool_name: &str) -> String {
+    crate::tools::trait_def::canonical_tool_name(tool_name)
+        .map(str::to_string)
+        .unwrap_or_else(|| tool_name.to_string())
+}
+
+fn status_rank(status: &ToolStatus) -> u8 {
+    match status {
+        ToolStatus::Disabled => 2,
+        ToolStatus::Degraded => 1,
+        ToolStatus::Healthy => 0,
+    }
+}
+
 impl ToolHealthTracker {
     pub fn new() -> Self {
         Self {
@@ -83,10 +100,11 @@ impl ToolHealthTracker {
 
     /// Record a successful tool call.
     pub fn record_success(&self, tool_name: &str) {
+        let key = canonical_health_key(tool_name);
         let mut records = self.records.lock().unwrap_or_else(|p| p.into_inner());
         let record = records
-            .entry(tool_name.to_string())
-            .or_insert_with(|| ToolHealthRecord::new(tool_name));
+            .entry(key.clone())
+            .or_insert_with(|| ToolHealthRecord::new(&key));
         record.total_calls += 1;
         record.success_count += 1;
         record.consecutive_failures = 0;
@@ -106,10 +124,11 @@ impl ToolHealthTracker {
     /// is tracked accurately (#799) and scrubbing secrets before storing.
     pub fn record_failure_with_kind(&self, tool_name: &str, reason: &str, timed_out: bool) {
         let scrubbed = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(reason);
+        let key = canonical_health_key(tool_name);
         let mut records = self.records.lock().unwrap_or_else(|p| p.into_inner());
         let record = records
-            .entry(tool_name.to_string())
-            .or_insert_with(|| ToolHealthRecord::new(tool_name));
+            .entry(key.clone())
+            .or_insert_with(|| ToolHealthRecord::new(&key));
         record.total_calls += 1;
         record.failure_count += 1;
         if timed_out {
@@ -141,10 +160,38 @@ impl ToolHealthTracker {
     }
 
     /// Seed the tracker from persisted records on daemon boot (#799).
+    /// Names are canonicalized on the way in, so a historical `Bash` row and
+    /// a `Shell` row persisted by older builds merge into one record instead
+    /// of splitting the tool's history. A record already tracked before this
+    /// load wins untouched (the previous `or_insert` behavior); only rows
+    /// that collide within this batch merge.
     pub fn load_records(&self, persisted: Vec<ToolHealthRecord>) {
         let mut map = self.records.lock().unwrap_or_else(|p| p.into_inner());
-        for rec in persisted {
-            map.entry(rec.tool_name.clone()).or_insert(rec);
+        let mut inserted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for mut rec in persisted {
+            let key = canonical_health_key(&rec.tool_name);
+            rec.tool_name = key.clone();
+            if inserted.contains(&key) {
+                let existing = map.get_mut(&key).expect("inserted key must exist");
+                existing.total_calls += rec.total_calls;
+                existing.success_count += rec.success_count;
+                existing.failure_count += rec.failure_count;
+                existing.timeout_count += rec.timeout_count;
+                existing.consecutive_failures =
+                    existing.consecutive_failures.max(rec.consecutive_failures);
+                existing.recent_failures.extend(rec.recent_failures);
+                if existing.recent_failures.len() > 10 {
+                    let excess = existing.recent_failures.len() - 10;
+                    existing.recent_failures.drain(0..excess);
+                }
+                if status_rank(&rec.status) > status_rank(&existing.status) {
+                    existing.status = rec.status;
+                    existing.last_status_change = rec.last_status_change;
+                }
+            } else if !map.contains_key(&key) {
+                map.insert(key.clone(), rec);
+                inserted.insert(key);
+            }
         }
     }
 
@@ -158,12 +205,13 @@ impl ToolHealthTracker {
         self.records
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(tool_name);
+            .remove(&canonical_health_key(tool_name));
     }
 
     pub fn is_available(&self, tool_name: &str) -> bool {
+        let key = canonical_health_key(tool_name);
         let mut records = self.records.lock().unwrap_or_else(|p| p.into_inner());
-        match records.get_mut(tool_name) {
+        match records.get_mut(&key) {
             Some(record) => {
                 self.maybe_recover(record);
                 record.status != ToolStatus::Disabled
