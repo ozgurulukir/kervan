@@ -72,6 +72,11 @@ async fn test_idempotent_revision_update_updates_decision_without_duplicates() {
 
     let mem_file = root.join("memory.jsonl");
     let mem_store = Arc::new(MemoryStore::load_with_path(mem_file));
+    // Exercise the legacy in-place update path with temporal filtering off.
+    mem_store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
 
     let mut agent = SubAgent::new("agent-architect".to_string(), "RFC Author".to_string());
     agent.output_file = Some("docs/adr/0002-ipc-framing.md".to_string());
@@ -496,6 +501,11 @@ async fn test_cli_rebuilt_provenance_updates_pipeline_decision_without_duplicate
 
     let mem_file = root.join("memory.jsonl");
     let mem_store = Arc::new(MemoryStore::load_with_path(mem_file));
+    // Exercise the legacy in-place update path with temporal filtering off.
+    mem_store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
 
     let mut agent = SubAgent::new("agent-architect".to_string(), "RFC Author".to_string());
     agent.output_file = Some("docs/rfcs/0001-ipc-transport.md".to_string());
@@ -728,6 +738,10 @@ async fn test_temporal_rerun_is_noop_and_changed_decision_supersedes() {
 
     // History survives on disk: the closed predecessor is still there.
     let reloaded = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+    reloaded.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     let all = reloaded.list().await;
     assert_eq!(all.len(), 2);
     let old = all

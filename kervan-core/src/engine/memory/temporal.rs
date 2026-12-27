@@ -7,9 +7,9 @@
 //! neither — and archive/restore flows never touch these fields, so
 //! restoring a superseded entry does not resurrect it as active.
 //!
-//! Read paths gate on `DecayConfig::temporal_enabled` (default false):
-//! while disabled, validity fields are persisted but not enforced and
-//! every read behaves exactly as before these fields existed. The
+//! Read paths gate on `DecayConfig::temporal_enabled` (default true):
+//! set it false and validity fields are persisted but not enforced, so
+//! every read behaves as before these fields existed. The
 //! write-side decisions that close/link entries live in `store_write.rs`
 //! (#1362) and call the pure helpers here under the store's persist
 //! lock (snapshot-rewrite + degraded-refusal discipline).

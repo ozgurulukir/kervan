@@ -546,26 +546,20 @@ async fn eval_group3_temporal_supersede_visibility() {
     assert_eq!(listed_after.len(), 1, "archive leaves v2 active\n{card}");
 }
 
-/// Group 4 — Knowledge update: `assist` keeps exactly one active version,
-/// `manual` (the current default) keeps both, and re-processing an identical
+/// Group 4 — Knowledge update: `assist` (the default) keeps exactly one
+/// active version, `manual` keeps both, and re-processing an identical
 /// deliverable is all no-ops on the second pass.
 #[tokio::test]
 async fn eval_group4_knowledge_update_policy_and_idempotency() {
-    let temporal = DecayConfig {
-        temporal_enabled: true,
-        ..DecayConfig::default()
-    };
+    let temporal = DecayConfig::default();
     assert_eq!(
         temporal.write_policy,
-        MemoryWritePolicy::Manual,
+        MemoryWritePolicy::Assist,
         "current default policy documented"
     );
 
     let (assist_dir, assist) = temp_store();
-    assist.set_decay_config(DecayConfig {
-        write_policy: MemoryWritePolicy::Assist,
-        ..temporal.clone()
-    });
+    assist.set_decay_config(temporal.clone());
     let _a1 = assist
         .add_with_topic(
             "deploy target is staging cluster".to_string(),
@@ -590,7 +584,10 @@ async fn eval_group4_knowledge_update_policy_and_idempotency() {
     let assist_active = assist.list().await.len();
 
     let (_manual_dir, manual) = temp_store();
-    manual.set_decay_config(temporal.clone());
+    manual.set_decay_config(DecayConfig {
+        write_policy: MemoryWritePolicy::Manual,
+        ..temporal.clone()
+    });
     let m1 = manual
         .add_with_topic(
             "deploy target is staging cluster".to_string(),

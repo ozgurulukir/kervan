@@ -219,10 +219,10 @@ async fn append_memory_prompt(
                 Some(text) => append(prompt, text),
                 None => prompt,
             };
-            // Reinforce prompt-shown entries (#1363), gated off by
-            // default, each on the store that holds it: `record_recall`'s
-            // debounce coalesces a burst of turns into one trailing
-            // rewrite, and a degraded store drops the boost.
+            // Reinforce prompt-shown entries (#1363), enabled by default
+            // (`prompt_recall_boost: false` opts out), each on the store
+            // that holds it: `record_recall`'s debounce coalesces a burst
+            // of turns into one trailing rewrite; degraded stores drop it.
             let global_cfg = global.decay_config();
             if global_cfg.prompt_recall_boost {
                 if !merged.global_shown_ids.is_empty() {

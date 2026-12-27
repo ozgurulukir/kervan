@@ -108,16 +108,27 @@ async fn legacy_rows_rewrite_without_extra_keys_when_default() {
 #[tokio::test]
 async fn temporal_fields_round_trip_through_rewrite() {
     let (_dir, store) = temp_store("memory.jsonl");
+    // Keep closed rows visible through the whole-file rewrite.
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     let (mut old, new) = superseded_pair();
     old.valid_from = "2019-06-01T00:00:00+00:00".to_string();
     seed(&store, vec![old.clone(), new.clone()]).await;
 
-    // record_recall persists a whole-file snapshot rewrite.
+    // record_recall persists a whole-file snapshot rewrite. Opt out of
+    // temporal filtering so the closed row survives the rewrite.
+    let off_config = DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    };
     store
-        .record_recall(&["oldentry1".to_string()], &DecayConfig::default())
+        .record_recall(&["oldentry1".to_string()], &off_config)
         .await;
 
     let reloaded = MemoryStore::load_with_path(_dir.path().join("memory.jsonl"));
+    reloaded.set_decay_config(off_config.clone());
     let list = reloaded.list().await;
     let got_old = list
         .iter()
@@ -181,11 +192,17 @@ async fn temporal_disabled_reads_match_pre_temporal_output() {
     let (_dir, store) = temp_store("memory.jsonl");
     let (old, new) = superseded_pair();
     seed(&store, vec![old.clone(), new.clone()]).await;
-    // Default config: temporal_enabled == false.
-    assert!(!DecayConfig::default().temporal_enabled);
+    // Opt out of the new default to exercise the legacy read behavior.
+    let off_config = DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    };
+    assert!(DecayConfig::default().temporal_enabled);
+    assert!(!off_config.temporal_enabled);
+    store.set_decay_config(off_config.clone());
 
     let frag = store
-        .build_prompt_fragment_with(&DecayConfig::default())
+        .build_prompt_fragment_with(&off_config)
         .await
         .expect("fragment");
     assert!(frag.contains("(old)"), "closed entry still shown:\n{frag}");
@@ -199,8 +216,9 @@ async fn temporal_disabled_reads_match_pre_temporal_output() {
     let mut new_plain = new;
     new_plain.supersedes = None;
     seed(&plain, vec![old_plain, new_plain]).await;
+    plain.set_decay_config(off_config.clone());
     let plain_frag = plain
-        .build_prompt_fragment_with(&DecayConfig::default())
+        .build_prompt_fragment_with(&off_config)
         .await
         .expect("fragment");
     assert_eq!(frag, plain_frag);
@@ -223,6 +241,65 @@ async fn temporal_disabled_reads_match_pre_temporal_output() {
         2,
         "listing unchanged while disabled"
     );
+}
+
+#[tokio::test]
+async fn legacy_store_rows_stay_visible_under_new_defaults() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    // Pre-#1361 rows: empty valid_from (absent), no closed windows.
+    let rows = [
+        r#"{"id":"d1","content":"deliverable decision one","category":"decision","created_at":"2026-01-01T00:00:00+00:00","source":"deliverable:artifact:local:proj-agent-doc.md:#2","importance":0.85,"recall_count":0,"last_recalled_at":null,"archived":false}"#,
+        r#"{"id":"i1","content":"incident case one","category":"fact","created_at":"2026-01-01T00:00:00+00:00","source":"incident:db-down","importance":0.85,"recall_count":0,"last_recalled_at":null,"archived":false}"#,
+        r#"{"id":"u1","content":"user fact one","category":"fact","created_at":"2026-01-01T00:00:00+00:00","source":"user","importance":0.5,"recall_count":0,"last_recalled_at":null,"archived":false}"#,
+    ];
+    std::fs::write(&path, format!("{}\n", rows.join("\n"))).unwrap();
+    let store = MemoryStore::load_with_path(path);
+    assert_eq!(
+        store.decay_config(),
+        DecayConfig::default(),
+        "new defaults apply to an existing store"
+    );
+
+    let listed = store.list().await;
+    assert_eq!(listed.len(), 3, "every legacy row stays visible");
+    let frag = store.build_prompt_fragment().await.expect("fragment");
+    for content in [
+        "deliverable decision one",
+        "incident case one",
+        "user fact one",
+    ] {
+        assert!(
+            frag.contains(content),
+            "fragment missing {content:?}:\n{frag}"
+        );
+    }
+    assert_eq!(
+        store.search_scored("one", None, false, 10).await.len(),
+        3,
+        "search sees every legacy row"
+    );
+}
+
+#[tokio::test]
+async fn unparseable_created_at_fails_closed_under_default_temporal_filter() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    // `created_at` is a required string but not format-validated on load,
+    // so a malformed legacy timestamp is reachable and fails closed when
+    // `effective_valid_from` falls back to it.
+    std::fs::write(
+        &path,
+        r#"{"id":"bad","content":"undated legacy fact","category":"fact","created_at":"not-a-timestamp","source":"user","importance":0.5,"recall_count":0,"last_recalled_at":null,"archived":false}"#,
+    )
+    .unwrap();
+    let store = MemoryStore::load_with_path(path);
+    assert!(store.list().await.is_empty(), "malformed timestamp hidden");
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
+    assert_eq!(store.list().await.len(), 1, "opt-out restores visibility");
 }
 
 #[tokio::test]

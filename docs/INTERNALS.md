@@ -36,11 +36,12 @@ The engine internals documentation was reorganized into the [Internals](internal
 ## Memory maintenance cadences
 
 The maintenance section of [Memory Mechanism](internals/memory.md)
-describes both the decay/archive cadence and the opt-in deterministic
-consolidation cadence (`memory.consolidation_interval_hours`), including the
-report-only near-duplicate similarity rule (Jaccard >= 0.9; no merging on
-similarity alone in stage 1). Stage 2 generates idle-time model proposals for
-those clusters (`proposals.rs`, `memory_proposals.jsonl`) and applies them only
+describes both the decay/archive cadence and the default daily deterministic
+consolidation cadence (`memory.consolidation_interval_hours`, default 24; `0`
+disables), including the report-only near-duplicate similarity rule (Jaccard >= 0.9;
+no merging on similarity alone in stage 1). Stage 2 (`memory.proposals`, default
+`true`) generates idle-time model proposals for those clusters (`proposals.rs`,
+`memory_proposals.jsonl`) and applies them only
 after explicit operator approval via `memoryProposalsApprove`; rejection and
 staleness are terminal, with every decision recorded in `memory_audit.jsonl`.
 

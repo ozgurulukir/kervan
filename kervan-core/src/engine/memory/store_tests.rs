@@ -168,6 +168,10 @@ async fn read_file_dedup_keeps_successor_of_closed_or_archived_duplicate() {
     )
     .unwrap();
     let store = MemoryStore::load_with_path(path);
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     let list = store.list().await;
     let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, vec!["c1", "c2", "a1", "a2"]);

@@ -47,7 +47,14 @@ fn store_with(path: PathBuf, entries: &[MemoryEntry]) -> Arc<MemoryStore> {
         .join("\n")
         + "\n";
     std::fs::write(&path, &body).unwrap();
-    Arc::new(MemoryStore::load_with_path(path))
+    let store = Arc::new(MemoryStore::load_with_path(path));
+    // These assertions inspect closed rows through `list()`, so opt out of
+    // the default temporal filtering.
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
+    store
 }
 
 fn bytes(path: &Path) -> Vec<u8> {
@@ -78,7 +85,7 @@ fn multi_active_topic_fixture() -> Vec<MemoryEntry> {
 }
 
 #[tokio::test]
-async fn disabled_by_default_leaves_store_byte_identical() {
+async fn disabled_via_zero_interval_leaves_store_byte_identical() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory.jsonl");
     let now = chrono::Utc::now().to_rfc3339();
@@ -107,6 +114,7 @@ async fn disabled_by_default_leaves_store_byte_identical() {
     ));
     let config = DecayConfig {
         decay_rate: 1.0,
+        consolidation_interval_hours: 0,
         ..DecayConfig::default()
     };
     let scheduler = MemoryCleanupScheduler::new(Arc::clone(&store), archive, config);
@@ -149,6 +157,10 @@ async fn identical_duplicates_compact_to_one_active_and_second_pass_is_noop() {
     // Load-time exact-content dedup drops duplicate visible rows, so seed the
     // in-memory duplicate actives directly (as a concurrent append could).
     let store = Arc::new(MemoryStore::load_with_path(path.clone()));
+    store.set_decay_config(DecayConfig {
+        temporal_enabled: false,
+        ..DecayConfig::default()
+    });
     for e in &entries {
         store.seed_for_tests(e.clone()).await;
     }
@@ -171,6 +183,7 @@ async fn identical_duplicates_compact_to_one_active_and_second_pass_is_noop() {
     }
     // Persisted state matches in-memory state on reload, and stays a no-op.
     let reloaded = MemoryStore::load_with_path(path.clone());
+    reloaded.set_decay_config(store.decay_config());
     assert_eq!(reloaded.list().await.len(), 3);
     assert!(consolidate_store(&reloaded).await.unwrap().is_noop());
 
@@ -360,6 +373,7 @@ async fn project_store_in_registry_gets_consolidated() {
     let config = DecayConfig {
         decay_rate: 1.0,
         consolidation_interval_hours: 1,
+        temporal_enabled: false,
         ..DecayConfig::default()
     };
     let default_store = Arc::new(MemoryStore::load_with_path(default_path.clone()));
@@ -386,6 +400,7 @@ async fn project_store_in_registry_gets_consolidated() {
         let list = store.list().await;
         assert_eq!(list.iter().filter(|e| e.valid_until.is_none()).count(), 1);
         let on_disk = MemoryStore::load_with_path(path.clone());
+        on_disk.set_decay_config(store.decay_config());
         assert_eq!(
             on_disk
                 .list()
@@ -411,8 +426,14 @@ async fn consolidation_due_respects_disabled_and_live_config_reload() {
     let archive = Arc::new(MemoryArchive::load_with_path(
         dir.path().join("archive.jsonl"),
     ));
-    let scheduler =
-        MemoryCleanupScheduler::new(Arc::clone(&store), archive, DecayConfig::default());
+    let scheduler = MemoryCleanupScheduler::new(
+        Arc::clone(&store),
+        archive,
+        DecayConfig {
+            consolidation_interval_hours: 0,
+            ..DecayConfig::default()
+        },
+    );
 
     assert!(!scheduler.is_consolidation_due().await);
     scheduler.update_config(DecayConfig {

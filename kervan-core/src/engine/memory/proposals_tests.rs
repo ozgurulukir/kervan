@@ -565,3 +565,113 @@ async fn close_and_rewrite_proposals_apply_without_partial_writes() {
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
 }
+
+/// Two open actives under one topic so deterministic consolidation has work
+/// to do even when stage 2 is gated off.
+fn multi_active_topic_fixture() -> Vec<MemoryEntry> {
+    vec![
+        entry(
+            "d1",
+            "fact version one",
+            MemoryCategory::Fact,
+            Some("topic:a"),
+        ),
+        entry(
+            "d2",
+            "fact version two",
+            MemoryCategory::Fact,
+            Some("topic:a"),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn proposals_false_skips_only_stage2_and_live_reload_enables_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = store_with(path, &multi_active_topic_fixture());
+    let archive = Arc::new(MemoryArchive::load_with_path(
+        dir.path().join("memory_archive.jsonl"),
+    ));
+    let config = DecayConfig {
+        consolidation_interval_hours: 6,
+        proposals: false,
+        ..DecayConfig::default()
+    };
+    let model = StubModel::merge(MERGE_RESPONSE);
+    let scheduler = MemoryCleanupScheduler::new(Arc::clone(&store), archive, config.clone())
+        .with_proposal_runner(Arc::new(ProposalRunner::new(
+            model.clone(),
+            "cheap".into(),
+            5,
+            Arc::new(Gate(true)),
+        )));
+
+    assert!(scheduler.is_consolidation_due().await);
+    let summary = scheduler.run_consolidation().await;
+    assert_eq!(
+        summary.entries_closed, 1,
+        "deterministic stage 1 still runs"
+    );
+    assert_eq!(model.calls(), 0, "stage 2 skipped when proposals is false");
+    assert!(!dir.path().join(PROPOSALS_FILE).exists());
+
+    // `/config reload` flips proposals on without recreating the scheduler.
+    // Seed fresh near-duplicates with distinct ids so stage 1 leaves them
+    // active for stage 2 to propose on.
+    // Topicless near-duplicates survive stage 1 (which only compacts
+    // same-topic actives) and give stage 2 a cluster to propose on.
+    store
+        .seed_for_tests(entry(
+            "n1",
+            "deploy pipeline uses cargo build then install binary",
+            MemoryCategory::Fact,
+            None,
+        ))
+        .await;
+    store
+        .seed_for_tests(entry(
+            "n2",
+            "deploy pipeline uses cargo build then install binary",
+            MemoryCategory::Fact,
+            None,
+        ))
+        .await;
+    scheduler.update_config(DecayConfig {
+        proposals: true,
+        ..config
+    });
+    scheduler.run_consolidation().await;
+    assert_eq!(model.calls(), 1, "stage 2 enabled by live config reload");
+    assert!(dir.path().join(PROPOSALS_FILE).exists());
+}
+
+#[tokio::test]
+async fn consolidation_interval_zero_skips_both_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = store_with(path.clone(), &multi_active_topic_fixture());
+    let archive = Arc::new(MemoryArchive::load_with_path(
+        dir.path().join("memory_archive.jsonl"),
+    ));
+    let config = DecayConfig {
+        consolidation_interval_hours: 0,
+        proposals: true,
+        ..DecayConfig::default()
+    };
+    let model = StubModel::merge(MERGE_RESPONSE);
+    let scheduler =
+        MemoryCleanupScheduler::new(store, archive, config).with_proposal_runner(Arc::new(
+            ProposalRunner::new(model.clone(), "cheap".into(), 5, Arc::new(Gate(true))),
+        ));
+
+    assert!(!scheduler.is_consolidation_due().await);
+    scheduler.run_cleanup().await;
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !after.contains("valid_until"),
+        "deterministic stage 1 skipped:\n{after}"
+    );
+    assert_eq!(model.calls(), 0, "stage 2 skipped");
+    assert!(!dir.path().join(PROPOSALS_FILE).exists());
+}

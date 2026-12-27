@@ -65,7 +65,7 @@ fn supersede_allowed_matrix() {
 }
 
 #[test]
-fn write_policy_serializes_lowercase_with_manual_default() {
+fn write_policy_serializes_lowercase_with_assist_default() {
     assert_eq!(
         serde_json::to_string(&MemoryWritePolicy::Manual).unwrap(),
         "\"manual\""
@@ -78,12 +78,12 @@ fn write_policy_serializes_lowercase_with_manual_default() {
         serde_json::from_str::<MemoryWritePolicy>("\"assist\"").unwrap(),
         MemoryWritePolicy::Assist
     );
-    assert_eq!(MemoryWritePolicy::default(), MemoryWritePolicy::Manual);
+    assert_eq!(MemoryWritePolicy::default(), MemoryWritePolicy::Assist);
     let config: crate::engine::memory::DecayConfig = serde_json::from_str("{}").unwrap();
-    assert_eq!(config.write_policy, MemoryWritePolicy::Manual);
-    let config: crate::engine::memory::DecayConfig =
-        serde_json::from_str(r#"{"write_policy":"assist"}"#).unwrap();
     assert_eq!(config.write_policy, MemoryWritePolicy::Assist);
+    let config: crate::engine::memory::DecayConfig =
+        serde_json::from_str(r#"{"write_policy":"manual"}"#).unwrap();
+    assert_eq!(config.write_policy, MemoryWritePolicy::Manual);
 }
 
 #[test]

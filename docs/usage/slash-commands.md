@@ -46,17 +46,18 @@
 > `MemoryTool` and the `memoryAdd` IPC additionally accept an optional
 > `topic_key` (e.g. `user:model-provider`): re-saving the same topic and
 > category with identical content is a no-op, and with changed content it
-> appends a new version — under `memory.write_policy=assist` with
-> `memory.temporal_enabled` on, the previous version is superseded
-> (closed) instead of sitting beside the new one. Deliverable decisions
-> and incidents always key by topic this way. Every write outcome is
+> appends a new version — under the default `memory.write_policy=assist` with
+> `memory.temporal_enabled` on (set `write_policy=manual` to opt out), the
+> previous version is superseded (closed) instead of sitting beside the new one.
+> Deliverable decisions and incidents always key by topic this way. Every write outcome is
 > recorded in `memory_audit.jsonl` beside `memory.jsonl`.
 
 > **Experience category**: memories also accept `experience` (`exp` alias) —
 > distilled lessons from recorded trajectories. `/memory list [category]`
 > filters by `fact`, `preference`, `decision`, or `experience`, and
 > `/memory add [category] <text>` accepts all four. Experience entries are
-> distilled automatically when `memory.experience_distillation` is on; the
+> distilled automatically by default (`memory.experience_distillation: true`,
+> set `false` to opt out); the
 > model never has to write them through `MemoryTool`. They compete within the
 > shared prompt fragment budget under a `## Experience` group
 > (`### Experience` in the project section). See
@@ -76,7 +77,8 @@
 > `memory.jsonl`. See [Memory Mechanism](../internals/memory.md).
 
 > **Consolidation proposals (`/memory proposals`, `/memory approve <id>`, `/memory reject <id>`)**:
-> when `memory.consolidation_interval_hours` is on and every live session is idle
+> when `memory.consolidation_interval_hours` is non-zero (default 24) and
+> `memory.proposals` is `true` (the default) and every live session is idle
 > (`turn_busy=false`, at least one session), a cheap model may propose `merge`,
 > `close`, or `rewrite` actions for near-duplicate clusters. Proposals land as
 > append-only lines in `memory_proposals.jsonl` beside `memory.jsonl` and are

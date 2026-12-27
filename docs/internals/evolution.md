@@ -55,15 +55,15 @@ Every user interaction
     └── Every 15 tasks → write pending_eval.json (one-shot nudge)
 ```
 
-**Experience distillation (#1364):** off by default
-(`memory.experience_distillation: false`). When on,
+**Experience distillation (#1364):** on by default
+(`memory.experience_distillation: true`; set `false` to opt out). When on,
 `engine/evolution/distill.rs` distills terminal trajectories into `Experience`
 memory entries via one cheap-model call behind a single-flight gate, never
 blocking trajectory recording. The lesson passes `validate_memory_content` and
 is written under `topic_key="exp:<sha256(normalized title)>"` with
 `source="evolution:<trajectory_id>"` and `importance=0.7`, so re-distilling the
 same lesson no-ops and a revised lesson supersedes under
-`memory.write_policy=assist` with `memory.temporal_enabled` on. See
+the default `memory.write_policy=assist` with `memory.temporal_enabled` on. See
 [Memory Mechanism](memory.md#experience-distillation-from-trajectories-engineevolutiondistillrs-1364).
 
 **Session close** (`on_session_close`) — pure Rust, no LLM call:

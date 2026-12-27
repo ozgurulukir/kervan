@@ -55,6 +55,8 @@ fn small_budget_config() -> DecayConfig {
     DecayConfig {
         prompt_char_budget: 400,
         relevant_prefetch: true,
+        endpoint_repeat: false,
+        prompt_recall_boost: false,
         ..DecayConfig::default()
     }
 }
@@ -155,9 +157,10 @@ async fn endpoint_repeat_repeats_top_shown_entry_once_at_fragment_end() {
         fragment.text
     );
 
-    // Default off: the same entry renders exactly once.
+    // Opt out: the same entry renders exactly once.
     store.set_decay_config(DecayConfig {
         prompt_char_budget: 6000,
+        endpoint_repeat: false,
         ..DecayConfig::default()
     });
     let memory = store
@@ -475,4 +478,65 @@ async fn prefetch_renders_without_fragment_when_budget_excludes_all() {
         "prefetch-only prompt text is just the prefetch block"
     );
     assert_eq!(memory.shown_ids, vec!["pg-target".to_string()]);
+}
+
+/// Default config alone renders both the relevant-prefetch block and the
+/// endpoint repeat (#1414): no explicit opt-in flag is needed.
+#[tokio::test]
+async fn default_config_renders_prefetch_and_endpoint_repeat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.jsonl");
+    let filler_suffix = "alpha beta gamma delta epsilon zeta ".repeat(10);
+    let mut entries: Vec<MemoryEntry> = (0..20)
+        .map(|i| {
+            entry(
+                &format!("filler{i:02}"),
+                &format!("filler record {i:02} {filler_suffix}"),
+                0.9,
+            )
+        })
+        .collect();
+    entries.push(entry(
+        "pg-target",
+        "Postgres port is 5433 on the staging cluster",
+        0.1,
+    ));
+    let body = entries
+        .iter()
+        .map(|e| serde_json::to_string(e).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, format!("{body}\n")).expect("seed memory file");
+    let store = MemoryStore::load_with_path(path.clone());
+    let config = store.decay_config();
+    assert!(
+        config.relevant_prefetch && config.endpoint_repeat,
+        "prompt shaping is enabled by default"
+    );
+
+    let before = std::fs::read(&path).expect("seeded file");
+    let memory = store
+        .build_prompt_memory(Some("postgres port"))
+        .await
+        .expect("prompt memory");
+    let prefetch = memory.prefetch.as_ref().expect("default prefetch block");
+    assert_eq!(prefetch.shown_ids, vec!["pg-target".to_string()]);
+    assert!(prefetch.text.contains("Postgres port is 5433"));
+    let fragment = memory.fragment.as_ref().expect("fragment");
+    let top = format!("- filler record 00 {filler_suffix}");
+    assert_eq!(
+        fragment.text.matches(&top).count(),
+        2,
+        "top shown entry repeated once at fragment end: {}",
+        fragment.text
+    );
+    assert!(
+        fragment.text.trim_end().ends_with(top.trim_end()),
+        "repeat closes the fragment"
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("memory file"),
+        before,
+        "build_prompt_memory itself must not write"
+    );
 }

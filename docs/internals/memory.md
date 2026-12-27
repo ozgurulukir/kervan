@@ -15,14 +15,14 @@ Kervan has two complementary memory layers: **Long-Term Memory** (cross-session 
 
 ### Long-Term Memory (`memory.jsonl`)
 
-| Aspect         | Detail                                                                                                                                                                                                                                              |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                        |
-| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z), `experience` (distilled lesson from a recorded trajectory)                                                                                                       |
-| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                          |
-| **Injection**  | Stores loaded at daemon startup; the merged global+project fragment is re-rendered per query (`append_memory_prompt`, #1367) and appended to the system prompt                                                                                      |
-| **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, when `memory.prompt_recall_boost` is on, prompt-shown entries |
-| **Management** | `/memory add`, `/memory list [category]`, `/memory delete`, `/memory clear`, `/memory reload`                                                                                                                                                       |
+| Aspect         | Detail                                                                                                                                                                                                                                                                        |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`)                                                                                                                                                                                  |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z), `experience` (distilled lesson from a recorded trajectory)                                                                                                                                 |
+| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                                                                                                                                                                                                    |
+| **Injection**  | Stores loaded at daemon startup; the merged global+project fragment is re-rendered per query (`append_memory_prompt`, #1367) and appended to the system prompt                                                                                                                |
+| **Recall**     | `MemorySearch` tool — keyword search over the store, strictly read-only: searching never boosts or otherwise mutates memory (#1194); recall boosts come from unified-search hits and, by default, prompt-shown entries (`memory.prompt_recall_boost`, set `false` to opt out) |
+| **Management** | `/memory add`, `/memory list [category]`, `/memory delete`, `/memory clear`, `/memory reload`                                                                                                                                                                                 |
 
 When the daemon starts, `MemoryStore::load()` reads the global
 `~/.kervan/memory.jsonl`, and the prompt fragment becomes part of the
@@ -69,7 +69,7 @@ already shown in the owning store's fragment. Prompt-shown
 reinforcement boosts each shown entry on the store that holds it.
 Registry folding is unchanged: a cwd without `.kervan/` — or one whose
 project file _is_ the global file — takes the single-store path and
-renders byte-identically to before. Only the session's own cwd project
+renders identically to the global-only fragment. Only the session's own cwd project
 merges with global; other workspaces' memory is never pulled in.
 
 **Bounded prompt fragment:** the fragment does NOT dump the whole store.
@@ -79,9 +79,8 @@ rendered within a character budget (`memory.prompt_char_budget`, default
 and when entries don't fit, a trailing note points the model at the
 `MemorySearch` tool. Exact-content duplicates are dropped at load time.
 
-**Prompt-shown reinforcement & query prefetch (#1363):** three opt-in
-read-path behaviours, all default `false` so a default prompt is
-byte-identical to before and building it writes nothing — prompt assembly
+**Prompt-shown reinforcement & query prefetch (#1363):** three enabled-by-default
+read-path behaviours, each with an opt-out `false` knob — prompt assembly
 lives in `engine/memory/prompt_memory.rs` and is reached once per query
 from `QueryLoopConfig::from_engine`, so team sub-agent engines built from
 the kit inherit the same behaviour with no separate code path.
@@ -113,14 +112,14 @@ canonical order (`## Facts`, `## Preferences`, `## Decisions`, then
 `## Experience` — nested one level deeper as `### …` in the project
 section), all competing within the one shared budget with no separate
 Experience allowance. Active-only filtering applies to both
-blocks: with `memory.temporal_enabled` on, superseded entries never
+blocks: with `memory.temporal_enabled` on (the default), superseded entries never
 surface in the fragment or the prefetch. `MemorySearch` stays strictly
 read-only throughout — searching never boosts, archives, or otherwise
 changes stored memories (#1194).
 
-**Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `false`): while disabled, the prompt fragment, `MemorySearch`, and listings behave byte-identically to before these fields existed; when enabled, they hide entries whose validity window has closed (or not yet opened) and show only entries with an open window. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
+**Bi-temporal validity (supersede chains):** each entry also carries `topic_key`, `valid_from`, `valid_until`, `supersedes`, and `superseded_by` — all `#[serde(default)]`, so pre-existing `memory.jsonl` rows load unchanged. On load, a missing `topic_key` is derived in memory from structured `source` prefixes (`deliverable:<urn>` with any `:#<n>` sub-index stripped, `incident:<key>` verbatim); `auto`/`user` sources stay topicless, and the file is not rewritten on load. Validity is **orthogonal to `archived`**: an entry can be superseded, archived, both, or neither, and archive/restore never clear or set validity fields — restoring a superseded entry does not resurrect it as active. Read-side enforcement is gated by `memory.temporal_enabled` (default `true`): when enabled, the prompt fragment, `MemorySearch`, and listings hide entries whose validity window has closed (or not yet opened) and show only entries with an open window; set it `false` to persist validity fields without enforcing them, so reads show every unarchived row as before these fields existed. Legacy rows with empty `valid_from` fall back to `created_at` and stay visible; unparseable timestamps fail closed. The pure helpers (`derive_topic_key`, `is_active`, `apply_supersede`) live in `engine/memory/temporal.rs`; mutations that close/link entries belong under the store's existing persist-lock + snapshot-rewrite discipline and refuse on a degraded store.
 
-**Topic-keyed writes (dedup, supersede, audit):** writes are keyed by `(topic_key, category)` within a store. A write with no topic keeps the legacy behavior (append, exact-content dedup only). With a topic, identical active content is a no-op (`created: false`); changed content either supersedes — the previous active entry is closed (`valid_until` set, `superseded_by` linked) and the new entry links back via `supersedes`, published by one whole-file rewrite with snapshot rollback so a failure leaves old-active or new-active, never both — or, under `memory.write_policy=manual` (default), appends alongside the previous version, which stays active. `assist` enables supersede for model/operator writes (`MemoryTool`, `memoryAdd` IPC) and degrades to `manual` while `temporal_enabled` is off (logged once per store). Structured sources always use topic semantics subject to the same temporal gate: deliverable decisions key on their full provenance source including the `:#<n>` sub-index (so sibling decisions never supersede each other; the candidate scan also matches legacy rows by exact source), and incidents key on `incident:<dedup_key>`. With `temporal_enabled` off, structured writes keep the legacy in-place update — one visible entry, no history. A topic-carrying write refuses on a degraded store (a dedup/supersede promise must never degrade to a blind append); topicless appends keep the degraded exemption below. The topic key itself is validated before persistence (the same security scan as content, plus a 512-char cap and a control-character ban; a rejected topic is audited with no topic recorded). Load-time exact-content dedup is validity-aware: only a duplicate of a _visible_ (unarchived, open-window) row is dropped, so a revert to earlier content (A→B→A) keeps its successor across reloads instead of losing it to the closed first version. Extractor-side rejections take the same store path, so they land in the audit trail as `rejected` too. Every outcome (`created`, `noop`, `superseded`, `updated` for the legacy in-place path, `rejected`) is appended to `memory_audit.jsonl` beside `memory.jsonl` with entry id, topic, source, category and timestamp — never raw content — under a dedicated mutex; an audit failure is logged and never fails the memory write. The write paths live in `engine/memory/store_write.rs` (model/operator writes) and `engine/memory/store_upsert.rs` (structured upserts), with the policy helpers in `engine/memory/write.rs` and the audit trail in `engine/memory/audit.rs`.
+**Topic-keyed writes (dedup, supersede, audit):** writes are keyed by `(topic_key, category)` within a store. A write with no topic keeps the legacy behavior (append, exact-content dedup only). With a topic, identical active content is a no-op (`created: false`); changed content either supersedes — the previous active entry is closed (`valid_until` set, `superseded_by` linked) and the new entry links back via `supersedes`, published by one whole-file rewrite with snapshot rollback so a failure leaves old-active or new-active, never both — or, under `memory.write_policy=manual`, appends alongside the previous version, which stays active. `assist` (the default) enables supersede for model/operator writes (`MemoryTool`, `memoryAdd` IPC) and degrades to `manual` while `temporal_enabled` is off (logged once per store). Structured sources always use topic semantics subject to the same temporal gate: deliverable decisions key on their full provenance source including the `:#<n>` sub-index (so sibling decisions never supersede each other; the candidate scan also matches legacy rows by exact source), and incidents key on `incident:<dedup_key>`. With `temporal_enabled` off, structured writes keep the legacy in-place update — one visible entry, no history. A topic-carrying write refuses on a degraded store (a dedup/supersede promise must never degrade to a blind append); topicless appends keep the degraded exemption below. The topic key itself is validated before persistence (the same security scan as content, plus a 512-char cap and a control-character ban; a rejected topic is audited with no topic recorded). Load-time exact-content dedup is validity-aware: only a duplicate of a _visible_ (unarchived, open-window) row is dropped, so a revert to earlier content (A→B→A) keeps its successor across reloads instead of losing it to the closed first version. Extractor-side rejections take the same store path, so they land in the audit trail as `rejected` too. Every outcome (`created`, `noop`, `superseded`, `updated` for the legacy in-place path, `rejected`) is appended to `memory_audit.jsonl` beside `memory.jsonl` with entry id, topic, source, category and timestamp — never raw content — under a dedicated mutex; an audit failure is logged and never fails the memory write. The write paths live in `engine/memory/store_write.rs` (model/operator writes) and `engine/memory/store_upsert.rs` (structured upserts), with the policy helpers in `engine/memory/write.rs` and the audit trail in `engine/memory/audit.rs`.
 
 **Degraded loads refuse to rewrite:** a non-`NotFound` read error
 (`EACCES`, `EISDIR`, a corrupt mount) does not yield a silently-empty store. The
@@ -211,11 +210,11 @@ independent, deterministic cadences over the same registry-wide store set
 1. **Decay/archive cadence** (`memory.cleanup_interval_hours`, default 24):
    applies fractional decay and archives low-importance entries, then cleans
    the archive. Unchanged by consolidation.
-2. **Consolidation cadence** (`memory.consolidation_interval_hours`, `0` or
-   absent = disabled by default): due-check mirrors `is_cleanup_due` against a
-   separate `last_consolidation_run` timestamp and reads live config, so a
-   config reload takes effect without a restart. With the gate off, no
-   consolidation code runs and existing stores stay byte-identical. When on,
+2. **Consolidation cadence** (`memory.consolidation_interval_hours`, default
+   `24`, mirroring `cleanup_interval_hours`): due-check mirrors `is_cleanup_due`
+   against a separate `last_consolidation_run` timestamp and reads live config,
+   so a config reload takes effect without a restart. Set it to `0` to disable
+   both consolidation stages. When on,
    the pass makes **no model calls** and never changes entry content:
    - **Duplicate-topic compaction:** multiple active entries under one
      `(topic_key, category)` with identical content keep the newest active
@@ -241,8 +240,9 @@ links repaired, clusters found) with no raw memory content.
 
 #### Two-Stage Consolidation: Idle Proposals & Operator Approval (`proposals.rs`, #1369)
 
-Stage two shares the `memory.consolidation_interval_hours` cadence and adds an
-**idle gate** via `SessionRegistryIdleGate`: generation runs only when at least
+Stage two shares the `memory.consolidation_interval_hours` cadence, has its own
+opt-out key `memory.proposals` (default `true`; `false` skips only stage 2), and
+adds an **idle gate** via `SessionRegistryIdleGate`: generation runs only when at least
 one live session exists and every session reports `turn_busy=false` (the same
 submitter-lock signal `kervan sessions` exposes). When any session is busy, the
 stage skips silently — no model call, no proposal, no notification.
@@ -313,7 +313,7 @@ stripped), `incident:<key>`, and `evolution:<id>` — matching the #1361
 `topic_key` derived on load; an explicit `topic_key` can only confirm the same
 provenance. Unstructured `auto` / `user` sources and explicit non-provenance or
 conflicting topic keys have no link key, so they never gain bonuses. Neighbours
-must be temporally active even when `memory.temporal_enabled` is off: a closed
+must be temporally active even when `memory.temporal_enabled` is set `false`: a closed
 version can appear only as a keyword hit, never via expansion. Hits always
 outrank neighbours after the single re-sort, so expansion lets siblings cross
 the result cutoff without displacing
@@ -329,8 +329,9 @@ fact dedup or supersede instead of accumulating.
 
 ### Experience Distillation from Trajectories (`engine/evolution/distill.rs`, #1364)
 
-When `memory.experience_distillation` is enabled (default `false`), terminal
-recorded trajectories (`Completed` and `Error`) are distilled into `Experience`
+When `memory.experience_distillation` is enabled (default `true`; set `false`
+to opt out), terminal recorded trajectories (`Completed` and `Error`) are
+distilled into `Experience`
 memory entries so later sessions benefit from earlier attempts without
 re-deriving them. Experience entries are **distilled by the evolution hook,
 never model-tool-required** — `MemoryTool` accepts the category for manual
@@ -351,9 +352,10 @@ A parsed lesson is written through `MemoryStore::add_with_topic` with
 therefore passes `validate_memory_content` like every other write path and
 reuses #1362 dedup/supersede semantics: re-distilling the same lesson is a
 no-op, and a revised lesson under the same title supersedes the previous
-version when `memory.write_policy=assist` with `memory.temporal_enabled` on
-(appends alongside otherwise). `memory.experience_distillation` is a
-`memory.*` key propagated to live stores on `/config reload`, so off means
+version under the default `memory.write_policy=assist` with
+`memory.temporal_enabled` on (appends alongside otherwise).
+`memory.experience_distillation` is a
+`memory.*` key propagated to live stores on `/config reload`, so set `false` for
 zero model calls and zero writes from distillation.
 
 ### Auto-Decision Extraction from Deliverables (`extractor.rs`)

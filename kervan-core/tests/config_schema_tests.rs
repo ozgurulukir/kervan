@@ -85,6 +85,7 @@ async fn test_schema_typing_full_roundtrip() {
         endpoint_repeat: false,
         experience_distillation: false,
         consolidation_interval_hours: 0,
+        proposals: false,
     };
 
     let gateways_cfg = GatewaysConfig {
@@ -246,6 +247,11 @@ async fn test_legacy_config_missing_sections_gets_defaults() {
     assert_eq!(loaded.memory.prompt_char_budget, 6000);
     assert!(loaded.memory.decision_extraction.enabled);
     assert_eq!(loaded.memory.decision_extraction.min_importance, 0.85);
+    assert_eq!(loaded.memory, DecayConfig::default());
+    assert!(loaded.memory.temporal_enabled);
+    assert_eq!(loaded.memory.write_policy.as_str(), "assist");
+    assert_eq!(loaded.memory.consolidation_interval_hours, 24);
+    assert!(loaded.memory.proposals);
     assert_eq!(loaded.teams.max_team_duration_secs, Some(1800));
     assert_eq!(loaded.catalog.debounce_ms, 300);
     assert_eq!(loaded.catalog.max_lag, 10_000);
@@ -253,6 +259,37 @@ async fn test_legacy_config_missing_sections_gets_defaults() {
     assert_eq!(loaded.search.brave_api_key, None);
     assert_eq!(loaded.image.api_key, None);
     assert_eq!(loaded.permissions, None);
+}
+
+#[tokio::test]
+async fn test_memory_wave_defaults_for_absent_and_empty_sections() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    for (label, json) in [
+        (
+            "absent memory key",
+            r#"{"model": "claude-sonnet-4-20250514"}"#,
+        ),
+        ("empty memory block", r#"{"memory": {}}"#),
+    ] {
+        std::fs::write(&config_path, json).unwrap();
+        let loaded = load_config_from(&config_path);
+        assert_eq!(loaded.memory, DecayConfig::default(), "{label}");
+        assert!(loaded.memory.temporal_enabled, "{label}");
+        assert_eq!(loaded.memory.write_policy.as_str(), "assist", "{label}");
+        assert!(loaded.memory.prompt_recall_boost, "{label}");
+        assert!(loaded.memory.relevant_prefetch, "{label}");
+        assert!(loaded.memory.endpoint_repeat, "{label}");
+        assert!(loaded.memory.experience_distillation, "{label}");
+        assert_eq!(loaded.memory.consolidation_interval_hours, 24, "{label}");
+        assert!(loaded.memory.proposals, "{label}");
+    }
+
+    std::fs::write(&config_path, r#"{"memory": {"proposals": false}}"#).unwrap();
+    let loaded = load_config_from(&config_path);
+    assert!(!loaded.memory.proposals);
+    assert_eq!(loaded.memory.consolidation_interval_hours, 24);
 }
 
 #[tokio::test]
@@ -347,6 +384,7 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         endpoint_repeat: false,
         experience_distillation: false,
         consolidation_interval_hours: 0,
+        proposals: false,
     };
     store.set_decay_config(custom_decay.clone());
 
