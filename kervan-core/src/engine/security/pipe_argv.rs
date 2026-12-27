@@ -6,6 +6,10 @@
 
 use super::INTERPRETER_NAMES;
 
+/// Paths that make an interpreter read its program from stdin even when the
+/// token sits in script-path position.
+const STDIN_PATHS: &[&str] = &["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
+
 /// Known argv shapes for one interpreter family.
 struct InterpreterSpec {
     /// Flags whose value is program text (`-c`, `-e`, `--eval`).
@@ -123,7 +127,7 @@ fn program_in_argv(spec: &InterpreterSpec, args: &[String]) -> bool {
         if arg == "-" || spec.stdin_flags.contains(&arg) {
             return false;
         }
-        if let Some(payload) = eval_payload(spec, arg, args.get(i + 1)) {
+        if let Some((payload, _)) = eval_payload_in_spec(spec, arg, args.get(i + 1)) {
             let payload = payload.trim();
             return !payload.is_empty() && payload != "-";
         }
@@ -151,26 +155,94 @@ fn program_in_argv(spec: &InterpreterSpec, args: &[String]) -> bool {
 }
 
 fn is_script_path(arg: &str) -> bool {
-    !arg.is_empty() && arg != "-" && !arg.starts_with('-')
+    !arg.is_empty() && arg != "-" && !arg.starts_with('-') && !is_stdin_path(arg)
 }
 
-/// If `arg` is an eval flag, return its program text (separated or attached).
-fn eval_payload<'a>(
+/// Lexically normalize a path the way the kernel would resolve it, so aliases
+/// like `/dev/../dev/stdin` cannot slip past the stdin check.
+fn is_stdin_path(arg: &str) -> bool {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in arg.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let normalized = format!("/{}", parts.join("/"));
+    STDIN_PATHS.contains(&normalized.as_str())
+}
+
+/// Whether an eval flag's payload was the next token or glued onto the flag.
+enum EvalPayloadForm {
+    Separated,
+    Attached,
+}
+
+/// Program texts carried in eval flags beyond `-c`/`--command` (which
+/// `command_flag_form` already re-checks), so the pipe rule and the payload rule
+/// agree on which flags carry a program text that must be inspected.
+pub(super) fn extra_eval_payloads(command: &str, args: &[String]) -> Vec<String> {
+    let Some(spec) = spec_of(command) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        let Some((payload, form)) = spec
+            .eval_flags
+            .iter()
+            .filter(|flag| **flag != "-c" && **flag != "--command")
+            .find_map(|flag| match_flag_payload(flag, arg, args.get(index + 1)))
+        else {
+            continue;
+        };
+        let mut payload = payload.to_string();
+        if matches!(form, EvalPayloadForm::Attached) {
+            let tail = args[index + 1..].join(" ");
+            if !tail.trim().is_empty() {
+                payload.push(' ');
+                payload.push_str(&tail);
+            }
+        }
+        if !payload.trim().is_empty() {
+            out.push(payload);
+        }
+        break;
+    }
+    out
+}
+
+fn eval_payload_in_spec<'a>(
     spec: &InterpreterSpec,
     arg: &'a str,
     next: Option<&'a String>,
-) -> Option<&'a str> {
-    for flag in spec.eval_flags {
-        if arg == *flag {
-            return Some(next.map(String::as_str).unwrap_or(""));
+) -> Option<(&'a str, EvalPayloadForm)> {
+    spec.eval_flags
+        .iter()
+        .find_map(|flag| match_flag_payload(flag, arg, next))
+}
+
+/// Match one eval flag against `arg`, returning its payload (separated or attached).
+fn match_flag_payload<'a>(
+    flag: &str,
+    arg: &'a str,
+    next: Option<&'a String>,
+) -> Option<(&'a str, EvalPayloadForm)> {
+    if arg == flag {
+        return Some((
+            next.map(String::as_str).unwrap_or(""),
+            EvalPayloadForm::Separated,
+        ));
+    }
+    if let Some(value) = arg.strip_prefix(flag) {
+        // `--eval=…` and `-c'…'` (tokenize strips quotes without splitting).
+        if flag.starts_with("--") && value.starts_with('=') {
+            return Some((&value[1..], EvalPayloadForm::Attached));
         }
-        if let Some(value) = arg.strip_prefix(flag) {
-            // `--eval=…` and `-c'…'` (tokenize strips quotes without splitting).
-            if (flag.starts_with("--") && value.starts_with('='))
-                || (flag.len() == 2 && !value.is_empty())
-            {
-                return Some(value.strip_prefix('=').unwrap_or(value));
-            }
+        if flag.len() == 2 && !value.is_empty() {
+            return Some((value, EvalPayloadForm::Attached));
         }
     }
     None

@@ -596,7 +596,6 @@ fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
         }
         return out;
     }
-
     if carries_command_string(&name) {
         for (index, arg) in args.iter().enumerate() {
             match command_flag_form(&name, arg) {
@@ -631,6 +630,7 @@ fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
             }
         }
     }
+    out.extend(pipe_argv::extra_eval_payloads(&name, args));
 
     // `watch '<cmd>'` and `systemd-run … <cmd>` run their remaining arguments.
     if matches!(name.as_str(), "watch" | "systemd-run") {
