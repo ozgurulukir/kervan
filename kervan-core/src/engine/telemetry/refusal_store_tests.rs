@@ -323,3 +323,18 @@ fn security_error_variant_matches_reclassification() {
         Some("blocked_command")
     );
 }
+
+#[test]
+fn loaded_refusal_totals_are_capped_at_max_load_rows() {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::engine::telemetry::schema::init_and_migrate(&conn).unwrap();
+    let scrubber = WireScrubber::default();
+    // 1001 distinct shapes, one refusal each: MAX_LOAD_ROWS (1000) drops one.
+    let entries: Vec<(String, String, u32)> = (0..1001)
+        .map(|i| ("blocked_command".to_string(), format!("p{i}"), 0u32))
+        .collect();
+    save_policy_refusals(&conn, &entries, 123, &scrubber).unwrap();
+    let rows = load_policy_refusals(&conn, 5000).unwrap();
+    assert_eq!(rows.len(), 1000);
+    assert_eq!(summarize(&rows)["total"], 1000);
+}

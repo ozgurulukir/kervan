@@ -226,9 +226,10 @@ kervan skills install --bundled --source .kervan/skills  # (re)install the bundl
 pre-handshake `RecoveryRpc` path (no session opened, no raw `sqlite3` required).
 `stats` also renders lifetime Shell usage (per-program invocation counts and
 shape totals) from the `shell_usage` counters (#886) and lifetime Policy Refusals
-(per-kind counts of refused Shell commands) from the `policy_refusals` counters
-(#1403), neither of which is `since`-filtered. A refusal is a pre-execution
-safety or permission decision — it never counts as a tool failure (#1400), and
+(per-kind counts of refused Shell commands, over the top-1000 rows by count)
+from the `policy_refusals` counters (#1403), neither of which is `since`-filtered.
+A refusal is a pre-execution safety or permission decision — it never counts as
+a tool failure (#1400), and
 only the refusal kind and command shape (bounded program basenames + shape
 bitmask) are stored, never the command text. The refusal total is the
 denominator for evaluating the safety checker: a leak shows up as a destructive

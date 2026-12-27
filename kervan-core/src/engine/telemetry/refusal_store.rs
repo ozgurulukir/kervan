@@ -170,10 +170,11 @@ pub fn load_policy_refusals(
     Ok(out)
 }
 
-/// Pure reduction to the `telemetryStats.policy_refusals` payload.
-/// `total` is the exact number of refused commands (one row per refusal);
-/// `by_kind` sums refusals per closed refusal kind; `shapes` sums per shape
-/// bit (a refusal with several shape bits contributes to each).
+/// Pure reduction to the `telemetryStats.policy_refusals` payload over the
+/// loaded rows (top-`MAX_LOAD_ROWS` by refusals). `total` sums one row per
+/// refusal and `by_kind` sums refusals per closed refusal kind; both undercount
+/// once the store exceeds `MAX_LOAD_ROWS` distinct shapes. `shapes` sums per
+/// shape bit (a refusal with several shape bits contributes to each).
 pub fn summarize(rows: &[PolicyRefusalRow]) -> serde_json::Value {
     let scrubber = WireScrubber::default();
     let mut total = 0u64;

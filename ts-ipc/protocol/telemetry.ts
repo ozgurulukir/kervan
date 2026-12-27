@@ -48,9 +48,9 @@ export interface TelemetryPolicyRefusalShape {
 }
 
 export interface TelemetryPolicyRefusals {
-  /** Exact number of refused Shell commands. */
+  /** Refused Shell commands over loaded rows (top-1000 by count), not a lifetime exact sum. */
   total: number;
-  /** Counts by closed refusal kind (SecurityError variant or permission_denied). */
+  /** Counts by closed refusal kind (SecurityError variant, permission_denied, or other_validation). */
   by_kind: TelemetryPolicyRefusalKind[];
   /** Counts by shell shape bit; a refusal with several bits counts in each. */
   shapes: TelemetryPolicyRefusalShape[];
