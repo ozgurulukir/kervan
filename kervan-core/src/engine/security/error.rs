@@ -48,3 +48,28 @@ pub enum SecurityError {
     #[error("Memory content rejected: prompt-injection pattern '{0}' detected")]
     PromptInjection(String),
 }
+
+impl SecurityError {
+    /// Stable telemetry key for a shell command refusal (#1403).
+    ///
+    /// Returns `None` for memory-content errors, which are not command
+    /// refusals. The key is derived from the variant alone — never from its
+    /// payload — so a refused command's path, argument, or secret can never
+    /// enter `telemetry.db`.
+    pub fn command_refusal_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::NestingTooDeep => Some("nesting_too_deep"),
+            Self::ForkBomb => Some("fork_bomb"),
+            Self::PipedIntoInterpreter(_) => Some("piped_into_interpreter"),
+            Self::FilesystemFormatting => Some("filesystem_formatting"),
+            Self::BlockedCommand(_) => Some("blocked_command"),
+            Self::InitRunlevel(_) => Some("init_runlevel"),
+            Self::BlockDeviceWrite(_) => Some("block_device_write"),
+            Self::ProtectedWrite(_) => Some("protected_write"),
+            Self::RecursiveForceDelete(_) => Some("recursive_force_delete"),
+            Self::DdBlockDeviceWrite(_) => Some("dd_block_device_write"),
+            Self::WorldWritableRoot => Some("world_writable_root"),
+            Self::CredentialDetected | Self::InvisibleUnicode(_) | Self::PromptInjection(_) => None,
+        }
+    }
+}

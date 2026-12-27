@@ -44,6 +44,28 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
         Vec::new()
     });
     let mut payload = stats_payload(&stats, enabled);
+    // Policy-refusal shape counters (#1403): lifetime, not `since`-filtered.
+    // A read failure degrades to zero counts with a witness log, never fails
+    // the stats call.
+    let refusal_rows = run_collector(shared, move |c| {
+        c.load_policy_refusals(1000).map_err(|e| {
+            (
+                JSONRPC_APP_ERROR,
+                format!("Failed to load policy refusals: {e}"),
+            )
+        })
+    })
+    .await;
+    let refusal_rows = refusal_rows.unwrap_or_else(|(_, e)| {
+        tracing::warn!("load_policy_refusals failed; reporting zero policy_refusals in stats: {e}");
+        Vec::new()
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "policy_refusals".to_string(),
+            kervan_core::engine::telemetry::refusal_store::summarize(&refusal_rows),
+        );
+    }
     if !shell_rows.is_empty() {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(

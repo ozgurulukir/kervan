@@ -225,10 +225,19 @@ kervan skills install --bundled --source .kervan/skills  # (re)install the bundl
 `kervan telemetry` queries the daemon's telemetry store through the same
 pre-handshake `RecoveryRpc` path (no session opened, no raw `sqlite3` required).
 `stats` also renders lifetime Shell usage (per-program invocation counts and
-shape totals) from the `shell_usage` counters (#886), which are not `since`-filtered:
+shape totals) from the `shell_usage` counters (#886) and lifetime Policy Refusals
+(per-kind counts of refused Shell commands) from the `policy_refusals` counters
+(#1403), neither of which is `since`-filtered. A refusal is a pre-execution
+safety or permission decision — it never counts as a tool failure (#1400), and
+only the refusal kind and command shape (bounded program basenames + shape
+bitmask) are stored, never the command text. The refusal total is the
+denominator for evaluating the safety checker: a leak shows up as a destructive
+program in `shell_usage`, while a false positive is a benign command in a
+`policy_refusals.by_kind` bucket; the FP rate for a rule over an audited sample
+is benign refusals of that kind divided by all refusals of that kind:
 
 ```bash
-kervan telemetry stats --since 24h [--json]     # turns (with failed/aborted), tokens, cost, shell usage
+kervan telemetry stats --since 24h [--json]     # turns (with failed/aborted), tokens, cost, shell usage, policy refusals
 kervan telemetry trends --days 7 [--json]       # daily breakdown
 kervan telemetry events --count 50 [--since 1h] # DLP-scrubbed turn & tool-health stream
 kervan telemetry export --format json [--out path]

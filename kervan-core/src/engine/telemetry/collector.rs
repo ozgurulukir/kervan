@@ -341,6 +341,25 @@ impl TelemetryCollector {
         super::shell_usage_store::load_shell_usage(&conn, limit)
     }
 
+    /// Persist policy-refusal shape counters (#1403). Sync: no lock across await.
+    pub fn save_policy_refusals(&self, entries: &[(String, String, u32)]) -> Result<(), String> {
+        if !self.is_enabled() || entries.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::refusal_store::save_policy_refusals(&conn, entries, now, &self.scrubber)
+    }
+
+    /// Load persisted policy-refusal counters, most-used first (#1403).
+    pub fn load_policy_refusals(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<super::refusal_store::PolicyRefusalRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::refusal_store::load_policy_refusals(&conn, limit)
+    }
+
     pub fn query_events(
         &self,
         count: Option<u32>,
