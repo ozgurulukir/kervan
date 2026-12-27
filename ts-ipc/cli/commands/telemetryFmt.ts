@@ -99,6 +99,27 @@ function formatTurnsByOrigin(
   return lines;
 }
 
+/**
+ * Policy refusals (#1403): lifetime count of refused Shell commands by closed
+ * refusal kind. Always rendered — a store with no refusals shows `0`, never an
+ * absent section.
+ */
+function formatPolicyRefusals(
+  result: Pick<TelemetryStatsResult, "policy_refusals">,
+): string[] {
+  const refusals = result.policy_refusals;
+  const total = refusals?.total ?? 0;
+  const lines = [
+    `  ${FG_WHITE}Policy Refusals:${RESET} ${sanitizeTerminalText(total)}`,
+  ];
+  for (const entry of refusals?.by_kind ?? []) {
+    const kind = sanitizeTerminalText(entry.kind);
+    const count = sanitizeTerminalText(entry.refusals);
+    lines.push(`    ${DIM}${kind}${RESET} ${count}`);
+  }
+  return lines;
+}
+
 /** Per-turn TTFT percentiles (#1167); always rendered, `n/a` with no samples. */
 function formatTtft(
   result: Pick<
@@ -142,6 +163,7 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
   }
   lines.push(...formatPromiseNudges(result));
   lines.push(...formatTurnsByOrigin(result));
+  lines.push(...formatPolicyRefusals(result));
   if (result.shell_usage?.programs.length) {
     lines.push(`  ${DIM}Shell Usage (lifetime):${RESET}`);
     for (const p of result.shell_usage.programs.slice(0, 8)) {

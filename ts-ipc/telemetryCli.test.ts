@@ -62,8 +62,19 @@ describe("telemetry CLI formatting and helpers", () => {
         ttft_ms_p90: 240,
         ttft_ms_p99: 300,
         ttft_sample_count: 5,
+        policy_refusals: {
+          total: 4,
+          by_kind: [
+            { kind: "blocked_command", refusals: 3 },
+            { kind: "permission_denied", refusals: 1 },
+          ],
+          shapes: [{ shape: "pipe", refusals: 2 }],
+        },
       }),
     );
+    assert.match(output, /Policy Refusals: 4/);
+    assert.match(output, /blocked_command 3/);
+    assert.match(output, /permission_denied 1/);
     assert.match(output, /12 \(2 failed, 1 aborted\)/);
     assert.match(output, /45\.0K/);
     assert.match(output, /\$0\.1234/);
@@ -96,6 +107,7 @@ describe("telemetry CLI formatting and helpers", () => {
     // No firings recorded: the section still renders, as 0 (#1058).
     assert.match(output, /Promise Nudges: 0/);
     assert.match(output, /Nudge Retry Tool: 0 \(0\.0%\)/);
+    assert.match(output, /Policy Refusals: 0/);
     assert.match(output, /TTFT:\s+n\/a/);
   });
 

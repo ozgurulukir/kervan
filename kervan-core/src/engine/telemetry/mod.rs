@@ -50,6 +50,9 @@ pub mod events;
 mod events_cursor;
 pub mod export;
 pub mod percentiles;
+pub mod refusal_store;
+#[cfg(test)]
+mod refusal_store_tests;
 pub mod retention;
 pub mod schema;
 pub mod shell_usage_store;

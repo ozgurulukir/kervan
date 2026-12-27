@@ -12,7 +12,33 @@ use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::telemetry::types::{ToolCallRecord, TurnMetrics, TurnOrigin, TurnOutcome};
 use crate::engine::tool_health::ToolHealthRecord;
 
+use super::telemetry_shell::{collect_policy_refusal_entries, record_policy_refusals};
 pub(crate) use super::telemetry_shell::{collect_shell_usage_entries, record_shell_usage};
+
+pub(crate) type ShellUsageEntries = Vec<(String, u32)>;
+pub(crate) type PolicyRefusalEntries = Vec<(String, String, u32)>;
+
+/// Collect shell-usage and policy-refusal shape counters from one tool batch.
+pub(crate) fn collect_usage(
+    tool_uses: &[crate::tools::executor::ToolUseRequest],
+    measured: &[crate::tools::executor_telemetry::MeasuredToolExecution],
+    collector: Option<&TelemetryCollector>,
+) -> (ShellUsageEntries, PolicyRefusalEntries) {
+    (
+        collect_shell_usage_entries(tool_uses, collector),
+        collect_policy_refusal_entries(tool_uses, measured, collector),
+    )
+}
+
+/// Persist shell-usage and policy-refusal shape counters for one tool batch.
+pub(crate) async fn record_usage(
+    config: &QueryLoopConfig,
+    usage: ShellUsageEntries,
+    refusals: PolicyRefusalEntries,
+) {
+    record_shell_usage(config, usage).await;
+    record_policy_refusals(config, refusals).await;
+}
 
 /// Serialize a failed tool output, scrub credentials before length capping, and
 /// truncate to 200 characters so partial secrets cannot evade `WireScrubber`.

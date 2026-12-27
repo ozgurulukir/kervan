@@ -328,8 +328,8 @@
     "reason": "git_env param on merge_task_branch for hermetic fake-git injection (#1152)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 658,
-    "reason": "origin column write and per-origin stats (#1106); tolerant tool_calls parsing so an unknown future kind cannot drop a whole turn (#1400)"
+    "max": 677,
+    "reason": "origin column write and per-origin stats (#1106); tolerant tool_calls parsing so an unknown future kind cannot drop a whole turn (#1400); policy-refusal counter save/load methods on TelemetryCollector (#1403)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
     "max": 415,

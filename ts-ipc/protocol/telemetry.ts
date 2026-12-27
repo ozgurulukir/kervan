@@ -33,6 +33,27 @@ export interface TelemetryStatsResult {
   ttft_sample_count?: number;
   enabled: boolean;
   shell_usage?: TelemetryShellUsage;
+  /** Lifetime policy-refusal shape counters (#1403), not `since`-filtered. */
+  policy_refusals?: TelemetryPolicyRefusals;
+}
+
+export interface TelemetryPolicyRefusalKind {
+  kind: string;
+  refusals: number;
+}
+
+export interface TelemetryPolicyRefusalShape {
+  shape: string;
+  refusals: number;
+}
+
+export interface TelemetryPolicyRefusals {
+  /** Refused Shell commands over loaded rows (top-1000 by count), not a lifetime exact sum. */
+  total: number;
+  /** Counts by closed refusal kind (SecurityError variant, permission_denied, or other_validation). */
+  by_kind: TelemetryPolicyRefusalKind[];
+  /** Counts by shell shape bit; a refusal with several bits counts in each. */
+  shapes: TelemetryPolicyRefusalShape[];
 }
 
 export interface TelemetryShellUsageProgram {

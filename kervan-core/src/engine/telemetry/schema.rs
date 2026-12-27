@@ -68,11 +68,23 @@ CREATE TABLE IF NOT EXISTS shell_usage (
     PRIMARY KEY(program, shape_mask)
 );
 
+-- Policy refusals (#1403): counters only. `programs` is a comma-joined,
+-- bounded list of argv0 basenames, never command text, arguments, or paths.
+CREATE TABLE IF NOT EXISTS policy_refusals (
+    refusal_kind TEXT    NOT NULL,
+    programs     TEXT    NOT NULL,
+    shape_mask   INTEGER NOT NULL DEFAULT 0,
+    refusals     INTEGER NOT NULL DEFAULT 0,
+    last_used    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(refusal_kind, programs, shape_mask)
+);
+
 CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id);
 CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON turns(timestamp);
 CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(start_time);
 CREATE INDEX IF NOT EXISTS idx_tool_health_events_ts ON tool_health_events(timestamp);
 CREATE INDEX IF NOT EXISTS idx_shell_usage_invocations ON shell_usage(invocations);
+CREATE INDEX IF NOT EXISTS idx_policy_refusals_refusals ON policy_refusals(refusals);
 ";
 
 const TURN_MIGRATIONS: &[(&str, &str)] = &[

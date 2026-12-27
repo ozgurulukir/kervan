@@ -1603,8 +1603,8 @@ async fn execute_tool_turn(
     )
     .await;
     let tool_calls: Vec<ToolCallRecord> = measured_results.iter().map(|m| m.to_record()).collect();
-    let shell_usage_entries =
-        telemetry_record::collect_shell_usage_entries(tool_uses, config.telemetry.as_deref());
+    let (shell_usage_entries, refusal_entries) =
+        telemetry_record::collect_usage(tool_uses, &measured_results, config.telemetry.as_deref());
     let timed_out_flags: Vec<bool> = measured_results.iter().map(|m| m.timed_out).collect();
     let tool_results: Vec<_> = measured_results.into_iter().map(|m| m.result).collect();
 
@@ -1744,7 +1744,7 @@ async fn execute_tool_turn(
         })
         .await;
 
-    telemetry_record::record_shell_usage(config, shell_usage_entries).await;
+    telemetry_record::record_usage(config, shell_usage_entries, refusal_entries).await;
 
     match pending_nudge {
         Some(mut nudge) => {
