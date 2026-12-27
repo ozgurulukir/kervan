@@ -49,13 +49,69 @@ fn check_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> {
     if depth > MAX_DEPTH {
         return Err(SecurityError::NestingTooDeep);
     }
-    for (_, segment) in super::split_segments(cmd) {
+    for (_, segment) in ps_split_segments(cmd) {
         check_segment(&segment, depth)?;
     }
     Ok(())
 }
 
+/// Split a PowerShell command line at unquoted statement separators.
+///
+/// Unlike POSIX `split_segments`, `\` is a path separator rather than an escape
+/// (PowerShell escapes with `` ` ``), so `C:\; Get-Date` splits at `;` instead
+/// of gluing `\;` onto the drive root and hiding the deletion target.
+fn ps_split_segments(cmd: &str) -> Vec<(char, String)> {
+    let mut out: Vec<(char, String)> = Vec::new();
+    let mut current = String::new();
+    let mut separator = '\0';
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '`' && q == '"' {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            } else {
+                current.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                current.push(c);
+            }
+            '`' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
+            ';' | '\n' | '|' | '&' => {
+                out.push((separator, std::mem::take(&mut current)));
+                separator = c;
+                // Collapse `&&` and `||` into one operator.
+                if (c == '&' || c == '|') && chars.peek() == Some(&c) {
+                    chars.next();
+                }
+            }
+            _ => current.push(c),
+        }
+    }
+    out.push((separator, current));
+    out
+}
+
 fn check_segment(segment: &str, depth: usize) -> Result<(), SecurityError> {
+    // Strip leading scriptblock/subexpression grouping so `& { Remove-Item … }`
+    // is judged on the cmdlet rather than on the `{` wrapper.
+    let segment = segment
+        .trim_start()
+        .trim_start_matches(['{', '}', '(', ')']);
     let tokens = ps_tokenize(segment);
     if tokens.is_empty() {
         return Ok(());

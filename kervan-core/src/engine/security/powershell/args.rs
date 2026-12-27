@@ -101,7 +101,7 @@ pub(super) fn powershell_payloads(args: &[String]) -> Vec<String> {
                     payload = args[i].clone();
                 }
             }
-            let tail = args[i + 1..].join(" ");
+            let tail = args.get(i + 1..).unwrap_or_default().join(" ");
             if !tail.trim().is_empty() {
                 if !payload.is_empty() {
                     payload.push(' ');

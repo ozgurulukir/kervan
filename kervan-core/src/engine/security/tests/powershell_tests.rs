@@ -117,3 +117,49 @@ fn linux_behaviour_is_unchanged_without_a_powershell_invocation() {
     assert!(check_dangerous_command("rm -rf /").is_err());
     assert!(check_dangerous_command("echo data | pwsh -Command 'rm -rf /'").is_err());
 }
+
+#[test]
+fn payloadless_pwsh_command_flags_do_not_panic() {
+    for cmd in [
+        "pwsh -Command",
+        "pwsh -c",
+        "pwsh --command",
+        "powershell -Command",
+        "pwsh -Command   ",
+    ] {
+        assert!(
+            check_dangerous_command(cmd).is_ok(),
+            "payloadless flag must not panic: `{cmd}`"
+        );
+    }
+    assert!(check_dangerous_command("pwsh -Command 'Remove-Item -Recurse -Force C:\\'").is_err());
+}
+
+#[test]
+fn drive_root_before_separator_is_refused_on_every_platform() {
+    let shapes = [
+        "Remove-Item -Recurse -Force C:\\; Get-Date",
+        "Remove-Item -Recurse -Force C:\\&& Get-Date",
+        "ri -r -fo C:\\; Get-Date",
+        "Get-Date; Remove-Item -Recurse -Force C:\\; Get-Date",
+    ];
+    for shape in shapes {
+        let cmd = as_powershell(shape);
+        let err =
+            check_dangerous_command(&cmd).expect_err(&format!("expected refusal for `{cmd}`"));
+        assert!(err.to_string().contains("Remove-Item"), "{err}");
+    }
+}
+
+#[test]
+fn native_powershell_rule_path_is_exercised_on_every_platform() {
+    let err = powershell::check("Remove-Item -Recurse -Force C:\\")
+        .expect_err("native PowerShell rules must refuse drive-root deletion");
+    assert!(err.to_string().contains("Remove-Item"), "{err}");
+    assert!(powershell::check("Remove-Item -Recurse -Force ./target").is_ok());
+    assert!(powershell::check("Get-ChildItem -Recurse | Remove-Item").is_ok());
+    // Grouping and escaped separators follow PowerShell, not POSIX, rules.
+    assert!(powershell::check("& { Remove-Item -Recurse -Force C:\\ }").is_err());
+    assert!(powershell::check("Get-Content \"C:\\; notes.txt\"").is_ok());
+    assert!(powershell::check("Get-Content C:\\`;notes.txt").is_ok());
+}
