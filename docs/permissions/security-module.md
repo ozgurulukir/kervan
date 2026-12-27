@@ -12,7 +12,13 @@ The Security module provides three additional layers of protection (independent 
 
 `check_dangerous_command()` in `kervan-core/src/engine/security.rs` tokenizes the
 command line and applies two rule sets (see the security section of
-`INTERNALS.md`):
+`INTERNALS.md`). Terminated heredoc bodies are stripped before splitting (via
+`shell_usage::strip_heredocs_for_security`, including inside command
+substitutions) so body text never becomes a phantom command; an unterminated
+heredoc is left intact so the checks fail closed, and redirects or commands
+outside the body are still checked. Interpreter-fed bodies and expansions
+inside unquoted bodies are not analysed; full shell parsing is tracked
+separately.
 
 - **POSIX rules** (`engine/security.rs`) — recursive root/home `rm -rf`, fork
   bombs, `dd` and redirects to block devices, `mkfs`, world-writable `/`,

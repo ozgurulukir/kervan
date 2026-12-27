@@ -40,7 +40,12 @@ The engine internals documentation was reorganized into the [Internals](internal
 
 - **POSIX rules** — `kervan-core/src/engine/security.rs` (`BLOCKED_COMMANDS`,
   `check_rm`, `check_dd`, `check_redirects`, `check_chmod`, `command_payloads`).
-  They always run first, for every command line.
+  They always run first, for every command line. `check_command_at_depth` strips
+  terminated heredoc bodies before splitting (via
+  `shell_usage::strip_heredocs_for_security`), leaving redirects and commands
+  outside the body intact and keeping unterminated heredocs intact so checks
+  fail closed; interpreter-fed bodies and unquoted-body expansions await a full
+  shell parse.
 - **PowerShell rules** — `kervan-core/src/engine/security/powershell.rs`
   (`powershell::check`), dispatched from a single hook in `check_command_at_depth`.
   They apply when `cfg!(windows)` (the native shell is PowerShell) or when the

@@ -84,3 +84,35 @@ fn security_stripper_keeps_unterminated_text_but_usage_stripper_does_not() {
     assert_eq!(strip_heredocs_for_security(unterminated), unterminated);
     assert!(!strip_heredocs(unterminated).contains("rm -rf /"));
 }
+
+#[test]
+fn known_limitation_interpreter_fed_bodies_are_stripped() {
+    // #1402 strips every terminated body before the POSIX rule set so body
+    // lines never become phantom commands. A real shell would execute these
+    // bodies when the opener invokes an interpreter; delimiter-aware body
+    // analysis is deferred to the full shell parser (#1404).
+    for cmd in [
+        "bash <<'EOF'\nrm -rf /\nEOF\n",
+        "sh <<EOF\nreboot\nEOF\n",
+        "bash -s <<EOF\n:(){ :|:& };:\nEOF\n",
+    ] {
+        assert_eq!(check_dangerous_command(cmd), Ok(()), "cmd {cmd:?}");
+    }
+}
+
+#[test]
+fn known_limitation_unquoted_body_substitutions_are_stripped() {
+    // Bash expands `$(...)` inside an unquoted (but not a quoted) heredoc body.
+    // The shared stripper treats both as data rather than re-deriving quoting
+    // rules here; #1404 covers that distinction.
+    assert_eq!(
+        check_dangerous_command("cat <<EOF\n$(rm -rf /)\nEOF\n"),
+        Ok(())
+    );
+
+    // A substitution on the opener line itself is still analysed.
+    assert_eq!(
+        check_dangerous_command("cat <<EOF $(rm -rf /)\nharmless\nEOF\n"),
+        Err(SecurityError::RecursiveForceDelete("/".to_string()))
+    );
+}
