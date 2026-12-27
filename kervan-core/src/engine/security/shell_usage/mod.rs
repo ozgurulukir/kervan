@@ -18,7 +18,7 @@ mod redirect;
 mod scan;
 
 use arith::strip_arithmetic;
-use heredoc::strip_heredocs;
+pub(crate) use heredoc::{strip_heredocs, strip_heredocs_for_security};
 use redirect::strip_redirections;
 use scan::{is_variable_header, scan_operators};
 

@@ -333,6 +333,11 @@ fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> 
         return Err(SecurityError::NestingTooDeep);
     }
 
+    // Heredoc bodies are data, not commands: strip them before any splitting or
+    // substitution scan. An unterminated heredoc keeps its text so the checks
+    // below fail closed on the remaining lines.
+    let cmd = shell_usage::strip_heredocs_for_security(cmd);
+
     // Fork bomb: a distinctive literal, matched on the whitespace-free text so
     // the classic spacing variants are all caught.
     let compact: String = cmd.chars().filter(|c| !c.is_whitespace()).collect();
@@ -340,19 +345,19 @@ fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> 
         return Err(SecurityError::ForkBomb);
     }
 
-    for (separator, segment) in split_segments(cmd) {
+    for (separator, segment) in split_segments(&cmd) {
         check_segment(separator, &segment, depth)?;
     }
 
-    for inner in command_substitutions(cmd) {
+    for inner in command_substitutions(&cmd) {
         check_command_at_depth(&inner, depth + 1)?;
     }
 
     // PowerShell rules run after the POSIX table: on Windows they cover the
     // native shell, and on any platform an explicit pwsh/powershell invocation
     // carries its `-Command` payload into the same check.
-    if powershell::applies(cmd) {
-        powershell::check(cmd)?;
+    if powershell::applies(&cmd) {
+        powershell::check(&cmd)?;
     }
 
     Ok(())
@@ -1328,6 +1333,7 @@ impl<'a> Iterator for MemchrIter<'a> {
 #[cfg(test)]
 mod tests {
     mod command_tests;
+    mod heredoc_tests;
     mod pipe_argv_tests;
     mod powershell_tests;
     mod redaction_tests;
