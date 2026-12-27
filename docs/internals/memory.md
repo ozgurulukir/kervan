@@ -69,7 +69,7 @@ already shown in the owning store's fragment. Prompt-shown
 reinforcement boosts each shown entry on the store that holds it.
 Registry folding is unchanged: a cwd without `.kervan/` — or one whose
 project file _is_ the global file — takes the single-store path and
-renders byte-identically to before. Only the session's own cwd project
+renders identically to the global-only fragment. Only the session's own cwd project
 merges with global; other workspaces' memory is never pulled in.
 
 **Bounded prompt fragment:** the fragment does NOT dump the whole store.
