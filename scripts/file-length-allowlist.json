@@ -328,8 +328,8 @@
     "reason": "git_env param on merge_task_branch for hermetic fake-git injection (#1152)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 657,
-    "reason": "origin column write and per-origin stats (#1106)"
+    "max": 658,
+    "reason": "origin column write and per-origin stats (#1106); tolerant tool_calls parsing so an unknown future kind cannot drop a whole turn (#1400)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
     "max": 415,
@@ -476,8 +476,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3591,
-    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945)"
+    "max": 3601,
+    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945); attested refused envelope routing for remote policy refusals (#1400)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -496,8 +496,8 @@
     "reason": "record_pending_consent factored method on MeshServerState, inbound + outbound recording (#1300 review B1)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 972,
-    "reason": "inbound is_enabled and validate_input seam parity (#1389)"
+    "max": 1029,
+    "reason": "inbound is_enabled and validate_input seam parity (#1389); typed Refused validation refusals and attested refused envelope (#1400)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 1060,
@@ -556,8 +556,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 462,
-    "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400)"
+    "max": 465,
+    "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400); signal-killed child counts as a tool failure (#1400)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 535,
@@ -572,24 +572,24 @@
     "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 604,
-    "reason": "reads name the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
+    "max": 610,
+    "reason": "reads name the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963); boundary refusal reported as typed ToolError::Refused (#1400)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
-    "max": 654,
-    "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
+    "max": 655,
+    "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963); boundary refusal reported as typed ToolError::Refused (#1400)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 982,
     "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
-    "max": 599,
-    "reason": "is_builtin_write_path_tool impl for the notebook write tool #1332"
+    "max": 605,
+    "reason": "is_builtin_write_path_tool impl for the notebook write tool #1332; boundary refusal reported as typed ToolError::Refused (#1400)"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
-    "max": 433,
-    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
+    "max": 523,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569); remote policy refusals surface as typed ToolError::Refused (#1400)"
   },
   "kervan-core/src/tools/builtins/skill_tool.rs": {
     "max": 1760,
@@ -632,12 +632,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 2565,
-    "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388)"
+    "max": 2569,
+    "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388); ask-path refused-kind assertions (#1400)"
   },
   "kervan-core/src/tools/trait_def.rs": {
-    "max": 354,
-    "reason": "is_builtin_write_path_tool marker trait method gates the worktree-scope auto-proceed #1332"
+    "max": 360,
+    "reason": "is_builtin_write_path_tool marker trait method gates the worktree-scope auto-proceed #1332; ToolError::Refused for tool-internal policy refusals (#1400)"
   },
   "kervan-core/src/trust_cli.rs": {
     "max": 371,
