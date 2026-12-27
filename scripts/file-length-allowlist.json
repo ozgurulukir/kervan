@@ -352,8 +352,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/tool_health.rs": {
-    "max": 312,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 360,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433); canonical shell health key and historical Bash/Shell row merge for refusal and exit-code accounting (#1400)"
   },
   "kervan-core/src/engine/tool_loop.rs": {
     "max": 320,
@@ -556,8 +556,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 456,
-    "reason": "Shell alias advertised on every platform and matched in policy (#870)"
+    "max": 462,
+    "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 535,
