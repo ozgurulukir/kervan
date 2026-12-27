@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::mesh::wire_scrubber::WireScrubber;
 
-use super::types::{TelemetryEvent, TelemetryEventsPage, ToolCallRecord};
+use super::types::{parse_tool_calls, TelemetryEvent, TelemetryEventsPage, ToolCallRecord};
 
 pub const DEFAULT_EVENTS_COUNT: usize = 50;
 pub const MAX_EVENTS_COUNT: usize = 200;
@@ -143,7 +143,8 @@ fn collect_turn_events(
             kind_rank: 0,
             id: row.0,
         };
-        let mut tool_calls: Vec<ToolCallRecord> = serde_json::from_str(&row.10).unwrap_or_default();
+        // Tolerant parse (#1400): unknown future kinds must not drop the turn.
+        let mut tool_calls: Vec<ToolCallRecord> = parse_tool_calls(&row.10);
         if tool_calls.is_empty() {
             let names: Vec<String> = serde_json::from_str(&row.11).unwrap_or_default();
             tool_calls = names

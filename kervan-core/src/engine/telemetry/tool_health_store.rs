@@ -23,6 +23,14 @@ fn parse_status(raw: &str) -> ToolStatus {
     }
 }
 
+/// Canonical health key for a persisted row name (`Bash` → `Shell`), or the
+/// name itself when it is not a known alias.
+fn canonical_row_name(tool_name: &str) -> String {
+    crate::tools::trait_def::canonical_tool_name(tool_name)
+        .map(str::to_string)
+        .unwrap_or_else(|| tool_name.to_string())
+}
+
 /// Persist all tracked tool-health records and emit `tool_health_events` on
 /// status transitions.
 pub fn save_tool_health(
@@ -33,10 +41,11 @@ pub fn save_tool_health(
     let now = chrono::Utc::now().timestamp();
 
     for record in records.iter().take(MAX_PERSISTED_TOOLS) {
+        let tool_name = canonical_row_name(&record.tool_name);
         let prev_status: Option<String> = conn
             .query_row(
                 "SELECT status FROM tool_health_state WHERE tool_name = ?1",
-                params![&record.tool_name],
+                params![&tool_name],
                 |row| row.get(0),
             )
             .ok();
@@ -66,7 +75,7 @@ pub fn save_tool_health(
                 last_status_change = excluded.last_status_change,
                 updated_at = excluded.updated_at",
             params![
-                record.tool_name,
+                tool_name,
                 record.total_calls as i64,
                 record.success_count as i64,
                 record.failure_count as i64,
@@ -91,13 +100,44 @@ pub fn save_tool_health(
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     now,
-                    record.tool_name,
+                    tool_name,
                     next_status,
                     record.consecutive_failures as i64,
                     detail,
                 ],
             )
             .map_err(|e| format!("Failed to record tool_health_event: {e}"))?;
+        }
+    }
+
+    // Prune stale alias rows whose canonical record was just saved: the
+    // tracker merged a historical `Bash` row into `Shell` at load time, so
+    // leaving the `Bash` row in place would re-merge (and re-count) it on
+    // every subsequent restart. Rows are pruned only when their canonical
+    // name is among the records saved here, so a partial save can never
+    // discard history that was not merged into this batch.
+    let saved_canonical: std::collections::HashSet<String> = records
+        .iter()
+        .take(MAX_PERSISTED_TOOLS)
+        .map(|r| canonical_row_name(&r.tool_name))
+        .collect();
+    let existing_names: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT tool_name FROM tool_health_state")
+            .map_err(|e| format!("Failed to prepare tool_health prune: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to list tool_health_state rows: {e}"))?;
+        rows.flatten().collect()
+    };
+    for name in existing_names {
+        let canonical = canonical_row_name(&name);
+        if canonical != name && saved_canonical.contains(&canonical) {
+            conn.execute(
+                "DELETE FROM tool_health_state WHERE tool_name = ?1",
+                params![name],
+            )
+            .map_err(|e| format!("Failed to prune stale tool_health row: {e}"))?;
         }
     }
     Ok(())

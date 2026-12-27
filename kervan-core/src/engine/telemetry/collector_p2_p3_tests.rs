@@ -109,6 +109,70 @@ fn tool_health_persists_across_restarts_and_emits_events() {
 }
 
 #[test]
+fn historical_bash_row_is_pruned_on_save_and_not_recounted_on_restart() {
+    // A pre-canonical DB holds both a `Bash` row and a `Shell` row. The
+    // tracker merges them at load; the save must delete the stale `Bash`
+    // row, otherwise every restart re-merges (and re-counts) it.
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("alias_merge_telemetry.db");
+
+    {
+        // Create the schema, then seed the two legacy rows directly.
+        let _collector = TelemetryCollector::with_path(&db_path).unwrap();
+        let conn = Connection::open(&db_path).unwrap();
+        let now = "2026-12-01T00:00:00+00:00";
+        for (name, total, failures, status, consecutive) in [
+            ("Bash", 459_i64, 48_i64, "Degraded", 2_i64),
+            ("Shell", 10_560_i64, 428_i64, "Healthy", 1_i64),
+        ] {
+            conn.execute(
+                "INSERT INTO tool_health_state (
+                    tool_name, total_calls, success_count, failure_count, timeout_count,
+                    recent_failures, status, consecutive_failures, last_status_change, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, 0, '[]', ?5, ?6, ?7, 1700000000)",
+                rusqlite::params![
+                    name,
+                    total,
+                    total - failures,
+                    failures,
+                    status,
+                    consecutive,
+                    now
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let merged_total = 459_u64 + 10_560;
+    for restart in 0..2 {
+        let collector = TelemetryCollector::with_path(&db_path).unwrap();
+        let loaded = collector.load_tool_health().unwrap();
+        let tracker = ToolHealthTracker::new();
+        tracker.load_records(loaded);
+        let records = tracker.export_records();
+        assert_eq!(records.len(), 1, "restart {restart}: one merged record");
+        assert_eq!(records[0].tool_name, "Shell");
+        assert_eq!(
+            records[0].total_calls, merged_total,
+            "restart {restart}: historical Bash counts must not be re-added"
+        );
+        assert_eq!(records[0].failure_count, 48 + 428);
+        collector.save_tool_health(&records).unwrap();
+    }
+
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+    let loaded = collector.load_tool_health().unwrap();
+    assert_eq!(
+        loaded.len(),
+        1,
+        "the stale Bash row must be gone from the DB"
+    );
+    assert_eq!(loaded[0].tool_name, "Shell");
+    assert_eq!(loaded[0].total_calls, merged_total);
+}
+
+#[test]
 fn retention_prunes_excess_rows_and_events_cursor_survives_malformed_input() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("retention_telemetry.db");
@@ -211,7 +275,7 @@ fn telemetry_events_scrub_planted_secrets_from_all_fields() {
 }
 
 #[test]
-fn aborted_and_blocked_are_excluded_from_tool_usage() {
+fn aborted_blocked_and_refused_are_excluded_from_tool_usage() {
     let dir = tempdir().unwrap();
     let collector = TelemetryCollector::with_path(&dir.path().join("usage.db")).unwrap();
     let call = |kind| ToolCallRecord {
@@ -236,6 +300,7 @@ fn aborted_and_blocked_are_excluded_from_tool_usage() {
                 call(ToolExecutionKind::Normal),
                 call(ToolExecutionKind::Aborted),
                 call(ToolExecutionKind::Blocked),
+                call(ToolExecutionKind::Refused),
             ],
         )
         .unwrap();

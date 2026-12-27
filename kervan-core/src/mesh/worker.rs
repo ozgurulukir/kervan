@@ -116,12 +116,37 @@ impl MeshWorker {
         call_id: &str,
         message: &str,
     ) -> Result<MetaToolRpcResponse, ToolError> {
+        self.attested_error_response_inner(call_id, message, false)
+    }
+
+    /// Attested envelope for a policy refusal (`ToolError::Refused`): the
+    /// signed payload carries `"kind": "refused"` inside the attested
+    /// `ToolResult.data`, so the caller can route it to its Refused
+    /// execution kind instead of counting a remote guardrail refusal as a
+    /// local tool failure (#1400). The marker lives inside the signed
+    /// bytes — a bare response field would be unauthenticated.
+    pub fn attested_refused_response(
+        &self,
+        call_id: &str,
+        message: &str,
+    ) -> Result<MetaToolRpcResponse, ToolError> {
+        self.attested_error_response_inner(call_id, message, true)
+    }
+
+    fn attested_error_response_inner(
+        &self,
+        call_id: &str,
+        message: &str,
+        refused: bool,
+    ) -> Result<MetaToolRpcResponse, ToolError> {
         // Scrub BEFORE signing (#643): the message may quote request input and
         // the guard carries the exact-secret set, so the signed bytes are clean
         // and the router's wire pass stays a no-op for attested frames.
-        let clean = self
-            .extraction_guard
-            .scrub_value(&serde_json::json!({ "error": message, "output": message }));
+        let mut payload = serde_json::json!({ "error": message, "output": message });
+        if refused {
+            payload["kind"] = serde_json::json!("refused");
+        }
+        let clean = self.extraction_guard.scrub_value(&payload);
         let result = ToolResult {
             data: clean,
             is_error: true,
@@ -210,9 +235,10 @@ impl MeshWorker {
         if let ValidationResult::Invalid { message, .. } =
             tool.validate_input(&request.input, context).await
         {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Validation error: {message}"
-            )));
+            // A remote policy refusal must not count as a local tool
+            // failure on the caller (#1400): typed `Refused` rides the
+            // attested refused envelope back to the proxy.
+            return Err(ToolError::Refused(format!("Validation error: {message}")));
         }
 
         // 3. Execute tool locally (input cloned: publication below still
@@ -959,6 +985,12 @@ mod tests {
             .execute_request(worker_request("invalid_input_tool"), &ctx)
             .await
             .expect_err("invalid input must be refused before call");
+        // Typed Refused (#1400): the router turns this into the attested
+        // refused envelope so the caller's health accounting exempts it.
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "validation refusal must be typed Refused, got: {err:?}"
+        );
         assert!(
             err.to_string()
                 .contains("Validation error: missing required field"),
@@ -968,5 +1000,30 @@ mod tests {
             !called.load(std::sync::atomic::Ordering::SeqCst),
             "tool.call must not run on invalid input"
         );
+    }
+
+    #[test]
+    fn attested_refused_response_carries_kind_inside_signed_payload() {
+        let identity = NodeIdentity::generate(Some("worker-node".to_string()));
+        let worker = MeshWorker::new(identity.clone(), None);
+
+        let resp = worker
+            .attested_refused_response("call-1", "Validation error: bad input")
+            .unwrap();
+        assert!(resp.result.is_error);
+        assert_eq!(resp.result.data["kind"], "refused");
+        assert_eq!(resp.result.data["error"], "Validation error: bad input");
+
+        // The marker is inside the signed bytes: tampering with it after
+        // signing must fail attestation verification.
+        let payload = serde_json::to_vec(&resp.result).unwrap();
+        resp.attestation
+            .verify(
+                &identity.verifying_key().unwrap(),
+                &payload,
+                &identity.node_urn,
+                None,
+            )
+            .unwrap();
     }
 }

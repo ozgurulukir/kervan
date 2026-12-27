@@ -105,13 +105,15 @@ impl Tool for NotebookEditTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
+        // Boundary refusal = policy, not a malfunction (#1400): `Refused`
+        // keeps it out of tool-health failure accounting.
         let resolved = resolve_and_validate_path(
             notebook_path_str,
             &context.cwd,
             &extra_dirs,
             BoundaryAccess::Write,
         )
-        .map_err(ToolError::ExecutionFailed)?;
+        .map_err(ToolError::Refused)?;
         let size = tokio::fs::metadata(&resolved)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect notebook: {}", e)))?
@@ -494,6 +496,10 @@ mod tests {
             .await
             .unwrap_err();
 
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "boundary refusal must be typed Refused, got: {err:?}"
+        );
         let message = err.to_string();
         assert!(message.contains("outside the allowed working directories"));
         assert!(

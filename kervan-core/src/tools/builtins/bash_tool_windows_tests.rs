@@ -87,7 +87,9 @@ async fn test_bash_pwsh_failing_command() {
         .await
         .unwrap();
 
-    assert!(result.is_error);
+    // Non-zero exit is the command's outcome, not a tool malfunction; the
+    // exit code stays visible in the payload.
+    assert!(!result.is_error);
     assert_eq!(result.data.get("exit_code").unwrap().as_i64().unwrap(), 1);
 }
 

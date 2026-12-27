@@ -133,13 +133,17 @@ impl Tool for FileWriteTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
+        // A boundary refusal is policy, not a malfunction: `Refused` keeps
+        // it out of tool-health failure accounting (#1400). The check stays
+        // in `call` (not `validate_input`) so it runs after any interactive
+        // one-shot grant has been pushed into `granted_dirs`.
         let resolved = resolve_and_validate_path(
             file_path_str,
             &context.cwd,
             &extra_dirs,
             BoundaryAccess::Write,
         )
-        .map_err(ToolError::ExecutionFailed)?;
+        .map_err(ToolError::Refused)?;
 
         // Backup existing file before overwriting
         if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {

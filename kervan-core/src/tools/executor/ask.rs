@@ -9,7 +9,7 @@ use crate::tools::trait_def::*;
 
 use super::grants::{record_allow_always_grant, OneShotGrantGuard};
 use super::permission::{resolve_ask_boundary, AskCause, AskResolution};
-use super::result::{call_tool_and_wrap, tool_error_result};
+use super::result::{call_tool_and_wrap, tool_refused_result};
 use super::{PermissionChannels, ToolUseRequest};
 
 pub(super) async fn prompt_and_resolve_ask(
@@ -53,7 +53,7 @@ pub(super) async fn prompt_and_resolve_ask(
             ),
             None => String::new(),
         };
-        return tool_error_result(
+        return tool_refused_result(
             tool_use_id,
             tool_name.clone(),
             format!(
@@ -94,7 +94,7 @@ pub(super) async fn prompt_and_resolve_ask(
             .bridge
             .gate
             .cancel(&permission.bridge.session_id, &tool_use_id);
-        return tool_error_result(
+        return tool_refused_result(
             tool_use_id,
             tool_name,
             "Permission denied: permission prompt channel closed".to_string(),
@@ -162,7 +162,7 @@ pub(super) async fn prompt_and_resolve_ask(
             emit_skill_script_allowed(skill_script_audit.take());
             call_tool_and_wrap(tool, request, context, progress).await
         }
-        PermissionDecision::Deny => tool_error_result(
+        PermissionDecision::Deny => tool_refused_result(
             tool_use_id,
             tool_name,
             "Permission denied by user".to_string(),

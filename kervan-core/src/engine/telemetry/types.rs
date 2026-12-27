@@ -139,7 +139,8 @@ impl Default for TurnMetrics {
 }
 
 pub use super::types_events::{
-    PromiseGuardRecord, TelemetryEvent, TelemetryEventsPage, ToolCallRecord, TurnOutcome,
+    parse_tool_calls, PromiseGuardRecord, TelemetryEvent, TelemetryEventsPage, ToolCallRecord,
+    TurnOutcome,
 };
 
 /// Per-tool usage statistics.

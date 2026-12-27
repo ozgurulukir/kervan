@@ -91,6 +91,94 @@ fn blocked_refusals_do_not_extend_disable_and_recovery_happens() {
 }
 
 #[test]
+fn policy_refusals_do_not_degrade_or_disable_the_tool() {
+    // Six consecutive safety refusals (validation) and six permission denials
+    // must leave Shell Healthy and available: a refusal records neither a
+    // failure nor a success.
+    let tracker = ToolHealthTracker::new();
+    let validation_refusal = ToolExecutionResult::refused(
+        "tu".into(),
+        "Shell".into(),
+        serde_json::json!("Validation error: Command blocked for safety: rm -rf /"),
+    );
+    let permission_refusal = ToolExecutionResult::refused(
+        "tu".into(),
+        "Shell".into(),
+        serde_json::json!("Permission denied: confirmation required"),
+    );
+    for _ in 0..6 {
+        record_health(&tracker, &validation_refusal, false, true);
+        record_health(&tracker, &permission_refusal, false, true);
+    }
+    assert!(
+        tracker.export_records().is_empty(),
+        "refusals are not call outcomes and must not create a health record"
+    );
+    assert!(tracker.is_available("Shell"));
+    assert!(tracker.disabled_tools().is_empty());
+    assert!(tracker.degraded_tools().is_empty());
+}
+
+#[test]
+fn genuine_spawn_and_timeout_failures_still_degrade_then_disable() {
+    let tracker = ToolHealthTracker::new();
+    let spawn_failure = health_result(ToolExecutionKind::Normal, "Shell", true);
+    for _ in 0..3 {
+        record_health(&tracker, &spawn_failure, false, true);
+    }
+    assert_eq!(health_status(&tracker, "Shell"), (ToolStatus::Degraded, 3));
+    let timeout = health_result(ToolExecutionKind::Normal, "Shell", true);
+    for _ in 0..3 {
+        record_health(&tracker, &timeout, true, true);
+    }
+    assert_eq!(
+        health_status(&tracker, "Shell"),
+        (ToolStatus::Disabled, 6),
+        "a genuinely broken tool must still be detected"
+    );
+    let rec = tracker
+        .export_records()
+        .into_iter()
+        .find(|r| r.tool_name == "Shell")
+        .unwrap();
+    assert_eq!(rec.timeout_count, 3);
+}
+
+#[test]
+fn nonzero_exit_records_success_and_alias_shares_the_shell_record() {
+    let tracker = ToolHealthTracker::new();
+    // A shell result carrying a non-zero exit code is a successful tool call
+    // for health: is_error is false, exit_code rides the output payload.
+    for code in [1, 2, 101] {
+        let result = ToolExecutionResult::normal(
+            "tu".into(),
+            "Shell".into(),
+            serde_json::json!({"exit_code": code, "output": "boom"}),
+            false,
+        );
+        record_health(&tracker, &result, false, true);
+    }
+    let alias_result = ToolExecutionResult::normal(
+        "tu".into(),
+        "Bash".into(),
+        serde_json::json!({"exit_code": 1, "output": "boom"}),
+        false,
+    );
+    record_health(&tracker, &alias_result, false, true);
+
+    let records = tracker.export_records();
+    assert_eq!(
+        records.len(),
+        1,
+        "the Bash alias must land in the Shell record"
+    );
+    assert_eq!(records[0].tool_name, "Shell");
+    assert_eq!(records[0].success_count, 4);
+    assert_eq!(records[0].failure_count, 0);
+    assert_eq!(records[0].status, ToolStatus::Healthy);
+}
+
+#[test]
 fn unknown_tool_failure_does_not_create_a_record() {
     let tracker = ToolHealthTracker::new();
     let typo = health_result(ToolExecutionKind::Normal, "TypoedTool", true);

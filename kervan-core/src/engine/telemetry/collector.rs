@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
 use super::types::{
-    DailyStats, PromiseGuardRecord, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage,
-    ToolCallRecord, ToolUsageStat, TurnMetrics, TurnOutcome, UsageStats,
+    parse_tool_calls, DailyStats, PromiseGuardRecord, SessionSnapshot, ShellUsageEntry,
+    TelemetryEventsPage, ToolCallRecord, ToolUsageStat, TurnMetrics, TurnOutcome, UsageStats,
 };
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -570,22 +570,23 @@ impl TelemetryCollector {
             std::collections::HashMap::new();
 
         for (tools_json, calls_json) in rows.flatten() {
-            if let Ok(calls) = serde_json::from_str::<Vec<ToolCallRecord>>(&calls_json) {
-                if !calls.is_empty() {
-                    for call in calls.into_iter().filter(ToolCallRecord::is_accounted) {
-                        let (entry, dur_sum) = tool_map
-                            .entry(call.tool_name.clone())
-                            .or_insert_with(|| (ToolUsageStat::new(call.tool_name), 0));
-                        entry.call_count += 1;
-                        if call.success {
-                            entry.success_count += 1;
-                        } else {
-                            entry.error_count += 1;
-                        }
-                        *dur_sum += call.duration_ms;
+            // Tolerant parse (#1400): an unknown future `kind` must not
+            // drop the whole turn — see `parse_tool_calls`.
+            let calls = parse_tool_calls(&calls_json);
+            if !calls.is_empty() {
+                for call in calls.into_iter().filter(ToolCallRecord::is_accounted) {
+                    let (entry, dur_sum) = tool_map
+                        .entry(call.tool_name.clone())
+                        .or_insert_with(|| (ToolUsageStat::new(call.tool_name), 0));
+                    entry.call_count += 1;
+                    if call.success {
+                        entry.success_count += 1;
+                    } else {
+                        entry.error_count += 1;
                     }
-                    continue;
+                    *dur_sum += call.duration_ms;
                 }
+                continue;
             }
             if let Ok(tools) = serde_json::from_str::<Vec<String>>(&tools_json) {
                 for tool in tools {

@@ -87,7 +87,7 @@ export interface TelemetryToolCallRecord {
   permission_decision: string;
   timed_out?: boolean;
   /** Additive field; absent in older payloads means `normal`. */
-  kind?: "normal" | "aborted" | "blocked";
+  kind?: "normal" | "aborted" | "blocked" | "refused";
 }
 
 export interface TelemetryEventRecord {
