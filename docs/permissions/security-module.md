@@ -10,16 +10,22 @@ The Security module provides three additional layers of protection (independent 
 
 ### 7.1 Dangerous command blocking — `check_dangerous_command()`
 
-A hardcoded blocklist of dangerous commands (substring match, case-insensitive):
+`check_dangerous_command()` in `kervan-core/src/engine/security.rs` tokenizes the
+command line and applies two rule sets (see the security section of
+`INTERNALS.md`):
 
-- `rm -rf /*` / `rm -rf /` — recursive root deletion
-- `:(){ :|:& };:` — fork bomb
-- `dd if=` / `of=/dev/sd*` — block device writes
-- `mkfs` — filesystem formatting
-- `chmod 777 /` / `chmod -r 777 /` — world-writable root
-- `> /etc/passwd` / `> /etc/shadow` — overwrite auth files
-- `shutdown` / `reboot` / `poweroff` / `halt` — system power operations
-- `> /dev/sda*` / `> /dev/nvme*` — direct block device writes
+- **POSIX rules** (`engine/security.rs`) — recursive root/home `rm -rf`, fork
+  bombs, `dd` and redirects to block devices, `mkfs`, world-writable `/`,
+  overwrites of protected auth files, `shutdown`/`reboot`/`poweroff`/`halt`,
+  and command strings carried by `-c`/`eval` and stdin pipes into interpreters.
+- **PowerShell rules** (`engine/security/powershell.rs`) — dispatched when
+  `cfg!(windows)` or on an explicit `pwsh`/`powershell` invocation on any
+  platform. Resolves `Remove-Item` aliases (`rm`, `ri`, `rd`, `rmdir`, `del`,
+  `erase`) case-insensitively and blocks recursive deletes of drive roots,
+  `$HOME`, `$env:SystemRoot`, `C:\Users*`, and registry hives; `Format-Volume`,
+  `Clear-Disk`, `Initialize-Disk`, `Remove-Partition`; `diskpart`;
+  `cmd /c rd /s /q` and `cmd /c del /f /s /q` on a drive root; `Stop-Computer`,
+  `Restart-Computer`, `shutdown`; and destructive `bcdedit` subcommands.
 
 ### 7.2 SSRF protection — `net_guard`
 

@@ -21,6 +21,7 @@
 
 mod error;
 mod pipe_argv;
+mod powershell;
 pub use error::SecurityError;
 mod redaction;
 pub use redaction::redact_secrets;
@@ -345,6 +346,13 @@ fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> 
 
     for inner in command_substitutions(cmd) {
         check_command_at_depth(&inner, depth + 1)?;
+    }
+
+    // PowerShell rules run after the POSIX table: on Windows they cover the
+    // native shell, and on any platform an explicit pwsh/powershell invocation
+    // carries its `-Command` payload into the same check.
+    if powershell::applies(cmd) {
+        powershell::check(cmd)?;
     }
 
     Ok(())
@@ -1321,6 +1329,7 @@ impl<'a> Iterator for MemchrIter<'a> {
 mod tests {
     mod command_tests;
     mod pipe_argv_tests;
+    mod powershell_tests;
     mod redaction_tests;
     mod review_tests;
     mod shell_usage_tests;
