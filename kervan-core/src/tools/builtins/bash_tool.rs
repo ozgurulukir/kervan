@@ -348,8 +348,11 @@ impl Tool for BashTool {
                 // going red (101) must not move tool-health counters. The
                 // exit code stays in the payload below for the model; only
                 // spawn failures, timeouts, and internal errors (the `Err`
-                // arm) are tool failures.
-                let is_error = false;
+                // arm) are tool failures. One exception: a child killed by
+                // a signal has no exit code at all (`code() == None`, shown
+                // as -1) — a segfaulting or OOM-killed shell must still
+                // degrade instead of recording eternal successes.
+                let is_error = status.code().is_none();
 
                 // Include sandbox info in output when sandboxed
                 let stdout = truncate_output(&stdout, output_cap, stdout_capped);

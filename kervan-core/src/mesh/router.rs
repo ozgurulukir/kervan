@@ -1649,10 +1649,20 @@ impl MeshStreamRouter {
 
         let response = match outcome {
             Ok(resp) => resp,
-            Err(e) => match worker.attested_error_response(&request.call_id, &e.to_string()) {
-                Ok(resp) => resp,
-                Err(_) => return,
-            },
+            Err(e) => {
+                // Policy refusals keep their classification across the wire
+                // (#1400) so the caller's health accounting exempts them.
+                let attested = match &e {
+                    ToolError::Refused(_) => {
+                        worker.attested_refused_response(&request.call_id, &e.to_string())
+                    }
+                    _ => worker.attested_error_response(&request.call_id, &e.to_string()),
+                };
+                match attested {
+                    Ok(resp) => resp,
+                    Err(_) => return,
+                }
+            }
         };
         if let Ok(bytes) = serde_json::to_vec(&response) {
             let _ = self

@@ -108,12 +108,16 @@ pub async fn execute_tool(
             ToolExecutionResult::normal(tool_use_id, tool_name, output, result.is_error)
         }
         Err(err) => {
-            let aborted = matches!(err, ToolError::Aborted);
             let output = Value::String(format!("Tool execution error: {}", err));
-            if aborted {
-                ToolExecutionResult::aborted(tool_use_id, tool_name, output)
-            } else {
-                ToolExecutionResult::normal(tool_use_id, tool_name, output, true)
+            match err {
+                ToolError::Aborted => ToolExecutionResult::aborted(tool_use_id, tool_name, output),
+                // A tool-internal policy refusal (e.g. a write-boundary
+                // check in `call`) is not a tool malfunction: route it to
+                // the Refused kind so health accounting exempts it (#1400).
+                ToolError::Refused(_) => {
+                    ToolExecutionResult::refused(tool_use_id, tool_name, output)
+                }
+                _ => ToolExecutionResult::normal(tool_use_id, tool_name, output, true),
             }
         }
     }

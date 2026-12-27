@@ -343,6 +343,12 @@ impl ToolContext {
 pub enum ToolError {
     #[error("Tool execution failed: {0}")]
     ExecutionFailed(String),
+    /// The tool refused the call on policy grounds before doing any work
+    /// (e.g. a write-boundary check inside `call`). The executor maps this
+    /// to `ToolExecutionKind::Refused`, so health accounting never counts
+    /// a guardrail refusal as a tool malfunction (#1400).
+    #[error("Tool refused: {0}")]
+    Refused(String),
     #[error("Tool timed out after {0}ms")]
     Timeout(u64),
     #[error("Tool was aborted")]

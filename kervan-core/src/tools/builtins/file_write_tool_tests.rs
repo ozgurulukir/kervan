@@ -105,6 +105,12 @@ mod tests {
             .await
             .unwrap_err();
 
+        // A boundary refusal is policy, not a tool malfunction: the typed
+        // `Refused` error lets the executor exempt it from health (#1400).
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "boundary refusal must be typed Refused, got: {err:?}"
+        );
         let message = err.to_string();
         assert!(message.contains("outside the allowed working directories"));
         // The tool-level refusal must carry the same remedy the executor's

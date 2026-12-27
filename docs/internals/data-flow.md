@@ -61,17 +61,21 @@ cron/background-task engines that must fail closed. `QueryEngineConfig` and
 snapshots (recent messages, budget, expanded tools) the engine config must not.
 
 **Tool-health accounting (#1400):** only genuine tool malfunctions move the
-health failure counters — spawn failures, timeouts, and internal errors reach
-the tracker as `Normal` results with `is_error`. Aborted turns, health-blocked
-dispatches, and policy refusals (`Refused`: input validation, permission
-denies, read-only trust scope, operator decline) record neither a failure nor
-a success, so repeated guardrail refusals cannot degrade or disable the tool
-they guard. A shell command's non-zero exit code is the command's outcome, not
-a malfunction: the shell tool reports success with `exit_code` in the payload
-the model sees. Health records are keyed by canonical tool name, so the
-`bash`/`sh`/`pwsh` aliases and historical `Bash` rows share the `Shell` record
-(including when persisted rows are loaded at boot). Thresholds are unchanged
-(degrade at 3, disable at 6 consecutive failures, 30-minute recovery).
+health failure counters — spawn failures, timeouts, signal deaths, and
+internal errors reach the tracker as `Normal` results with `is_error`.
+Aborted turns, health-blocked dispatches, and policy refusals (`Refused`:
+input validation, permission denies, read-only trust scope, operator decline,
+and tool-internal boundary checks reported as `ToolError::Refused` from
+`call`) record neither a failure nor a success, so repeated guardrail
+refusals cannot degrade or disable the tool they guard; remote refusals carry
+the same classification inside the attested payload. A shell command's
+non-zero exit code is the command's outcome, not a malfunction: the shell
+tool reports success with `exit_code` in the payload the model sees. Health
+records are keyed by canonical tool name, so the `bash`/`sh`/`pwsh` aliases
+and historical `Bash` rows share the `Shell` record (merged at boot and
+pruned from the persisted state on save, so restarts never re-count them).
+Thresholds are unchanged (degrade at 3, disable at 6 consecutive failures,
+30-minute recovery).
 
 **Grace enforcement + rules snapshot (#1198):** the 100% iteration grace and
 the cost/token budget grace are enforced, not advisory — tool calls in a grace

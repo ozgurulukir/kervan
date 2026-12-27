@@ -192,6 +192,10 @@ mod tests {
             .await
             .unwrap_err();
 
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "boundary refusal must be typed Refused, got: {err:?}"
+        );
         assert!(err.to_string().contains("symlink"));
         assert_eq!(
             std::fs::read_to_string(&outside_file).unwrap(),

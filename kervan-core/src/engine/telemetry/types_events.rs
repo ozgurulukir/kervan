@@ -61,6 +61,58 @@ impl ToolCallRecord {
     }
 }
 
+/// Parse a serialized `turns.tool_calls` payload tolerantly: one entry
+/// whose `kind` this build does not know (written by a newer build) must
+/// not drop the whole turn's calls — that entry falls back to `Normal`
+/// accounting, and entries that fail for any other reason are skipped.
+/// Unparseable input yields an empty vec, preserving the callers'
+/// fall-back to the plain `tools_used` name list.
+pub fn parse_tool_calls(json: &str) -> Vec<ToolCallRecord> {
+    let Ok(mut values) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
+        return Vec::new();
+    };
+    values
+        .drain(..)
+        .filter_map(|mut value| {
+            if let Ok(record) = serde_json::from_value::<ToolCallRecord>(value.clone()) {
+                return Some(record);
+            }
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("normal".to_string()),
+                );
+            }
+            serde_json::from_value(value).ok()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tool_calls_tolerates_unknown_kind_without_dropping_the_turn() {
+        let json = r#"[
+            {"tool_name":"Shell","duration_ms":3,"success":false,"permission_decision":"refused","kind":"refused"},
+            {"tool_name":"Shell","duration_ms":5,"success":true,"permission_decision":"allow","kind":"from_the_future"},
+            {"tool_name":"Grep","duration_ms":1,"success":true,"permission_decision":"allow"}
+        ]"#;
+        let calls = parse_tool_calls(json);
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].kind, ToolExecutionKind::Refused);
+        assert_eq!(calls[1].kind, ToolExecutionKind::Normal);
+        assert_eq!(calls[2].tool_name, "Grep");
+    }
+
+    #[test]
+    fn parse_tool_calls_garbage_is_empty() {
+        assert!(parse_tool_calls("not json").is_empty());
+        assert!(parse_tool_calls("[]").is_empty());
+    }
+}
+
 /// Promise-guard firing attached to the retry turn's `turns` row (#1058).
 /// Recorded on the turn AFTER the injected correction, together with that
 /// turn's outcome, so the retry-tool rate is derivable from one row.

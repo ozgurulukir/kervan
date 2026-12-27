@@ -62,8 +62,10 @@ issue; a few slices remain partial by design and say so.
   run with a warning in the dynamic reminder (kept out of the cached prompt)
 - Auto-recovers after 5 consecutive successes, or lazily after 30 minutes
   in a non-Healthy status
-- Only genuine outcomes move the counters: an aborted turn or a disabled-tool
-  refusal neither degrades a tool nor postpones its recovery
+- Only genuine outcomes move the counters: an aborted turn, a disabled-tool
+  or policy refusal (validation, permission deny, write boundary), or a shell
+  command's non-zero exit code neither degrades a tool nor postpones its
+  recovery — spawn failures, timeouts, and signal deaths still count
 - **Visible on demand**: the `toolHealth` RPC returns a snapshot (per-tool
   status, counts, last failure reasons, thresholds), surfaced as
   `/health [all]` in Telegram/WhatsApp/Feishu/the web UI and as the

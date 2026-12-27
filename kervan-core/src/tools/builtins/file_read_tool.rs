@@ -123,13 +123,15 @@ impl Tool for FileReadTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
+        // Boundary refusal = policy, not a malfunction (#1400): `Refused`
+        // keeps it out of tool-health failure accounting.
         let resolved = resolve_and_validate_path(
             file_path_str,
             &context.cwd,
             &extra_dirs,
             BoundaryAccess::Read,
         )
-        .map_err(ToolError::ExecutionFailed)?;
+        .map_err(ToolError::Refused)?;
         reject_oversized_file(&resolved).await?;
 
         let offset = input
@@ -347,6 +349,10 @@ mod tests {
             .await
             .unwrap_err();
 
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "boundary refusal must be typed Refused, got: {err:?}"
+        );
         let message = err.to_string();
         assert!(message.contains("outside the allowed working directories"));
         assert!(

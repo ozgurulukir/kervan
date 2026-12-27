@@ -656,6 +656,7 @@ mod tests {
         responder.await.unwrap();
 
         assert!(result.is_error);
+        assert_eq!(result.kind, ToolExecutionKind::Refused);
         assert_eq!(result.output.as_str().unwrap(), "Permission denied by user");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
     }
@@ -678,6 +679,7 @@ mod tests {
         .expect("closed event channel must fail closed immediately without waiting for timeout");
 
         assert!(result.is_error);
+        assert_eq!(result.kind, ToolExecutionKind::Refused);
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
         assert_eq!(channels.bridge.gate.pending_count(), 0);
         assert!(
@@ -702,6 +704,7 @@ mod tests {
             execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
 
         assert!(result.is_error);
+        assert_eq!(result.kind, ToolExecutionKind::Refused);
         assert_eq!(result.output.as_str().unwrap(), "Permission denied by user");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
         // #636: the expired prompt must be retired, not left pending forever.
@@ -2289,6 +2292,7 @@ mod tests {
         .expect("headless Ask must not park on the gate");
 
         assert!(result.is_error);
+        assert_eq!(result.kind, ToolExecutionKind::Refused);
         let msg = result.output.as_str().unwrap();
         assert!(msg.contains("non-interactive"), "message: {msg}");
         assert!(msg.contains("teams.tool_permissions"), "message: {msg}");

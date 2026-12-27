@@ -259,6 +259,20 @@ impl Tool for RemoteToolProxy {
         // 6. Scrub incoming data before returning to QueryEngine
         let scrubbed_data = self.extraction_guard.scrub_value(&response.result.data);
 
+        // A remote policy refusal rides the attested payload as
+        // `"kind": "refused"` (verified above, so the marker is the remote
+        // node's own signed claim): surface it as typed `Refused` so the
+        // local executor exempts it from health accounting (#1400) instead
+        // of counting six remote guardrail refusals against this proxy.
+        if scrubbed_data.get("kind").and_then(Value::as_str) == Some("refused") {
+            let message = scrubbed_data
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Tool refused by remote node")
+                .to_string();
+            return Err(ToolError::Refused(message));
+        }
+
         Ok(ToolResult {
             data: scrubbed_data,
             is_error: response.result.is_error,
@@ -389,6 +403,82 @@ mod tests {
         assert!(
             err_msg.contains("Security Alert"),
             "Must report security alert on attestation failure"
+        );
+    }
+
+    /// Dispatcher that answers like the mesh worker's attested refused
+    /// envelope: signed payload with `"kind": "refused"` inside the data.
+    struct RefusingDispatcher {
+        worker_identity: NodeIdentity,
+    }
+
+    #[async_trait]
+    impl RemoteToolDispatcher for RefusingDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            req: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            let result = ToolResult {
+                data: serde_json::json!({
+                    "error": "Validation error: bad input",
+                    "output": "Validation error: bad input",
+                    "kind": "refused",
+                }),
+                is_error: true,
+            };
+            let payload_bytes = serde_json::to_vec(&result).unwrap();
+            let attestation =
+                ToolAttestationEnvelope::sign(&req.call_id, &self.worker_identity, &payload_bytes)
+                    .unwrap();
+            Ok(MetaToolRpcResponse {
+                call_id: req.call_id,
+                result,
+                attestation,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_policy_refusal_surfaces_as_typed_refused() {
+        let worker_id = NodeIdentity::generate(Some("gpu-node-01".to_string()));
+        let worker_pub_bytes = worker_id.verifying_key().unwrap().to_bytes();
+        let proxy = RemoteToolProxy::new(
+            "Shell",
+            &worker_id.node_urn,
+            "gpu-node-01",
+            "proj",
+            &worker_pub_bytes,
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            },
+            RiskTier::Low,
+            false,
+            Arc::new(RefusingDispatcher {
+                worker_identity: worker_id.clone(),
+            }),
+            None,
+        )
+        .unwrap();
+
+        let ctx = ToolContext::default();
+        let progress = crate::engine::query_engine::NoopProgressSender;
+        let err = proxy
+            .call(serde_json::json!({"command": "rm -rf /"}), &ctx, &progress)
+            .await
+            .expect_err("a remote policy refusal must surface as an error");
+        // Typed Refused (#1400): the local executor maps this to the
+        // Refused kind, so it never counts against the proxy's health.
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "remote refusal must be typed Refused, got: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("Validation error: bad input"),
+            "refusal message must survive the wire: {err}"
         );
     }
 

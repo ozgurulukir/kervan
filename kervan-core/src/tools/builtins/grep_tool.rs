@@ -163,8 +163,9 @@ impl Tool for GrepTool {
             .unwrap_or_default();
         let search_path = match input.get("path").and_then(|v| v.as_str()) {
             Some(p) => {
+                // Boundary refusal = policy, not a malfunction (#1400).
                 resolve_and_validate_path(p, &context.cwd, &extra_dirs, BoundaryAccess::Read)
-                    .map_err(ToolError::ExecutionFailed)?
+                    .map_err(ToolError::Refused)?
             }
             None => context.cwd.clone(),
         };

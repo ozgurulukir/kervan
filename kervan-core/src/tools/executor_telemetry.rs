@@ -35,14 +35,20 @@ pub fn classify(result: ToolExecutionResult, duration_ms: u64) -> MeasuredToolEx
             owned.as_str()
         }
     };
-    let permission_decision = if matches!(
-        result.kind,
-        ToolExecutionKind::Blocked | ToolExecutionKind::Refused
-    ) || (result.is_error && text.starts_with("Permission denied:"))
-    {
-        "deny"
-    } else {
-        "allow"
+    // Validation/boundary refusals are not permission denies: label them
+    // `refused` so the stats field does not conflate a safety refusal with
+    // an operator/rule deny (the kind already separates all three).
+    let permission_decision = match result.kind {
+        ToolExecutionKind::Blocked => "deny",
+        ToolExecutionKind::Refused => {
+            if text.contains("Permission denied:") {
+                "deny"
+            } else {
+                "refused"
+            }
+        }
+        _ if result.is_error && text.starts_with("Permission denied:") => "deny",
+        _ => "allow",
     };
     let timed_out = result.kind == ToolExecutionKind::Normal
         && result.is_error
@@ -77,7 +83,9 @@ mod tests {
     }
 
     #[test]
-    fn refused_records_deny_and_own_kind() {
+    fn refused_records_refused_decision_and_own_kind() {
+        // A validation refusal is not a permission deny: the decision
+        // label says `refused`, the kind carries the classification.
         let result = ToolExecutionResult::refused(
             "tu".into(),
             "Shell".into(),
@@ -85,9 +93,19 @@ mod tests {
         );
         let record = classify(result, 3).to_record();
         assert_eq!(record.kind, ToolExecutionKind::Refused);
-        assert_eq!(record.permission_decision, "deny");
+        assert_eq!(record.permission_decision, "refused");
         assert!(!record.success);
         assert!(!record.is_accounted());
+
+        // A permission refusal keeps the `deny` decision label.
+        let result = ToolExecutionResult::refused(
+            "tu".into(),
+            "Shell".into(),
+            json!("Permission denied: confirmation required"),
+        );
+        let record = classify(result, 3).to_record();
+        assert_eq!(record.kind, ToolExecutionKind::Refused);
+        assert_eq!(record.permission_decision, "deny");
     }
 
     #[test]

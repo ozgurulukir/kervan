@@ -230,6 +230,25 @@ async fn test_bash_nonzero_exit_codes_are_not_tool_errors() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn test_bash_signal_killed_child_is_a_tool_error() {
+    // A child killed by a signal has no exit code (`exit_code: -1`): that
+    // is abnormal termination, not a command outcome, so it counts as a
+    // tool failure — a permanently segfaulting shell must still degrade.
+    let tool = BashTool::new();
+    let ctx = make_context();
+    let progress = NoopProgress;
+
+    let result = tool
+        .call(json!({"command": "kill -9 $$"}), &ctx, &progress)
+        .await
+        .unwrap();
+
+    assert!(result.is_error, "signal-killed child must be a tool error");
+    assert_eq!(result.data.get("exit_code").unwrap().as_i64().unwrap(), -1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn test_bash_timeout() {
     let tool = BashTool::new();
     let ctx = make_context();
