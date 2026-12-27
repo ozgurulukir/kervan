@@ -33,6 +33,28 @@ The engine internals documentation was reorganized into the [Internals](internal
 - [Fixture Schedule & Template Confinement](internals/fixture-schedule.md) — fixture scheduling rules.
 - [Desktop Shell Bridge](internals/desktop-shell-bridge.md) — `kervan-desktop` IPC bridge.
 
+## Security: POSIX / PowerShell destructive-command split
+
+`engine/security.rs::check_dangerous_command()` is the single entry point called by
+`BashTool`, but the destructive-command rule set is split by shell flavour:
+
+- **POSIX rules** — `kervan-core/src/engine/security.rs` (`BLOCKED_COMMANDS`,
+  `check_rm`, `check_dd`, `check_redirects`, `check_chmod`, `command_payloads`).
+  They always run first, for every command line.
+- **PowerShell rules** — `kervan-core/src/engine/security/powershell.rs`
+  (`powershell::check`), dispatched from a single hook in `check_command_at_depth`.
+  They apply when `cfg!(windows)` (the native shell is PowerShell) or when the
+  command line contains an explicit `pwsh`/`powershell` invocation on any
+  platform; `-Command`/`-c` payloads are re-checked through the same rule set.
+
+PowerShell matching resolves the cmdlet through the `Remove-Item` alias set
+(`rm`, `ri`, `rd`, `rmdir`, `del`, `erase`), ignores case, and uses a
+PowerShell-aware tokenizer so Windows drive roots (`C:\`), `$HOME`,
+`$env:SystemRoot`, `C:\Users*`, registry hives, disk/volume cmdlets, `diskpart`,
+`cmd /c rd /s /q` / `del /f /s /q`, power cmdlets, and destructive `bcdedit`
+subcommands are blocked without refusing benign build/temp cleanup. WSL and
+bash-on-Windows continue through the POSIX table.
+
 ## Memory maintenance cadences
 
 The maintenance section of [Memory Mechanism](internals/memory.md)

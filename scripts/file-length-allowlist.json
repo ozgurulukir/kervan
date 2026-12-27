@@ -248,8 +248,8 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/security.rs": {
-    "max": 1327,
-    "reason": "shell usage module wiring (#886)"
+    "max": 1336,
+    "reason": "shell usage module wiring (#886); PowerShell rule dispatch hook (#1405)"
   },
   "kervan-core/src/engine/session_memory.rs": {
     "max": 476,
