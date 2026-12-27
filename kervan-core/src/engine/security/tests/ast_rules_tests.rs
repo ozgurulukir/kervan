@@ -86,3 +86,29 @@ fn ast_pass_falls_back_to_text_verdict_on_error_trees() {
         pipe("sh")
     );
 }
+
+#[test]
+fn ast_rule_parity_gaps_stay_covered_by_text_twin() {
+    // The ported AST rule inspects literal argv[0] only. Until basename
+    // resolution, wrapper unwrapping and recursive payload inspection are
+    // ported, the text twin is authoritative for these shapes. Pinning the
+    // gaps keeps a future text-rule deletion (#1406) from silently reopening
+    // them.
+    let cases: &[(&str, &str)] = &[
+        ("echo data | /bin/sh", "piped_into_interpreter"),
+        ("echo data | /usr/bin/python3", "piped_into_interpreter"),
+        ("echo data | sudo sh", "piped_into_interpreter"),
+        ("echo data | env sh", "piped_into_interpreter"),
+        ("echo data | sh -c 'rm -rf /'", "recursive_force_delete"),
+    ];
+    for (cmd, expected_kind) in cases {
+        assert_eq!(check(cmd), Ok(()), "ast pass must stay silent: {cmd}");
+        assert_eq!(
+            check_dangerous_command(cmd)
+                .err()
+                .and_then(|err| err.command_refusal_kind()),
+            Some(*expected_kind),
+            "text twin must cover parity gap: {cmd}"
+        );
+    }
+}

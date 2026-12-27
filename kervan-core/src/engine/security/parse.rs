@@ -26,6 +26,11 @@ const ALLOWED_NAMED_KINDS: &[&str] = &[
     "concatenation",
 ];
 
+// Anonymous operator tokens permitted between commands. `&` (background) and
+// `|&` (combined stdout/stderr pipe) are excluded: only `&& || ; |` and line
+// breaks form a word-only command sequence.
+const ALLOWED_OPERATORS: &[&str] = &["&&", "||", ";", "|", "\n"];
+
 // Characters that make an unquoted word dynamic or structural and therefore
 // unresolvable statically: globs, brace expansion, parameter/arithmetic/
 // command expansion, tilde expansion, escapes, and shell operators.
@@ -82,19 +87,27 @@ fn collect_groups(node: Node<'_>, source: &str, out: &mut Vec<Vec<Vec<String>>>)
     match node.kind() {
         "program" | "list" => {
             let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                collect_groups(child, source, out)?;
+            for child in node.children(&mut cursor) {
+                if child.is_named() {
+                    collect_groups(child, source, out)?;
+                } else if !ALLOWED_OPERATORS.contains(&child.kind()) {
+                    return None;
+                }
             }
             Some(())
         }
         "pipeline" => {
             let mut commands = Vec::new();
             let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                if child.kind() != "command" {
+            for child in node.children(&mut cursor) {
+                if child.is_named() {
+                    if child.kind() != "command" {
+                        return None;
+                    }
+                    commands.push(extract_argv(child, source)?);
+                } else if !ALLOWED_OPERATORS.contains(&child.kind()) {
                     return None;
                 }
-                commands.push(extract_argv(child, source)?);
             }
             if commands.is_empty() {
                 return None;

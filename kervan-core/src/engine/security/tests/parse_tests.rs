@@ -36,6 +36,11 @@ fn word_only_sequence_rejects_non_word_nodes() {
         None
     );
     assert_eq!(word_only_command_sequence("echo hi # comment"), None);
+    // Only `&& || ; |` join a word-only sequence; background `&` and `|&`
+    // introduce operators outside the allowlist.
+    assert_eq!(word_only_command_sequence("echo hi &"), None);
+    assert_eq!(word_only_command_sequence("echo a & echo b"), None);
+    assert_eq!(word_only_command_sequence("echo a |& cat"), None);
 }
 
 #[test]
