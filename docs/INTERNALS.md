@@ -38,14 +38,25 @@ The engine internals documentation was reorganized into the [Internals](internal
 `engine/security.rs::check_dangerous_command()` is the single entry point called by
 `BashTool`, but the destructive-command rule set is split by shell flavour:
 
+- **Parse gate and AST rules** — `kervan-core/src/engine/security/parse.rs`
+  and `ast_rules.rs`. `check_command_at_depth` first runs the AST pass on the
+  heredoc-stripped line: `tree-sitter-bash` parses the command, a
+  `root_node().has_error()` tree fails closed to the text checker, and
+  `word_only_pipelines` extracts static argv only for command sequences joined
+  by `&& || ; |` whose every named node is in the word-only allowlist and whose
+  words contain no globs, brace/parameter expansion, tilde expansion, or
+  escapes. `PipedIntoInterpreter` is the first rule ported onto the tree, with
+  its text twin still active as a second pass; `tests/census_tests.rs` (generated
+  by `scripts/generate-shell-verdict-census.mjs` from the pre-change tree) pins
+  99 expected verdicts so no previously refused command becomes auto-approved.
 - **POSIX rules** — `kervan-core/src/engine/security.rs` (`BLOCKED_COMMANDS`,
   `check_rm`, `check_dd`, `check_redirects`, `check_chmod`, `command_payloads`).
-  They always run first, for every command line. `check_command_at_depth` strips
-  terminated heredoc bodies before splitting (via
-  `shell_usage::strip_heredocs_for_security`), leaving redirects and commands
-  outside the body intact and keeping unterminated heredocs intact so checks
-  fail closed; interpreter-fed bodies and unquoted-body expansions await a full
-  shell parse.
+  They always run, for every command line, after the AST pass.
+  `check_command_at_depth` strips terminated heredoc bodies before splitting
+  (via `shell_usage::strip_heredocs_for_security`), leaving redirects and
+  commands outside the body intact and keeping unterminated heredocs intact so
+  checks fail closed; interpreter-fed bodies and unquoted-body expansions are
+  not analysed.
 - **PowerShell rules** — `kervan-core/src/engine/security/powershell.rs`
   (`powershell::check`), dispatched from a single hook in `check_command_at_depth`.
   They apply when `cfg!(windows)` (the native shell is PowerShell) or when the
