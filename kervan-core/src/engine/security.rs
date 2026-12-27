@@ -20,14 +20,14 @@
 // ---------------------------------------------------------------------------
 
 mod error;
+mod pipe_argv;
 pub use error::SecurityError;
 mod redaction;
 pub use redaction::redact_secrets;
 #[cfg(test)]
 use redaction::{redact_with_pass_cap, MAX_REDACTION_PASSES};
 
-// Interpreter names that must never receive a piped command, and whose `-c`
-// payload is re-checked as a command in its own right.
+// Interpreter names whose `-c` payload is re-checked and whose stdin-piped form is refused.
 const INTERPRETER_NAMES: &[&str] = &[
     "bash",
     "sh",
@@ -482,10 +482,9 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Sec
     }
 
     // A wrapper walk that consumes every option token can leave arbitrary text
-    // in command position (`flock /tmp/l -c '<cmd>'` used to resolve to the
-    // command name `<cmd>`), and a name that is empty or contains whitespace is
-    // not a command at all. Re-check the remainder instead of letting an
-    // unrecognizable name through.
+    // in command position (`flock /tmp/l -c '<cmd>'`), and an empty or
+    // whitespace-containing name is not a command at all. Re-check the
+    // remainder instead of letting an unrecognizable name through.
     if command.is_empty() || command.contains(char::is_whitespace) {
         let remainder = args.join(" ");
         if !remainder.trim().is_empty() {
@@ -494,8 +493,8 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Sec
         return Ok(());
     }
 
-    // Piping straight into an interpreter: `curl … | bash`.
-    if separator == '|' && INTERPRETER_NAMES.contains(&command.as_str()) {
+    // Piping a program on stdin into an interpreter: `curl … | bash`.
+    if separator == '|' && pipe_argv::reads_program_from_stdin(&command, &args) {
         return Err(SecurityError::PipedIntoInterpreter(command));
     }
 
@@ -597,7 +596,6 @@ fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
         }
         return out;
     }
-
     if carries_command_string(&name) {
         for (index, arg) in args.iter().enumerate() {
             match command_flag_form(&name, arg) {
@@ -632,6 +630,7 @@ fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
             }
         }
     }
+    out.extend(pipe_argv::extra_eval_payloads(&name, args));
 
     // `watch '<cmd>'` and `systemd-run … <cmd>` run their remaining arguments.
     if matches!(name.as_str(), "watch" | "systemd-run") {
@@ -1321,6 +1320,7 @@ impl<'a> Iterator for MemchrIter<'a> {
 #[cfg(test)]
 mod tests {
     mod command_tests;
+    mod pipe_argv_tests;
     mod redaction_tests;
     mod review_tests;
     mod shell_usage_tests;
