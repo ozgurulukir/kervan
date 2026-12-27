@@ -10,15 +10,17 @@ The Security module provides three additional layers of protection (independent 
 
 ### 7.1 Dangerous command blocking — `check_dangerous_command()`
 
-`check_dangerous_command()` in `kervan-core/src/engine/security.rs` tokenizes the
-command line and applies two rule sets (see the security section of
-`INTERNALS.md`). Terminated heredoc bodies are stripped before splitting (via
-`shell_usage::strip_heredocs_for_security`, including inside command
-substitutions) so body text never becomes a phantom command; an unterminated
-heredoc is left intact so the checks fail closed, and redirects or commands
-outside the body are still checked. Interpreter-fed bodies and expansions
-inside unquoted bodies are not analysed; full shell parsing is tracked
-separately.
+`check_dangerous_command()` in `kervan-core/src/engine/security.rs` applies a
+`tree-sitter-bash` parse gate and word-only AST pass ahead of the text rule
+sets (see the security section of `INTERNALS.md`). Terminated heredoc bodies are
+stripped before splitting (via `shell_usage::strip_heredocs_for_security`,
+including inside command substitutions) so body text never becomes a phantom
+command; an unterminated heredoc is left intact so the checks fail closed, and
+redirects or commands outside the body are still checked. The AST layer falls
+back to the text checker on any parse error (`root_node().has_error()`),
+unsupported named node, or dynamic shell word (globs, brace/parameter
+expansion, escapes), so it never approves a command on its own; a committed
+99-command verdict census asserts zero verdict changes.
 
 - **POSIX rules** (`engine/security.rs`) — recursive root/home `rm -rf`, fork
   bombs, `dd` and redirects to block devices, `mkfs`, world-writable `/`,

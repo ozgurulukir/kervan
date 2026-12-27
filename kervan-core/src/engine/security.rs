@@ -19,7 +19,9 @@
 // fail open on the shapes a model actually emits.
 // ---------------------------------------------------------------------------
 
+mod ast_rules;
 mod error;
+mod parse;
 mod pipe_argv;
 mod powershell;
 pub use error::SecurityError;
@@ -337,6 +339,10 @@ fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> 
     // substitution scan. An unterminated heredoc keeps its text so the checks
     // below fail closed on the remaining lines.
     let cmd = shell_usage::strip_heredocs_for_security(cmd);
+
+    // Staged AST pass: a parse error, unsupported node, or dynamic word falls
+    // back to the text checker below, so no verdict changes during migration.
+    ast_rules::check(&cmd)?;
 
     // Fork bomb: a distinctive literal, matched on the whitespace-free text so
     // the classic spacing variants are all caught.
@@ -1332,8 +1338,11 @@ impl<'a> Iterator for MemchrIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod ast_rules_tests;
+    mod census_tests;
     mod command_tests;
     mod heredoc_tests;
+    mod parse_tests;
     mod pipe_argv_tests;
     mod powershell_tests;
     mod redaction_tests;
