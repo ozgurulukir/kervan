@@ -24,6 +24,9 @@ pub(crate) use projects_new::scm_projects_new;
 #[path = "projects_switch.rs"]
 mod projects_switch;
 pub(super) use projects_switch::scm_projects_switch;
+#[cfg(test)]
+#[path = "projects_persist_tests.rs"]
+mod projects_persist_tests;
 
 pub(super) async fn scm_projects_status(
     shared: &SharedState,

@@ -224,13 +224,15 @@ async fn test_federated_catalog_cross_workspace_reactive_invalidation() {
     let registry = Arc::new(ProjectRegistry::new_with_path(registry_file));
     registry
         .ensure_registered(&backend_dir.to_string_lossy(), Some("Backend".to_string()))
-        .await;
+        .await
+        .unwrap();
     registry
         .ensure_registered(
             &frontend_dir.to_string_lossy(),
             Some("Frontend".to_string()),
         )
-        .await;
+        .await
+        .unwrap();
 
     let fleet_bus = Arc::new(FleetEventBus::new(256));
 

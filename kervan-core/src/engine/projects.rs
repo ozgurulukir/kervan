@@ -236,10 +236,10 @@ impl ProjectRegistry {
     /// Register a new project. Returns error if cwd already exists.
     pub async fn register(&self, cwd: String, description: String) -> Result<ProjectEntry, String> {
         let _save_guard = self.save_lock.lock().await;
-        let mut entries = self.entries.lock().await;
+        let mut next = self.entries.lock().await.clone();
 
         // Check for duplicate cwd
-        if let Some(existing) = entries.iter().find(|e| e.cwd == cwd) {
+        if let Some(existing) = next.iter().find(|e| e.cwd == cwd) {
             return Err(format!(
                 "Project already exists: [{}] {} — use /projects {} to switch",
                 existing.id, existing.description, existing.id
@@ -253,26 +253,25 @@ impl ProjectRegistry {
             created_at: chrono::Utc::now().to_rfc3339(),
             last_accessed: Some(chrono::Utc::now().to_rfc3339()),
         };
-        entries.push(entry.clone());
-        let snapshot = entries.clone();
-        drop(entries);
-        self.save_atomic(&snapshot).await;
+        next.push(entry.clone());
+        self.save_atomic(&next).await?;
+        *self.entries.lock().await = next;
         Ok(entry)
     }
 
     /// Update last_accessed timestamp for a project.
-    pub async fn touch(&self, cwd: &str) {
+    pub async fn touch(&self, cwd: &str) -> Result<(), String> {
         let _save_guard = self.save_lock.lock().await;
-        let mut entries = self.entries.lock().await;
-        for e in entries.iter_mut() {
+        let mut next = self.entries.lock().await.clone();
+        for e in next.iter_mut() {
             if e.cwd == cwd {
                 e.last_accessed = Some(chrono::Utc::now().to_rfc3339());
                 break;
             }
         }
-        let snapshot = entries.clone();
-        drop(entries);
-        self.save_atomic(&snapshot).await;
+        self.save_atomic(&next).await?;
+        *self.entries.lock().await = next;
+        Ok(())
     }
 
     /// Update description for a project.
@@ -282,8 +281,8 @@ impl ProjectRegistry {
         description: String,
     ) -> Result<(), String> {
         let _save_guard = self.save_lock.lock().await;
-        let mut entries = self.entries.lock().await;
-        let matches: Vec<usize> = entries
+        let mut next = self.entries.lock().await.clone();
+        let matches: Vec<usize> = next
             .iter()
             .enumerate()
             .filter(|(_, e)| e.id.starts_with(id_prefix))
@@ -292,10 +291,9 @@ impl ProjectRegistry {
         match matches.len() {
             0 => Err("Project not found".to_string()),
             1 => {
-                entries[matches[0]].description = description;
-                let snapshot = entries.clone();
-                drop(entries);
-                self.save_atomic(&snapshot).await;
+                next[matches[0]].description = description;
+                self.save_atomic(&next).await?;
+                *self.entries.lock().await = next;
                 Ok(())
             }
             _ => Err("Ambiguous prefix".to_string()),
@@ -370,15 +368,14 @@ impl ProjectRegistry {
             }
         }
 
-        let mut entries = self.entries.lock().await;
-        let index = entries
+        let mut next = self.entries.lock().await.clone();
+        let index = next
             .iter()
             .position(|e| e.id == target.id)
             .ok_or_else(|| format!("Project '{}' no longer exists", target.id))?;
-        let removed = entries.remove(index);
-        let snapshot = entries.clone();
-        drop(entries);
-        self.save_atomic(&snapshot).await;
+        let removed = next.remove(index);
+        self.save_atomic(&next).await?;
+        *self.entries.lock().await = next;
         Ok(removed)
     }
 
@@ -388,10 +385,10 @@ impl ProjectRegistry {
         &self,
         cwd: &str,
         description: Option<String>,
-    ) -> (ProjectEntry, bool) {
+    ) -> Result<(ProjectEntry, bool), String> {
         if let Some(entry) = self.find_by_cwd(cwd).await {
-            self.touch(cwd).await;
-            return (entry, false);
+            self.touch(cwd).await?;
+            return Ok((entry, false));
         }
         let desc = description.unwrap_or_else(|| {
             std::path::Path::new(cwd)
@@ -400,11 +397,13 @@ impl ProjectRegistry {
                 .unwrap_or_else(|| cwd.to_string())
         });
         match self.register(cwd.to_string(), desc).await {
-            Ok(entry) => (entry, true),
-            Err(_) => {
-                // Race condition: another thread registered it
-                let entry = self.find_by_cwd(cwd).await.unwrap();
-                (entry, false)
+            Ok(entry) => Ok((entry, true)),
+            Err(error) => {
+                // Duplicate race vs. a real error (e.g. failed persist).
+                match self.find_by_cwd(cwd).await {
+                    Some(entry) => Ok((entry, false)),
+                    None => Err(error),
+                }
             }
         }
     }
@@ -474,19 +473,18 @@ impl ProjectRegistry {
         }
     }
 
-    async fn save_atomic(&self, entries: &[ProjectEntry]) {
-        let json = match serde_json::to_string_pretty(entries) {
-            Ok(json) => json,
-            Err(error) => {
-                crate::log_lifecycle!(
-                    warn,
-                    "[projects] WARNING: could not serialize registry for {}: {}",
-                    self.file_path.display(),
-                    error
-                );
-                return;
-            }
-        };
+    /// Persist a snapshot atomically. Returns an error on serialize or I/O
+    /// failure so no mutation can report success for an unsaved change.
+    async fn save_atomic(&self, entries: &[ProjectEntry]) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(entries).map_err(|error| {
+            let message = format!(
+                "could not serialize registry for {}: {}",
+                self.file_path.display(),
+                error
+            );
+            crate::log_lifecycle!(warn, "[projects] WARNING: {}", message);
+            message
+        })?;
         let path = self.file_path.clone();
         // Propagate the blocking result out of the worker: a failed
         // write/rename used to vanish silently and the registry quietly
@@ -516,22 +514,23 @@ impl ProjectRegistry {
         })
         .await
         .unwrap_or_else(|error| Err(std::io::Error::other(error)));
-        if let Err(error) = result {
-            crate::log_lifecycle!(
-                warn,
-                "[projects] WARNING: could not persist registry to {}: {}",
+        result.map_err(|error| {
+            let message = format!(
+                "could not persist registry to {}: {}",
                 self.file_path.display(),
                 error
             );
-        }
+            crate::log_lifecycle!(warn, "[projects] WARNING: {}", message);
+            message
+        })
     }
 
     /// Re-persist the current registry under the save lock so a shutdown
     /// racing a mutation cannot leave a stale snapshot on disk (#573 finding 4).
-    pub async fn flush(&self) {
+    pub async fn flush(&self) -> Result<(), String> {
         let _save = self.save_lock.lock().await;
         let entries = self.entries.lock().await.clone();
-        self.save_atomic(&entries).await;
+        self.save_atomic(&entries).await
     }
 }
 

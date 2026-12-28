@@ -473,3 +473,113 @@ async fn unreadable_projects_json_is_quarantined_and_preserved_aside() {
         "the warning names the quarantine destination: {warnings}"
     );
 }
+
+/// Orphan tmp files a failed save must never leave behind.
+fn tmp_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(".tmp."))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Make `projects.json` unwritable by putting a directory at the rename
+/// destination. Unlike chmod, this fails deterministically even when tests run
+/// as root: `save_atomic` writes its uuid tmp file, then the rename fails.
+fn make_registry_target_unwritable(dir: &std::path::Path) {
+    let file = dir.join("projects.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+}
+
+/// Regression (#1435): every mutation must fail loudly when the registry
+/// cannot be persisted, leave in-memory state untouched (no phantom success on
+/// later reads), and clean up its uuid tmp file.
+#[tokio::test]
+async fn persist_failure_propagates_from_every_mutation_and_cleans_tmp_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let a = reg
+        .register("/workspace/a".to_string(), "A".to_string())
+        .await
+        .unwrap();
+    let _b = reg
+        .register("/workspace/b".to_string(), "B".to_string())
+        .await
+        .unwrap();
+
+    make_registry_target_unwritable(dir);
+
+    let err = reg
+        .register("/workspace/c".to_string(), "C".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+
+    let err = reg.touch(&a.cwd).await.unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+
+    let err = reg
+        .update_description(&a.id, "mutated".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+
+    let err = reg.remove(&a.id).await.unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+
+    // ensure_registered must not panic on a real persist failure (the old
+    // duplicate-race fallback called find_by_cwd().unwrap()).
+    let err = reg.ensure_registered(&a.cwd, None).await.unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+    let err = reg
+        .ensure_registered("/workspace/c", None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+    assert!(reg.flush().await.unwrap_err().contains("persist registry"));
+
+    let listed = reg.list().await;
+    assert_eq!(
+        listed.len(),
+        2,
+        "failed mutations do not change memory state"
+    );
+    assert_eq!(
+        listed.iter().find(|e| e.id == a.id).unwrap().description,
+        "A"
+    );
+    assert!(tmp_files(dir).is_empty(), "no orphaned uuid tmp files");
+
+    // Once the target is writable again, the unchanged in-memory snapshot
+    // still persists cleanly.
+    std::fs::remove_dir(dir.join("projects.json")).unwrap();
+    reg.touch(&a.cwd).await.unwrap();
+    assert_eq!(ProjectRegistry::new_with_path(file).list().await.len(), 2);
+}
+
+/// A state dir that cannot even be created must surface an error on register,
+/// not report success for a change that never reached disk.
+#[tokio::test]
+async fn uncreatable_state_dir_fails_register_without_tmp_orphans() {
+    let temp = tempfile::tempdir().unwrap();
+    let blocker = temp.path().join("state-dir");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let reg = ProjectRegistry::new_with_path(blocker.join("projects.json"));
+
+    let err = reg
+        .register("/workspace/new".to_string(), "New".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+    assert!(reg.list().await.is_empty());
+    assert!(tmp_files(temp.path()).is_empty());
+}

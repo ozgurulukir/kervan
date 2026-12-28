@@ -423,4 +423,67 @@ mod tests {
             .unwrap();
         assert_eq!(list_res.data["count"], 1);
     }
+
+    /// Regression (#1435): a failed registry write must surface as a tool
+    /// error on every mutation, never as `registered/updated/removed: true`.
+    #[tokio::test]
+    async fn mutations_fail_when_registry_write_fails() {
+        let temp = tempdir().unwrap();
+        let dir = temp.path();
+        let (tool, reg) = create_test_tool(dir);
+        let ctx = make_ctx(dir);
+        let progress = NoopProgress;
+
+        let registered = tool
+            .call(
+                json!({
+                    "operation": "register",
+                    "cwd": "/workspace/a",
+                    "description": "A"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        let id = registered.data["project"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // A directory at the rename destination makes writes fail even as root.
+        let file = dir.join("projects.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+
+        for input in [
+            json!({ "operation": "register", "cwd": "/workspace/b", "description": "B" }),
+            json!({ "operation": "update", "project_id": id, "description": "Changed" }),
+            json!({ "operation": "remove", "project_id": id }),
+        ] {
+            let err = tool.call(input.clone(), &ctx, &progress).await.unwrap_err();
+            let ToolError::ExecutionFailed(message) = err else {
+                panic!("expected ExecutionFailed for {input}, got {err:?}");
+            };
+            assert!(
+                message.contains("persist registry"),
+                "persistence error must reach the tool: {message}"
+            );
+        }
+
+        assert_eq!(reg.list().await.len(), 1, "in-memory state did not change");
+        let orphans: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains(".tmp."))
+            })
+            .collect();
+        assert!(
+            orphans.is_empty(),
+            "no orphaned uuid tmp files: {orphans:?}"
+        );
+    }
 }
