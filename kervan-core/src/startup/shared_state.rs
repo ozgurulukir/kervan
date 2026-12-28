@@ -32,7 +32,7 @@ pub(crate) async fn assemble_shared_state(
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     tool_result_store: Option<Arc<engine::tool_result_store::ToolResultStore>>,
-    headless_kit: engine::kit::HeadlessEngineKit,
+    mut headless_kit: engine::kit::HeadlessEngineKit,
     task_manager: Arc<TaskManager>,
     cli_thinking_config: ThinkingConfig,
     cli_resume_session_id: Option<String>,
@@ -113,11 +113,15 @@ pub(crate) async fn assemble_shared_state(
     // Team state store — execution builds a fresh TeamExecutor per RPC from
     // the daemon's shared resources.
     let team_executor = Arc::new(engine::team::TeamManager::new());
-    // #788 B: the registry is shared with ProjectTool built earlier, so one
-    // guard on `remove` covers both the tool and the IPC surface.
-    if let Some(registry) = headless_kit.project_registry.as_ref() {
-        registry.set_team_manager(Arc::clone(&team_executor));
-    }
+    // #788 B / #1439: one registry shared with ProjectTool and the IPC surface,
+    // always carrying the team manager so `remove` can never skip its guard on
+    // a fallback registry.
+    let project_registry = headless_kit
+        .project_registry
+        .clone()
+        .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new()));
+    project_registry.set_team_manager(Arc::clone(&team_executor));
+    headless_kit.project_registry = Some(Arc::clone(&project_registry));
 
     // Create memory archive and cleanup scheduler for periodic memory maintenance
     let memory_decay_config = kervan_config.memory.clone();
@@ -196,10 +200,7 @@ pub(crate) async fn assemble_shared_state(
             .wake
             .clone()
             .unwrap_or_else(|| Arc::new(engine::wake::WakeManager::new())),
-        project_registry: headless_kit
-            .project_registry
-            .clone()
-            .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new())),
+        project_registry,
         cwd_exists: kervan_core::utils::fs::CwdExistsCache::new(),
         remote_fingerprints: kervan_core::utils::git_remote_cache::GitRemoteCache::new(|p| {
             kervan_core::engine::trust::detect_git_remote(std::path::Path::new(p))

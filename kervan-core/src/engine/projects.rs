@@ -163,9 +163,11 @@ impl ProjectRegistry {
     ///
     /// State only: the directory the entry names is never touched. Refuses a
     /// project with a running team, so neither the tool nor the IPC surface can
-    /// orphan a live run. The entries lock is released before the team await;
-    /// `save_lock` is held throughout so no registry mutation can interleave
-    /// between the check and the removal.
+    /// orphan a live run. Fails closed when no team manager is attached, and
+    /// compares team cwds canonically so symlink/spelling variants match. The
+    /// entries lock is released before the team await; `save_lock` is held
+    /// throughout so no registry mutation can interleave between the check
+    /// and the removal.
     pub async fn remove(&self, id_prefix: &str) -> Result<ProjectEntry, String> {
         let prefix = id_prefix.trim();
         if prefix.is_empty() {
@@ -204,22 +206,40 @@ impl ProjectRegistry {
             .team_manager
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(teams) = teams {
-            use crate::engine::team::types::TeamStatus;
-            // A run's stored snapshot carries `Running` only between the
-            // executor's start and epilogue stores; teams spawned but not
-            // yet run read `Pending` while their live handle exists. Consult
-            // both or the guard misses a just-spawned team.
-            let active_ids: std::collections::HashSet<String> =
-                teams.active_team_ids().await.into_iter().collect();
-            let active = teams.list_teams().await.into_iter().any(|team| {
-                (team.status == TeamStatus::Running || active_ids.contains(&team.id))
-                    && team.cwd.as_ref().is_some_and(|cwd| {
-                        std::path::Path::new(cwd) == std::path::Path::new(&target.cwd)
-                    })
-            });
-            if active {
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "Cannot remove project '{}': team manager is not attached, so active team runs cannot be verified",
+                    target.id
+                )
+            })?;
+        use crate::engine::team::types::TeamStatus;
+        // A run's stored snapshot carries `Running` only between the
+        // executor's start and epilogue stores; teams spawned but not
+        // yet run read `Pending` while their live handle exists. Consult
+        // both or the guard misses a just-spawned team.
+        let active_ids: std::collections::HashSet<String> =
+            teams.active_team_ids().await.into_iter().collect();
+        let active_teams: Vec<_> = teams
+            .list_teams()
+            .await
+            .into_iter()
+            .filter(|team| team.status == TeamStatus::Running || active_ids.contains(&team.id))
+            .collect();
+        for team in active_teams {
+            // A live team with no recorded cwd cannot be proven disjoint from
+            // the target, so fail closed rather than letting it bypass the guard.
+            let matches = match team.cwd.as_deref() {
+                None => true,
+                Some(cwd) => {
+                    crate::tools::builtins::team_tool::same_file_path(
+                        std::path::Path::new(cwd),
+                        std::path::Path::new(&target.cwd),
+                    )
+                    .await
+                }
+            };
+            if matches {
                 return Err(format!(
                     "Cannot remove project '{}': it has an active team run. Stop the team first.",
                     target.id

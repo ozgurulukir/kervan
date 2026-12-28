@@ -439,6 +439,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let dir = temp.path();
         let (tool, reg) = create_test_tool(dir);
+        reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
         let ctx = make_ctx(dir);
         let progress = NoopProgress;
         let a = dir.join("a");

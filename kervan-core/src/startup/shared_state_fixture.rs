@@ -13,7 +13,7 @@ pub(crate) async fn shared_state_for_test(
         base_url: None,
         api_path: None,
     }));
-    let headless_kit = engine::kit::HeadlessEngineKit::for_test();
+    let mut headless_kit = engine::kit::HeadlessEngineKit::for_test();
     let memory_store = Arc::new(engine::memory::MemoryStore::no_root());
     let memory_stores = Arc::new(engine::memory::MemoryStoreRegistry::new(Arc::clone(
         &memory_store,
@@ -36,6 +36,12 @@ pub(crate) async fn shared_state_for_test(
     }));
     let mcp_manager =
         kervan_core::mcp::ConnectionManager::start_all(Vec::new(), Default::default(), None).await;
+    let team_executor = Arc::new(engine::team::TeamManager::new());
+    let project_registry = Arc::new(engine::projects::ProjectRegistry::new_with_path(
+        dir.join("projects.json"),
+    ));
+    project_registry.set_team_manager(Arc::clone(&team_executor));
+    headless_kit.project_registry = Some(Arc::clone(&project_registry));
     SharedState {
         tool_registry: tools::registry::ToolRegistry::new(Vec::new()),
         api_client: Arc::clone(&api_client),
@@ -81,9 +87,7 @@ pub(crate) async fn shared_state_for_test(
         wake_manager: Arc::new(engine::wake::WakeManager::new_with_path(
             dir.join("wake.json"),
         )),
-        project_registry: Arc::new(engine::projects::ProjectRegistry::new_with_path(
-            dir.join("projects.json"),
-        )),
+        project_registry,
         cwd_exists: kervan_core::utils::fs::CwdExistsCache::new(),
         remote_fingerprints: kervan_core::utils::git_remote_cache::GitRemoteCache::new(|_| None),
         file_cache: Arc::new(tokio::sync::Mutex::new(
@@ -91,7 +95,7 @@ pub(crate) async fn shared_state_for_test(
         )),
         tool_result_store: None,
         headless_kit,
-        team_executor: Arc::new(engine::team::TeamManager::new()),
+        team_executor,
         mcp_manager,
         fleet_event_bus: Arc::new(kervan_core::engine::catalog::FleetEventBus::new(16)),
         mesh,

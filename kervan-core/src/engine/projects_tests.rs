@@ -63,6 +63,7 @@ async fn test_remove_persists_and_never_touches_the_directory() {
     let dir = temp.path().join("workspace");
     std::fs::create_dir_all(&dir).unwrap();
     let reg = ProjectRegistry::new_with_path(file.clone());
+    reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
 
     let a = reg
         .register(dir.to_string_lossy().to_string(), "A".to_string())
@@ -99,6 +100,7 @@ async fn test_remove_fails_closed_on_missing_empty_and_ambiguous_ids() {
     ]);
     std::fs::write(&file, seed.to_string()).unwrap();
     let reg = ProjectRegistry::new_with_path(file);
+    reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
 
     assert!(reg
         .remove("")
@@ -507,6 +509,7 @@ async fn persist_failure_propagates_from_every_mutation_and_cleans_tmp_files() {
     let dir = temp.path();
     let file = dir.join("projects.json");
     let reg = ProjectRegistry::new_with_path(file.clone());
+    reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
     let a = reg
         .register("/workspace/a".to_string(), "A".to_string())
         .await
@@ -774,4 +777,168 @@ async fn update_description_uses_the_shared_resolver() {
         err.contains("abcd0001") && err.contains("abcd0002"),
         "{err}"
     );
+}
+
+/// Regression (#1439): a registry without an attached team manager (any
+/// fallback `ProjectRegistry::new()` / `new_with_path()` instance) must fail
+/// closed on `remove` instead of skipping the active-team guard.
+#[tokio::test]
+async fn remove_fails_closed_when_no_team_manager_is_attached() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register("/workspace/live".to_string(), "Live".to_string())
+        .await
+        .unwrap();
+
+    let err = reg.remove(&project.id).await.unwrap_err();
+    assert!(
+        err.contains("team manager is not attached"),
+        "missing manager must be an explicit error, not a silent skip: {err}"
+    );
+    assert_eq!(reg.list().await.len(), 1, "failed removal changes nothing");
+
+    reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
+}
+
+/// Regression (#1439): the guard compares team cwds canonically, so a
+/// trailing-slash / dot-segment spelling of the same workspace still matches.
+#[tokio::test]
+async fn remove_refuses_running_team_with_canonical_spelling_variant() {
+    use crate::engine::team::types::{AgentTeam, TeamStatus};
+    use crate::engine::team::TeamManager;
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let work = temp.path().join("workspace");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let canonical = std::fs::canonicalize(&work).unwrap();
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let variant = format!("{canonical_str}/sub/..");
+
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register(canonical_str.clone(), "Live".to_string())
+        .await
+        .unwrap();
+    let teams = Arc::new(TeamManager::new());
+    reg.set_team_manager(Arc::clone(&teams));
+
+    let mut team = AgentTeam::new("team-spelling", "work");
+    team.status = TeamStatus::Running;
+    teams.store_team(team.with_cwd(&variant)).await;
+
+    let err = reg.remove(&project.id).await.unwrap_err();
+    assert!(err.contains("active team run"), "{err}");
+    assert_eq!(reg.list().await.len(), 1);
+
+    let mut finished = AgentTeam::new("team-spelling", "work");
+    finished.status = TeamStatus::Completed;
+    teams.store_team(finished.with_cwd(&variant)).await;
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
+}
+
+/// Regression (#1439): a symlink spelling of the running team's cwd is the
+/// same directory and must refuse removal in both registration directions.
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_refuses_running_team_with_symlink_spelled_cwd() {
+    use crate::engine::team::types::{AgentTeam, TeamStatus};
+    use crate::engine::team::TeamManager;
+
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real-workspace");
+    let link = temp.path().join("link-workspace");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real_str = std::fs::canonicalize(&real)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let link_str = link.to_string_lossy().into_owned();
+
+    let teams = Arc::new(TeamManager::new());
+    for (project_cwd, team_cwd) in [
+        (real_str.as_str(), link_str.as_str()),
+        (link_str.as_str(), real_str.as_str()),
+    ] {
+        let case = tempfile::tempdir().unwrap();
+        let reg = ProjectRegistry::new_with_path(case.path().join("projects.json"));
+        let project = reg
+            .register(project_cwd.to_string(), "Live".to_string())
+            .await
+            .unwrap();
+        reg.set_team_manager(Arc::clone(&teams));
+
+        let mut team = AgentTeam::new("team-symlink", "work");
+        team.status = TeamStatus::Running;
+        teams.store_team(team.with_cwd(team_cwd)).await;
+
+        let err = reg.remove(&project.id).await.unwrap_err();
+        assert!(err.contains("active team run"), "{err}");
+        assert_eq!(reg.list().await.len(), 1, "refused removal changes nothing");
+    }
+
+    let mut finished = AgentTeam::new("team-symlink", "work");
+    finished.status = TeamStatus::Completed;
+    teams.store_team(finished.with_cwd(&link_str)).await;
+    let case = tempfile::tempdir().unwrap();
+    let file = case.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register(real_str.clone(), "Live".to_string())
+        .await
+        .unwrap();
+    reg.set_team_manager(Arc::clone(&teams));
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
+}
+
+/// Regression (#1439): an active team handle whose stored snapshot has no cwd
+/// cannot be proven disjoint from the target, so it must fail closed instead of
+/// silently bypassing the guard.
+#[tokio::test]
+async fn remove_fails_closed_on_active_team_without_cwd() {
+    use crate::engine::team::manager::ActiveTeamHandle;
+    use crate::engine::team::types::AgentTeam;
+    use crate::engine::team::{CheckpointGate, TeamManager};
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register("/workspace/live".to_string(), "Live".to_string())
+        .await
+        .unwrap();
+    let teams = Arc::new(TeamManager::new());
+    reg.set_team_manager(Arc::clone(&teams));
+
+    teams
+        .store_team(AgentTeam::new("team-no-cwd", "work"))
+        .await;
+    let (event_tx, _) = tokio::sync::broadcast::channel(1);
+    let (abort_tx, _) = tokio::sync::watch::channel(false);
+    let generation = teams
+        .register_active(ActiveTeamHandle {
+            team_id: "team-no-cwd".to_string(),
+            event_tx,
+            checkpoint_gate: CheckpointGate::new(false),
+            abort_tx,
+            generation: 0,
+        })
+        .await;
+
+    let err = reg.remove(&project.id).await.unwrap_err();
+    assert!(err.contains("active team run"), "{err}");
+    assert_eq!(reg.list().await.len(), 1);
+
+    teams
+        .unregister_active_owned("team-no-cwd", generation)
+        .await;
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
 }

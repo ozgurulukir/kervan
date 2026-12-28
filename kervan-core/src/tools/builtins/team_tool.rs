@@ -325,7 +325,7 @@ impl TeamTool {
 /// differently spelled workspaces still match. Falls back to comparing
 /// through canonicalized parents when either path does not exist yet (e.g.
 /// the target workspace has no `.kervan/` dir on first dispatch).
-async fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) async fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     if a == b {
         return true;
     }
