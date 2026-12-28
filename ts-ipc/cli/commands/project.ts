@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
+import { tokenizeArgs } from "../../gateway/commands/projects.js";
 import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
 import { pruneProjects } from "./projectPrune.js";
 import type { CliCommand, CliContext } from "../types.js";
@@ -208,16 +209,9 @@ export const projectCommand: CliCommand = {
 
     // ── 3. Create New Project ──
     if (sub === "new") {
-      const rest = projArgs.slice(4).trim();
-      const spaceIdx = rest.indexOf(" ");
-      let targetPath: string;
-      let desc: string | undefined;
-      if (spaceIdx > 0) {
-        targetPath = rest.slice(0, spaceIdx);
-        desc = rest.slice(spaceIdx + 1).trim() || undefined;
-      } else {
-        targetPath = rest;
-      }
+      const newArgs = tokenizeArgs(projArgs).slice(1);
+      const targetPath = newArgs[0] ?? "";
+      const desc = newArgs.slice(1).join(" ") || undefined;
       if (!targetPath) {
         console.log(
           `\n${FG_YELLOW}Usage: /project new <path> [description]${RESET}\n`,
