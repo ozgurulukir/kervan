@@ -233,32 +233,6 @@ impl ProjectRegistry {
         Err(format!("No registered project matching '{}'", trimmed))
     }
 
-    /// Register a new project. Returns error if cwd already exists.
-    pub async fn register(&self, cwd: String, description: String) -> Result<ProjectEntry, String> {
-        let _save_guard = self.save_lock.lock().await;
-        let mut next = self.entries.lock().await.clone();
-
-        // Check for duplicate cwd
-        if let Some(existing) = next.iter().find(|e| e.cwd == cwd) {
-            return Err(format!(
-                "Project already exists: [{}] {} — use /projects {} to switch",
-                existing.id, existing.description, existing.id
-            ));
-        }
-
-        let entry = ProjectEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            cwd,
-            description,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            last_accessed: Some(chrono::Utc::now().to_rfc3339()),
-        };
-        next.push(entry.clone());
-        self.save_atomic(&next).await?;
-        *self.entries.lock().await = next;
-        Ok(entry)
-    }
-
     /// Update last_accessed timestamp for a project.
     pub async fn touch(&self, cwd: &str) -> Result<(), String> {
         let _save_guard = self.save_lock.lock().await;
@@ -534,6 +508,9 @@ impl ProjectRegistry {
         self.save_atomic(&entries).await
     }
 }
+
+#[path = "projects_register.rs"]
+mod register;
 
 #[cfg(test)]
 #[path = "projects_tests.rs"]

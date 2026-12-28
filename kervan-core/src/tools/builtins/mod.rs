@@ -53,6 +53,7 @@ pub use evolve_tool::EvolveTool;
 pub mod image_edit_tool;
 pub use image_edit_tool::ImageEditTool;
 pub mod project_tool;
+pub mod project_tool_path;
 pub use project_tool::ProjectTool;
 pub mod cron_tool;
 pub use cron_tool::CronTool;
@@ -71,6 +72,8 @@ pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod image_gen_tool_tests;
 pub mod memory_tool_tests;
+#[cfg(test)]
+pub mod project_tool_path_tests;
 pub mod project_tool_remove_tests;
 pub mod project_tool_tests;
 #[cfg(test)]
