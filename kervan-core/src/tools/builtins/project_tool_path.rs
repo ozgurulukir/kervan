@@ -43,10 +43,13 @@ pub(super) async fn canonicalize_register_path(
             expanded.display()
         ));
     }
-    tokio::fs::canonicalize(&expanded).await.map_err(|e| {
-        format!(
-            "Cannot register project '{raw}': cannot resolve '{}' ({e})",
-            expanded.display()
-        )
-    })
+    tokio::fs::canonicalize(&expanded)
+        .await
+        .map(crate::platform::canonical::simplify_verbatim_prefix)
+        .map_err(|e| {
+            format!(
+                "Cannot register project '{raw}': cannot resolve '{}' ({e})",
+                expanded.display()
+            )
+        })
 }

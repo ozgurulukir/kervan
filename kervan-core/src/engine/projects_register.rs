@@ -75,14 +75,16 @@ impl ProjectRegistry {
 }
 
 /// Whether a canonical path and a stored cwd name the same directory.
-/// Falls back to lexical normalization when the stored path is no longer
-/// present on disk (legacy or stale entries).
+/// Both sides use operator spelling so Windows verbatim `\\?\` paths do not
+/// create duplicate rows for one directory. Falls back to lexical
+/// normalization when the stored path is no longer present on disk (legacy or
+/// stale entries).
 async fn same_directory(canonical: &Path, stored: &str) -> bool {
     if canonical == Path::new(stored) {
         return true;
     }
     if let Ok(existing) = tokio::fs::canonicalize(stored).await {
-        return existing == canonical;
+        return crate::platform::canonical::simplify_verbatim_prefix(existing) == canonical;
     }
     normalize_lexical(canonical) == normalize_lexical(Path::new(stored))
 }

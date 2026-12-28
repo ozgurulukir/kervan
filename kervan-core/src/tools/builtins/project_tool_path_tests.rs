@@ -44,6 +44,10 @@ async fn resolves_relative_paths_against_session_cwd() {
         .await
         .unwrap();
     assert_eq!(resolved, std::fs::canonicalize(&nested).unwrap());
+    assert!(
+        !resolved.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+        "stored cwd must use operator spelling, not Windows verbatim prefix"
+    );
 
     let dot_resolved = canonicalize_register_path("./apps/../apps/backend/", &session)
         .await

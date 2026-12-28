@@ -49,7 +49,7 @@ impl Tool for ProjectTool {
                 "operation": {
                     "type": "string",
                     "enum": ["list", "get", "register", "update", "remove"],
-                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add new workspace), 'update' (edit description), 'remove' (unregister by id; never deletes the directory)"
+                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add an existing workspace directory; canonicalized and deduplicated), 'update' (edit description), 'remove' (unregister by id; never deletes the directory)"
                 },
                 "query": {
                     "type": "string",

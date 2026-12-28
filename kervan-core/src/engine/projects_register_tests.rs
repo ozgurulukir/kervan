@@ -49,6 +49,35 @@ async fn register_canonical_dedupes_legacy_spelling_of_missing_dir() {
 }
 
 #[tokio::test]
+async fn register_canonical_dedupes_legacy_spelling_via_lexical_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let real = temp.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let canonical = std::fs::canonicalize(&real).unwrap();
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    std::fs::remove_dir_all(&real).unwrap();
+    // The legacy row lexically names the same directory but no longer exists
+    // on disk, so only the lexical normalization fallback can catch it.
+    let legacy = format!("{}/child/../", canonical.display());
+    assert!(tokio::fs::canonicalize(&legacy).await.is_err());
+    std::fs::write(
+        &file,
+        serde_json::to_string_pretty(&[legacy_entry(&legacy, "face1234")]).unwrap(),
+    )
+    .unwrap();
+
+    let reg = ProjectRegistry::new_with_path(file);
+    let err = reg
+        .register_canonical(canonical_str, "New".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("Project already exists"), "{err}");
+    assert!(err.contains("face1234"), "{err}");
+    assert_eq!(reg.list().await.len(), 1);
+}
+
+#[tokio::test]
 async fn register_canonical_dedupes_existing_symlink_spelling() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("projects.json");
