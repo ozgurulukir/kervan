@@ -143,6 +143,19 @@ pub(crate) async fn scm_projects_switch(
                         .await,
                 );
             } else {
+                // Persist the access timestamp before switching so a failed
+                // registry write fails the RPC instead of reporting a switch
+                // whose timestamp never reached disk.
+                if let Err(error) = shared.project_registry.touch(&project.cwd).await {
+                    let mut conn_guard = writer.lock().await;
+                    report_send(
+                        "projects switch persist failure",
+                        conn_guard
+                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                            .await,
+                    );
+                    return;
+                }
                 match switch_shared_client(
                     shared,
                     writer,
@@ -156,7 +169,6 @@ pub(crate) async fn scm_projects_switch(
                 .await
                 {
                     Ok(message_count) => {
-                        shared.project_registry.touch(&project.cwd).await;
                         let mut conn_guard = writer.lock().await;
                         report_send(
                             "projects switch success",

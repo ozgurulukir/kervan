@@ -49,7 +49,13 @@ pub(crate) async fn graceful_stop_once(shared: &SharedState) {
     }
     shared.cron_manager.flush().await;
     shared.wake_manager.flush().await;
-    shared.project_registry.flush().await;
+    if let Err(error) = shared.project_registry.flush().await {
+        kervan_core::log_lifecycle!(
+            warn,
+            error = %error,
+            "[daemon] project registry flush failed during shutdown"
+        );
+    }
     // Await the debounced catalog exporter before the runtime drops: a
     // panicking worker would otherwise be swallowed by its detached
     // `JoinHandle` in dev builds and abort the process in release (#848).

@@ -456,6 +456,12 @@ fn build_shared_engine(
 
 use shared_client::spawn_shared_broadcast;
 
+async fn auto_register_project(shared: &SharedState, cwd: &str) {
+    if let Err(error) = shared.project_registry.ensure_registered(cwd, None).await {
+        kervan_core::log_lifecycle!(warn, "auto-register project failed: {error}");
+    }
+}
+
 // Carries exactly the loop state that must move with a client switch.
 #[allow(clippy::too_many_arguments)]
 async fn switch_shared_client(
@@ -558,10 +564,7 @@ async fn switch_shared_client(
     // #571: do NOT re-scope a daemon-wide store here — the engine was built
     // with the store for `target_cwd`; every other session keeps its own.
     if !is_target_home {
-        shared
-            .project_registry
-            .ensure_registered(&target_cwd.to_string_lossy(), None)
-            .await;
+        auto_register_project(shared, &target_cwd.to_string_lossy()).await;
     }
     Ok(session.engine_read().await.get_messages().len())
 }
@@ -873,10 +876,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
 
         // Auto-register this project in the registry (skip home HQ)
         if session_id_clone != "home" {
-            shared
-                .project_registry
-                .ensure_registered(&work_cwd.to_string_lossy(), None)
-                .await;
+            auto_register_project(&shared, &work_cwd.to_string_lossy()).await;
         }
 
         // Apply initialize settings (#502)
