@@ -1344,6 +1344,7 @@ mod tests {
     mod heredoc_tests;
     mod parse_tests;
     mod pipe_argv_tests;
+    mod powershell_ast_tests;
     mod powershell_tests;
     mod redaction_tests;
     mod review_tests;

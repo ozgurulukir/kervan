@@ -20,6 +20,7 @@
 mod args;
 pub(super) mod ast;
 pub(super) mod here_string;
+pub(super) mod subexpression;
 use args::{
     cmd_payloads, is_bcdedit_destructive, is_dangerous_delete_target, is_recursive_flag,
     is_registry_hive, normalize_exe, powershell_payloads, ps_tokenize, remove_item_targets,
@@ -67,6 +68,13 @@ fn check_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> {
     // is not a word-only sequence, so the text rules below stay the
     // authority for those shapes.
     check_ast(&stripped, depth)?;
+    // Subexpressions execute wherever they appear in code or in
+    // double-quoted strings, so judge each one recursively: a benign
+    // wrapper (`Write-Output $(…)`) must not hide a destructive inner,
+    // including one nested inside a re-emitted here-string inner.
+    for inner in subexpression::extract_from_code(&stripped) {
+        check_at_depth(&inner, depth + 1)?;
+    }
     for (_, segment) in ps_split_segments(&stripped) {
         check_segment(&segment, depth)?;
     }

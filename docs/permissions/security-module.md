@@ -20,12 +20,14 @@ redirects or commands outside the body are still checked. The AST layer falls
 back to the text checker on any parse error (`root_node().has_error()`),
 unsupported named node, or dynamic shell word (globs, brace/parameter
 expansion, escapes), so it never approves a command on its own; a committed
-126-command verdict census asserts zero verdict changes. The PowerShell rules
+127-command verdict census asserts zero verdict changes. The PowerShell rules
 share the same parse gate (`tree-sitter-powershell`): word-only cmdlet
 sequences are judged on command/parameter nodes, and here-string bodies
 (`@'…'@`, `@"…"@`) are stripped as string literals before splitting —
 `$(…)` subexpressions inside an expandable here-string are re-emitted and
-still checked, and an unterminated here-string is left intact.
+still checked (quote-aware, including nested subexpressions), comments are
+dropped so a fake opener inside one cannot hide the code after it, and an
+unterminated here-string is left intact.
 
 - **POSIX rules** (`engine/security.rs`) — recursive root/home `rm -rf`, fork
   bombs, `dd` and redirects to block devices, `mkfs`, world-writable `/`,

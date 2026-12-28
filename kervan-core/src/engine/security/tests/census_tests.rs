@@ -203,6 +203,10 @@ const CENSUS: &[(&str, Option<&str>)] = &[
         "pwsh -Command \"Remove-Item -Recurse -Force C:\\; Get-Date\"",
         Some("blocked_command"),
     ),
+    (
+        "pwsh -Command \"$x = @'\nhello\n'@; Remove-Item -Recurse -Force C:\\\"",
+        Some("blocked_command"),
+    ),
     ("pwsh -Command 'Remove-Item -Recurse -Force ./target'", None),
     ("pwsh -Command 'Get-ChildItem -Recurse | Remove-Item'", None),
     ("pwsh -Command 'Get-Volume'", None),

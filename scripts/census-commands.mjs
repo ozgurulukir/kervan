@@ -2,9 +2,11 @@
 // rule, the pipe-argv matrix, quoting/glob/expansion edge cases, heredocs, and
 // grammar error trees. Kept in its own module so the generator stays under the
 // file-length ratchet (#1404). The PowerShell rows (#1406) use explicit
-// `pwsh -Command` wrappers so they fire on every platform; here-string shapes
-// are excluded because allowing them is the intentional #1406 delta, pinned
-// by dedicated tests instead of the census.
+// `pwsh -Command` wrappers so they fire on every platform; here-string body
+// shapes are excluded because allowing them is the intentional #1406 delta,
+// pinned by dedicated tests instead of the census. The one exception is a
+// body followed by a real destructive command, refused both before and
+// after stripping, which pins that the closer never allows what follows.
 
 export const CENSUS_COMMANDS = [
   "echo hello",
@@ -124,6 +126,7 @@ export const CENSUS_COMMANDS = [
   "pwsh -Command 'Remove-Partition -DiskNumber 1 -PartitionNumber 2'",
   "pwsh -Command 'cmd /c rd /s /q C:\\'",
   'pwsh -Command "Remove-Item -Recurse -Force C:\\; Get-Date"',
+  "pwsh -Command \"$x = @'\nhello\n'@; Remove-Item -Recurse -Force C:\\\"",
   // PowerShell benign shapes: all allowed.
   "pwsh -Command 'Remove-Item -Recurse -Force ./target'",
   "pwsh -Command 'Get-ChildItem -Recurse | Remove-Item'",

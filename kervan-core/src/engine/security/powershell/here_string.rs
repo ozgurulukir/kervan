@@ -9,7 +9,14 @@
 //! Double-quoted here-strings (`@"…"@`) can carry `$(…)` subexpressions,
 //! which PowerShell does execute; those are re-emitted after the
 //! placeholder so the text rules still see them. An unterminated
-//! here-string is left untouched (fail closed).
+//! here-string is left untouched (fail closed), as is one whose
+//! subexpression never closes under quote-aware scanning.
+//!
+//! Comments are dropped (line comments to end-of-line, block comments
+//! to a single space): a `#` comment is not code, and keeping it would
+//! let a fake `@'…` opener — or an apostrophe like the one in `# don't`
+//! — desync the quote tracking below and hide the real commands after
+//! it. Dropping the comment keeps those commands visible to the rules.
 
 /// Replace every here-string in `cmd` with an empty string literal.
 pub(crate) fn strip(cmd: &str) -> String {
@@ -28,16 +35,37 @@ pub(crate) fn strip(cmd: &str) -> String {
                 out.push_str(&cmd[i..end]);
                 i = end;
             }
+            b'#' if comment_start(bytes, i) => {
+                // Drop the comment text; the newline itself is copied
+                // by the next iteration so segment splitting still
+                // sees the statement boundary.
+                i = line_end(bytes, i);
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'#') && comment_start(bytes, i) => {
+                // A block comment is whitespace between tokens.
+                out.push(' ');
+                i = block_comment_end(bytes, i).unwrap_or(bytes.len());
+            }
             b'@' if here_string_opener(bytes, i).is_some() => {
                 let (quote, body_start) = here_string_opener(bytes, i).unwrap();
                 match here_string_close(bytes, body_start, quote) {
                     Some((close_start, after_close)) => {
-                        let body = &cmd[body_start..close_start];
-                        out.push_str(if quote == b'\'' { "''" } else { "\"\"" });
-                        if quote == b'"' {
-                            for inner in subexpressions(body) {
-                                out.push(';');
-                                out.push_str(&inner);
+                        if quote == b'\'' {
+                            out.push_str("''");
+                        } else {
+                            let body = &cmd[body_start..close_start];
+                            match super::subexpression::extract_from_expandable_body(body) {
+                                Some(inners) => {
+                                    out.push_str("\"\"");
+                                    for inner in inners {
+                                        out.push(';');
+                                        out.push_str(&inner);
+                                    }
+                                }
+                                // Unbalanced subexpression: leave the
+                                // here-string intact rather than guess
+                                // where the executed code ends.
+                                None => out.push_str(&cmd[i..after_close]),
                             }
                         }
                         i = after_close;
@@ -70,9 +98,58 @@ fn utf8_len(first: u8) -> usize {
     }
 }
 
+/// Whether a `#` at `at` starts a comment: only at a token boundary
+/// (start of input, or after whitespace/a separator/a closing token),
+/// never mid-word where PowerShell keeps it as part of the token.
+pub(crate) fn comment_start(bytes: &[u8], at: usize) -> bool {
+    if at == 0 {
+        return true;
+    }
+    let prev = bytes[at - 1];
+    prev.is_ascii_whitespace()
+        || matches!(
+            prev,
+            b';' | b'|'
+                | b'&'
+                | b'('
+                | b')'
+                | b'{'
+                | b'}'
+                | b'['
+                | b']'
+                | b'='
+                | b','
+                | b'\''
+                | b'"'
+        )
+}
+
+/// Index of the newline ending the line comment at `from` (or the end
+/// of input); the newline itself is not part of the comment.
+pub(crate) fn line_end(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+/// Index just past the `#>` closing the block comment at `from`, or
+/// `None` when the comment never closes.
+pub(crate) fn block_comment_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from + 2;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'#' && bytes[i + 1] == b'>' {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// End index (exclusive) of a single-quoted span starting at `start`;
 /// `''` inside is an escaped quote, not the terminator.
-fn single_quoted_end(bytes: &[u8], start: usize) -> usize {
+pub(crate) fn single_quoted_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
         if bytes[i] == b'\'' {
@@ -107,7 +184,7 @@ fn double_quoted_end(bytes: &[u8], start: usize) -> usize {
 /// If a here-string opens at `at`, return its quote byte and the index
 /// just past the opener line's newline. PowerShell requires the opener
 /// (`@'` or `@"`) to end its line and start a fresh token.
-fn here_string_opener(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+pub(crate) fn here_string_opener(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
     let quote = *bytes.get(at + 1)?;
     if quote != b'\'' && quote != b'"' {
         return None;
@@ -115,7 +192,10 @@ fn here_string_opener(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
     if at > 0 {
         let prev = bytes[at - 1];
         let token_start = prev.is_ascii_whitespace()
-            || matches!(prev, b'=' | b'(' | b',' | b';' | b'|' | b'&' | b'{' | b'[');
+            || matches!(
+                prev,
+                b'=' | b'(' | b',' | b';' | b'|' | b'&' | b'{' | b'[' | b':'
+            );
         if !token_start {
             return None;
         }
@@ -133,7 +213,7 @@ fn here_string_opener(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
 /// Find the closing delimiter line (`'@` / `"@` at the start of a line)
 /// at or after `from`. Returns the body end (the newline before the
 /// closer) and the index just past the closer.
-fn here_string_close(bytes: &[u8], from: usize, quote: u8) -> Option<(usize, usize)> {
+pub(crate) fn here_string_close(bytes: &[u8], from: usize, quote: u8) -> Option<(usize, usize)> {
     // Empty body: the closer sits right where the body would start.
     if bytes.get(from) == Some(&quote) && bytes.get(from + 1) == Some(&b'@') {
         return Some((from, from + 2));
@@ -146,34 +226,4 @@ fn here_string_close(bytes: &[u8], from: usize, quote: u8) -> Option<(usize, usi
         i += 1;
     }
     None
-}
-
-/// Inner texts of every `$(…)` subexpression in `body`, with balanced
-/// parentheses. Malformed fragments are skipped rather than guessed.
-fn subexpressions(body: &str) -> Vec<String> {
-    let bytes = body.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'$' && bytes[i + 1] == b'(' {
-            let start = i + 2;
-            let mut depth = 1usize;
-            let mut j = start;
-            while j < bytes.len() && depth > 0 {
-                match bytes[j] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
-                j += 1;
-            }
-            if depth == 0 {
-                out.push(body[start..j - 1].to_string());
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    out
 }

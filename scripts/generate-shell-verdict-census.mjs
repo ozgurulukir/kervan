@@ -7,7 +7,8 @@
 //
 // The harness compiles the security module extracted from a git ref in a
 // tempdir with only its direct dependencies (thiserror, regex, tracing,
-// serde_json, tree-sitter, tree-sitter-bash). No real ~/.kervan state is read.
+// serde_json, tree-sitter, tree-sitter-bash, tree-sitter-powershell).
+// No real ~/.kervan state is read.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
