@@ -160,6 +160,7 @@ impl FederatedCatalog {
     }
 
     /// Attach the active workspace's local store to serve local queries directly.
+    /// Serving still requires the workspace to resolve through the registry (#1437).
     pub fn with_local_store(mut self, slug: impl Into<String>, store: CatalogStore) -> Self {
         let slug_str = slug.into();
         self.local_slug = Some(slug_str);

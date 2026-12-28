@@ -31,6 +31,13 @@ pub(super) fn ambiguous_error(kind: &str, query: &str, matches: &[&ProjectEntry]
     )
 }
 
+/// Whether a `find_project` error is an ambiguity failure. Surfaces that have
+/// a legacy unregistered-directory fallback must not take it on ambiguity,
+/// which would silently select a workspace outside the candidate set (#1437).
+pub fn is_ambiguous_error(err: &str) -> bool {
+    err.starts_with("Ambiguous project ")
+}
+
 /// Resolve a flexible query:
 /// 1. Exact ID (wins over prefix, so an id that is another id's prefix is unambiguous)
 /// 2. Unique ID prefix (ambiguity fails closed with candidate ids)

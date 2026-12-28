@@ -161,7 +161,10 @@ impl ProjectRegistry {
                 *self.entries.lock().await = next;
                 Ok(())
             }
-            _ => Err("Ambiguous prefix".to_string()),
+            _ => {
+                let matched: Vec<&ProjectEntry> = matches.iter().map(|&i| &next[i]).collect();
+                Err(resolve::ambiguous_error("id prefix", id_prefix, &matched))
+            }
         }
     }
 
@@ -405,6 +408,8 @@ mod register;
 
 #[path = "projects_resolve.rs"]
 mod resolve;
+
+pub use resolve::is_ambiguous_error;
 
 #[cfg(test)]
 #[path = "projects_tests.rs"]

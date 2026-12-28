@@ -1,9 +1,11 @@
 //! #1437: IPC project surfaces (`projectsStatus`, `projectsSwitch`,
-//! `projectsRemove`) all resolve through `ProjectRegistry::find_project`, so
-//! ambiguity fails closed with candidate ids and no surface silently picks
-//! another project.
+//! `projectsRemove`, `projectsUpdateDesc`) all fail closed on ambiguity with
+//! candidate ids and never silently pick another project.
 
-use super::{scm_projects_remove, scm_projects_status, scm_projects_switch, JSONRPC_PROJECT_ERROR};
+use super::{
+    scm_projects_remove, scm_projects_status, scm_projects_switch, scm_projects_update_desc,
+    JSONRPC_PROJECT_ERROR,
+};
 use kervan_core::config::KervanConfig;
 use kervan_core::engine::shared_session::SharedSession;
 use kervan_core::ipc::protocol::{JsonRpcMessage, RequestId};
@@ -195,8 +197,16 @@ async fn ipc_project_surfaces_share_one_resolver_and_error_on_ambiguity() {
             query.to_string(),
         )
         .await;
+        scm_projects_update_desc(
+            &shared,
+            &writer,
+            RequestId::Number(id + 3),
+            query.to_string(),
+            "mutated".to_string(),
+        )
+        .await;
 
-        for reply_id in [id, id + 1, id + 2] {
+        for reply_id in [id, id + 1, id + 2, id + 3] {
             let got = reply_outcome(recv(&mut client).await, reply_id).unwrap_err();
             if is_ambiguous {
                 assert!(got.contains("Ambiguous"), "{query}: {got}");

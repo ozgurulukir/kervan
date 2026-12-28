@@ -692,3 +692,33 @@ async fn ensure_registered_failed_race_with_different_spelling_returns_error() {
     let (entry, _is_new) = reg.ensure_registered(&alternate, None).await.unwrap();
     assert_eq!(entry.cwd, alternate);
 }
+
+/// Regression (#1437): ambiguous prefix on `update_description` lists the
+/// candidate ids instead of a bare "Ambiguous prefix" error.
+#[tokio::test]
+async fn update_description_rejects_ambiguous_prefix_with_candidate_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    std::fs::write(
+        &file,
+        serde_json::json!([
+            { "id": "abcd0001", "cwd": "/workspace/aa", "description": "A",
+              "created_at": "2026-01-01T00:00:00Z", "last_accessed": null },
+            { "id": "abcd0002", "cwd": "/workspace/ab", "description": "B",
+              "created_at": "2026-01-01T00:00:00Z", "last_accessed": null },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let reg = ProjectRegistry::new_with_path(file);
+
+    let err = reg
+        .update_description("abcd", "mutated".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("Ambiguous"), "{err}");
+    assert!(
+        err.contains("abcd0001") && err.contains("abcd0002"),
+        "{err}"
+    );
+}

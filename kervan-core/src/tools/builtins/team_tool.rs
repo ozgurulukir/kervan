@@ -217,7 +217,7 @@ impl TeamTool {
                     Ok(entry) => Ok((PathBuf::from(&entry.cwd), Some(entry.description.clone()))),
                     Err(e) => {
                         let p = PathBuf::from(proj_query);
-                        if p.is_dir() {
+                        if !crate::engine::projects::is_ambiguous_error(&e) && p.is_dir() {
                             let label = p.file_name().map(|n| n.to_string_lossy().to_string());
                             Ok((p, label))
                         } else {

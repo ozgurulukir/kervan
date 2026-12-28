@@ -165,13 +165,22 @@ async fn assert_cross_surface_agreement(fix: &Fixture, query: &str) {
                 .err()
                 .unwrap_or_else(|| panic!("TeamTool({query}) must fail like find_project"))
                 .to_string();
+            let candidate_ids: Vec<&str> = if is_ambiguous {
+                err.rsplit_once(": ")
+                    .expect("ambiguity error lists candidate ids")
+                    .1
+                    .split(", ")
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for surface_err in [&pt_err, &ct_err, &fed_err, &team_err] {
                 if is_ambiguous {
                     assert!(
                         surface_err.contains("Ambiguous"),
                         "all surfaces must fail closed on ambiguity ({query}): {surface_err}"
                     );
-                    for id in ["abcd0001", "abcd0002"] {
+                    for id in &candidate_ids {
                         assert!(
                             surface_err.contains(id),
                             "candidate id {id} missing from {surface_err}"
@@ -242,4 +251,98 @@ async fn ambiguous_prefix_errors_everywhere_even_with_a_description_collision() 
     );
     assert!(!err.contains(&entry.id), "must not fall through: {err}");
     assert_cross_surface_agreement(&fix, "abcd").await;
+}
+
+/// Regression (#1437): TeamTool's unregistered-directory fallback must not
+/// fire on an ambiguity error, even when the query names an existing directory.
+#[tokio::test]
+async fn ambiguous_query_never_falls_back_to_existing_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared_dir = temp.path().join("shared-api");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    // The absolute path of an existing directory is also an ambiguous
+    // description query, so every surface must fail with both candidate ids.
+    let query = shared_dir.to_string_lossy().into_owned();
+    let mut seed = Vec::new();
+    for (i, id) in ["aaaa0001", "bbbb0002"].into_iter().enumerate() {
+        let dir = temp.path().join(format!("ws-{i}"));
+        std::fs::create_dir_all(dir.join(".kervan")).unwrap();
+        let _ = CatalogStore::open(&dir.join(".kervan").join("catalog.jsonl"))
+            .await
+            .unwrap();
+        seed.push(serde_json::json!({
+            "id": id,
+            "cwd": dir.to_string_lossy(),
+            "description": format!("Shared API at {query}"),
+            "created_at": "2026-01-01T00:00:00Z",
+            "last_accessed": null,
+        }));
+    }
+    let file = temp.path().join("projects.json");
+    std::fs::write(&file, serde_json::json!(seed).to_string()).unwrap();
+    let registry = Arc::new(ProjectRegistry::new_with_path(file));
+
+    let local_store = Arc::new(
+        CatalogStore::open(
+            &temp
+                .path()
+                .join("ws-0")
+                .join(".kervan")
+                .join("catalog.jsonl"),
+        )
+        .await
+        .unwrap(),
+    );
+    let federation = Arc::new(FederatedCatalog::new(Arc::clone(&registry)));
+    local_store.set_federation(Arc::clone(&federation)).await;
+    let client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: None,
+        api_path: None,
+    }));
+    let team_tool = TeamTool::new_with_full_tools(client, vec![], HeadlessEngineKit::for_test())
+        .with_project_registry(Arc::clone(&registry));
+    let fix = Fixture {
+        context: tool_context(&temp.path().join("ws-0")),
+        registry: Arc::clone(&registry),
+        federation,
+        catalog_tool: CatalogTool::new(local_store),
+        project_tool: ProjectTool::new(registry),
+        team_tool,
+        cwds: Vec::new(),
+    };
+
+    assert!(
+        shared_dir.is_dir(),
+        "test precondition: query is a real dir"
+    );
+    assert_cross_surface_agreement(&fix, &query).await;
+}
+
+/// Regression (#1437): `update_description`'s ambiguous-prefix error must list
+/// candidate ids on both the ProjectTool and IPC surfaces.
+#[tokio::test]
+async fn update_description_ambiguity_lists_candidate_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let fix = fixture(temp.path()).await;
+
+    let err = fix
+        .project_tool
+        .call(
+            serde_json::json!({
+                "operation": "update",
+                "project_id": "abcd",
+                "description": "changed"
+            }),
+            &fix.context,
+            &NoopProgress,
+        )
+        .await
+        .expect_err("ambiguous update must fail")
+        .to_string();
+    assert!(err.contains("Ambiguous"), "{err}");
+    assert!(
+        err.contains("abcd0001") && err.contains("abcd0002"),
+        "{err}"
+    );
 }
