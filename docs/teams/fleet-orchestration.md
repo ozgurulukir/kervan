@@ -47,7 +47,7 @@ Before dispatching a sub-agent team to another project or in the Home HQ session
 - **Find project by name/prefix/description**: `ProjectTool(operation: "get", query: "backend")`
 - **Register new workspace**: `ProjectTool(operation: "register", cwd: "/home/user/new-service", description: "New Microservice")`
 - **Update description**: `ProjectTool(operation: "update", project_id: "p1", description: "Updated Description")`
-- **Unregister a project (state only)**: `ProjectTool(operation: "remove", project_id: "p1")` — removes the registry entry; the directory on disk is never touched, and removal is refused while a team is active.
+- **Unregister a project (state only)**: `ProjectTool(operation: "remove", project_id: "p1")` — removes the registry entry; the directory on disk is never touched, and removal is refused while a team is active for that workspace.
 
 Both `list` and `get` operations are read-only (`is_read_only = true`, `is_concurrency_safe = true`), allowing headless engines, background tasks, and sub-agents to inspect workspace topologies without interactive permission blocks.
 
