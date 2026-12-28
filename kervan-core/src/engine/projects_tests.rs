@@ -615,3 +615,80 @@ async fn empty_state_path_sentinel_fails_mutations_without_writing() {
         "no tmp file written in cwd"
     );
 }
+
+/// Regression (#1438): concurrent auto-registration on the daemon session
+/// path can use different spellings of the same cwd. Every call must finish
+/// with an entry or an error, never panic.
+#[tokio::test]
+async fn ensure_registered_different_spelling_race_never_panics() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("workspace");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let canonical = std::fs::canonicalize(&work).unwrap();
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let file = temp.path().join("projects.json");
+    let reg = Arc::new(ProjectRegistry::new_with_path(file.clone()));
+
+    let spellings = [
+        canonical_str.clone(),
+        format!("{canonical_str}/"),
+        format!("{canonical_str}/./"),
+        format!("{canonical_str}/sub/.."),
+    ];
+    let mut tasks = Vec::new();
+    for spelling in spellings.iter().cycle().take(12) {
+        let reg = Arc::clone(&reg);
+        let spelling = spelling.to_string();
+        tasks.push(tokio::spawn(async move {
+            let result = reg.ensure_registered(&spelling, None).await;
+            (spelling, result)
+        }));
+    }
+    for task in tasks {
+        let (spelling, result) = task.await.expect("ensure_registered must not panic");
+        let (entry, _is_new) =
+            result.unwrap_or_else(|err| panic!("ensure_registered({spelling}) failed: {err}"));
+        assert_eq!(entry.cwd, spelling);
+    }
+
+    let reloaded = ProjectRegistry::new_with_path(file);
+    let listed = reloaded.list().await;
+    assert_eq!(listed.len(), spellings.len());
+    for spelling in &spellings {
+        assert!(
+            listed.iter().any(|e| e.cwd == *spelling),
+            "missing persisted spelling: {spelling}"
+        );
+    }
+}
+
+/// Regression (#1438): when `register` fails on an alternate spelling that
+/// `find_by_cwd` does not match, the error fallback must return the error
+/// (what the old `find_by_cwd(cwd).await.unwrap()` panicked on), leave memory
+/// consistent, and recover once the registry is writable again.
+#[tokio::test]
+async fn ensure_registered_failed_race_with_different_spelling_returns_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let canonical = std::fs::canonicalize(dir).unwrap();
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let a = reg
+        .register(canonical_str.clone(), "A".to_string())
+        .await
+        .unwrap();
+
+    make_registry_target_unwritable(dir);
+    let alternate = format!("{canonical_str}/./");
+    let err = reg.ensure_registered(&alternate, None).await.unwrap_err();
+    assert!(err.contains("persist registry"), "{err}");
+    let listed = reg.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, a.id);
+    assert!(tmp_files(dir).is_empty());
+
+    std::fs::remove_dir(dir.join("projects.json")).unwrap();
+    let (entry, _is_new) = reg.ensure_registered(&alternate, None).await.unwrap();
+    assert_eq!(entry.cwd, alternate);
+}

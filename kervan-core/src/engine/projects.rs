@@ -399,7 +399,7 @@ impl ProjectRegistry {
         match self.register(cwd.to_string(), desc).await {
             Ok(entry) => Ok((entry, true)),
             Err(error) => {
-                // Duplicate race vs. a real error (e.g. failed persist).
+                // Duplicate race vs. real error: propagate instead of unwrapping a spelling-miss.
                 match self.find_by_cwd(cwd).await {
                     Some(entry) => Ok((entry, false)),
                     None => Err(error),
