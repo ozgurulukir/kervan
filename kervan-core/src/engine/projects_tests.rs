@@ -722,3 +722,56 @@ async fn update_description_rejects_ambiguous_prefix_with_candidate_ids() {
         "{err}"
     );
 }
+
+/// Regression (#1437): `update_description` must use the shared resolver, so
+/// flexible queries (e.g. display index) and ambiguity at non-prefix stages
+/// agree with `find_project` and every other surface.
+#[tokio::test]
+async fn update_description_uses_the_shared_resolver() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    std::fs::write(
+        &file,
+        serde_json::json!([
+            { "id": "abcd0001", "cwd": "/workspace/alpha", "description": "Alpha Core",
+              "created_at": "2026-01-01T00:00:00Z", "last_accessed": "2026-01-02T00:00:00Z" },
+            { "id": "abcd0002", "cwd": "/workspace/beta", "description": "Beta Core",
+              "created_at": "2026-01-01T00:00:00Z", "last_accessed": "2026-01-01T00:00:00Z" },
+            { "id": "zzzz0003", "cwd": "/workspace/gamma", "description": "Gamma Service",
+              "created_at": "2026-01-01T00:00:00Z", "last_accessed": "2026-01-03T00:00:00Z" },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let reg = ProjectRegistry::new_with_path(file.clone());
+
+    let expected = reg.find_project("1").await.unwrap().id;
+    assert_eq!(expected, "zzzz0003");
+    reg.update_description("1", "Updated".to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        reg.find_project("zzzz0003").await.unwrap().description,
+        "Updated"
+    );
+    assert_eq!(
+        ProjectRegistry::new_with_path(file)
+            .list()
+            .await
+            .into_iter()
+            .find(|e| e.id == "zzzz0003")
+            .unwrap()
+            .description,
+        "Updated"
+    );
+
+    let err = reg
+        .update_description("Core", "mutated".to_string())
+        .await
+        .unwrap_err();
+    assert!(err.contains("Ambiguous"), "{err}");
+    assert!(
+        err.contains("abcd0001") && err.contains("abcd0002"),
+        "{err}"
+    );
+}

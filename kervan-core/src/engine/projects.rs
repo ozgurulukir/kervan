@@ -139,7 +139,8 @@ impl ProjectRegistry {
         Ok(())
     }
 
-    /// Update description for a project.
+    /// Update description for a project, using the same resolver as every other
+    /// surface so ambiguity and not-found errors cannot disagree (#1437).
     pub async fn update_description(
         &self,
         id_prefix: &str,
@@ -147,25 +148,15 @@ impl ProjectRegistry {
     ) -> Result<(), String> {
         let _save_guard = self.save_lock.lock().await;
         let mut next = self.entries.lock().await.clone();
-        let matches: Vec<usize> = next
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.id.starts_with(id_prefix))
-            .map(|(i, _)| i)
-            .collect();
-        match matches.len() {
-            0 => Err("Project not found".to_string()),
-            1 => {
-                next[matches[0]].description = description;
-                self.save_atomic(&next).await?;
-                *self.entries.lock().await = next;
-                Ok(())
-            }
-            _ => {
-                let matched: Vec<&ProjectEntry> = matches.iter().map(|&i| &next[i]).collect();
-                Err(resolve::ambiguous_error("id prefix", id_prefix, &matched))
-            }
-        }
+        let target = resolve::resolve_project_query(&next, id_prefix)?;
+        let entry = next
+            .iter_mut()
+            .find(|e| e.id == target.id)
+            .ok_or_else(|| format!("Project '{}' no longer exists", target.id))?;
+        entry.description = description;
+        self.save_atomic(&next).await?;
+        *self.entries.lock().await = next;
+        Ok(())
     }
 
     /// Remove a project from the registry by exact id or unique id prefix.
