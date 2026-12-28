@@ -12,10 +12,15 @@ const PROJECTS_FILE: &str = "projects.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectEntry {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub cwd: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub last_accessed: Option<String>,
 }
 
@@ -405,9 +410,67 @@ impl ProjectRegistry {
     }
 
     fn load(path: &PathBuf) -> Vec<ProjectEntry> {
-        match std::fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-            Err(_) => Vec::new(),
+        // Empty sentinel (`state_path` with no state root): read nothing.
+        if path.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            // ENOENT is a fresh registry, not corruption: no quarantine, no warning.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                Self::quarantine_corrupt(path, &e.to_string());
+                return Vec::new();
+            }
+        };
+        match serde_json::from_str(&content) {
+            Ok(entries) => entries,
+            Err(e) => {
+                Self::quarantine_corrupt(path, &e.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    /// Move an unparseable/unreadable registry aside to
+    /// `projects.json.corrupt-<timestamp>` and warn, so the next save can
+    /// never overwrite the original bytes. Falls back to a copy when the
+    /// rename fails, preserving the bytes aside either way.
+    fn quarantine_corrupt(path: &PathBuf, reason: &str) {
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| PROJECTS_FILE.to_string());
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
+        let mut backup = path.with_file_name(format!("{file_name}.corrupt-{stamp}"));
+        let mut attempt = 1;
+        while backup.exists() {
+            attempt += 1;
+            backup = path.with_file_name(format!("{file_name}.corrupt-{stamp}-{attempt}"));
+        }
+        match std::fs::rename(path, &backup) {
+            Ok(()) => crate::log_lifecycle!(
+                warn,
+                "[projects] WARNING: registry at {} is corrupt ({}); quarantined to {} and starting empty",
+                path.display(),
+                reason,
+                backup.display()
+            ),
+            Err(rename_err) => match std::fs::copy(path, &backup) {
+                Ok(_) => crate::log_lifecycle!(
+                    warn,
+                    "[projects] WARNING: registry at {} is corrupt ({}); could not move it ({rename_err}), copied it aside to {} and starting empty",
+                    path.display(),
+                    reason,
+                    backup.display()
+                ),
+                Err(copy_err) => crate::log_lifecycle!(
+                    warn,
+                    "[projects] WARNING: registry at {} is corrupt ({}); could not preserve it aside (rename: {rename_err}; copy: {copy_err}) and starting empty",
+                    path.display(),
+                    reason
+                ),
+            },
         }
     }
 
