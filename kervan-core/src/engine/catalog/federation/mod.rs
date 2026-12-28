@@ -183,8 +183,14 @@ impl FederatedCatalog {
 
     /// Register an active CatalogStore instance directly into federation cache.
     pub async fn register_store(&self, project_slug: &str, store: CatalogStore) {
+        // Cache keys are resolved registry ids, so a query alias can never
+        // return a different project's store after its meaning changes (#1437).
+        let key = match self.registry.find_project(project_slug).await {
+            Ok(entry) => entry.id,
+            Err(_) => project_slug.to_string(),
+        };
         let mut cache = self.stores.write().await;
-        cache.insert(project_slug.to_string(), store);
+        cache.insert(key, store);
     }
 
     /// Resolve a project slug or name to its corresponding CatalogStore.
@@ -204,7 +210,6 @@ impl FederatedCatalog {
             let entry_slug = slug_for_cwd(&entry.cwd, &entry.id);
             if local_slug.eq_ignore_ascii_case(&entry.id)
                 || local_slug.eq_ignore_ascii_case(&entry_slug)
-                || local_slug.eq_ignore_ascii_case(project_slug)
             {
                 return Ok(local_store.clone());
             }
@@ -212,7 +217,7 @@ impl FederatedCatalog {
 
         {
             let cache = self.stores.read().await;
-            if let Some(store) = cache.get(project_slug).or_else(|| cache.get(&entry.id)) {
+            if let Some(store) = cache.get(&entry.id) {
                 // Cached foreign stores are read-only; freshness is the fleet
                 // event bus's job, so cache hits never re-replay the event log.
                 return Ok(store.clone());
@@ -238,7 +243,6 @@ impl FederatedCatalog {
         }
 
         let mut cache = self.stores.write().await;
-        cache.insert(project_slug.to_string(), store.clone());
         cache.insert(entry.id.clone(), store.clone());
         Ok(store)
     }

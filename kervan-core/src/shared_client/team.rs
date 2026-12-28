@@ -35,7 +35,9 @@ pub(super) use team_lifecycle::{
 pub(super) use team_list::{scm_team_list, scm_team_results, scm_team_status};
 pub(super) use team_spawn::scm_team_spawn;
 pub(super) use team_spawn_and_run::scm_team_spawn_and_run;
-pub(super) use team_spawn_resolve::resolve_team_for_run;
+pub(super) use team_spawn_resolve::{resolve_spawn_project, resolve_team_for_run};
 
+#[cfg(test)]
+mod team_spawn_resolver_tests;
 #[cfg(test)]
 mod team_trust_gate_tests;

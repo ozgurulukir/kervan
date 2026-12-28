@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
+use kervan_core::engine::catalog::entry::{IndexCategory, IndexEntry};
 use kervan_core::engine::catalog::federation::FederatedCatalog;
 use kervan_core::engine::catalog::CatalogStore;
 use kervan_core::engine::kit::HeadlessEngineKit;
@@ -345,4 +346,71 @@ async fn update_description_ambiguity_lists_candidate_ids() {
         err.contains("abcd0001") && err.contains("abcd0002"),
         "{err}"
     );
+}
+
+/// Regression (#1437): the federated catalog's store cache is keyed by the
+/// resolved project id, not by the raw query alias. A 1-based display index can
+/// name a different project after a `touch`, so an alias-keyed cache hit would
+/// disagree with `find_project` and the other surfaces.
+#[tokio::test]
+async fn catalog_store_cache_follows_the_resolved_project_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cwds = Vec::new();
+    let mut seed = Vec::new();
+    for (i, (id, accessed)) in [
+        ("aaaa0001", "2026-01-01T00:00:00Z"),
+        ("bbbb0002", "2026-01-02T00:00:00Z"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp.path().join(format!("ws-{i}"));
+        std::fs::create_dir_all(dir.join(".kervan")).unwrap();
+        let store = CatalogStore::open(dir.join(".kervan").join("catalog.jsonl"))
+            .await
+            .unwrap();
+        store
+            .insert(IndexEntry {
+                urn: format!("urn:kervan:artifact:ws-{i}:doc"),
+                category: IndexCategory::Artifact,
+                name: format!("doc-{i}"),
+                relative_path: Path::new(&format!("doc-{i}.md")).to_path_buf(),
+                content_hash: IndexEntry::compute_sha256(format!("doc-{i}").as_bytes()),
+                size_bytes: 6,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Default::default(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        store.flush_export().await.unwrap();
+        drop(store);
+        let cwd = dir.to_string_lossy().into_owned();
+        cwds.push(cwd.clone());
+        seed.push(serde_json::json!({
+            "id": id,
+            "cwd": cwd,
+            "description": if i == 0 { "Alpha Workspace" } else { "Beta Workspace" },
+            "created_at": "2026-01-01T00:00:00Z",
+            "last_accessed": accessed,
+        }));
+    }
+    let file = temp.path().join("projects.json");
+    std::fs::write(&file, serde_json::json!(seed).to_string()).unwrap();
+    let registry = Arc::new(ProjectRegistry::new_with_path(file));
+    let federation = FederatedCatalog::new(Arc::clone(&registry));
+
+    assert_eq!(registry.find_project("1").await.unwrap().id, "bbbb0002");
+    let first = federation.get_store_for_project("1").await.unwrap();
+    assert!(first.get("urn:kervan:artifact:ws-1:doc").await.is_some());
+
+    registry.touch(&cwds[0]).await.unwrap();
+    assert_eq!(registry.find_project("1").await.unwrap().id, "aaaa0001");
+    let second = federation.get_store_for_project("1").await.unwrap();
+    assert!(
+        second.get("urn:kervan:artifact:ws-0:doc").await.is_some(),
+        "cached store must follow the resolved project id"
+    );
+    assert!(second.get("urn:kervan:artifact:ws-1:doc").await.is_none());
 }
