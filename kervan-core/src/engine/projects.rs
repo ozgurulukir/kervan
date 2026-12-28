@@ -476,6 +476,10 @@ impl ProjectRegistry {
     /// Persist a snapshot atomically. Returns an error on serialize or I/O
     /// failure so no mutation can report success for an unsaved change.
     async fn save_atomic(&self, entries: &[ProjectEntry]) -> Result<(), String> {
+        // Empty sentinel (`state_path` with no state root): write nothing.
+        if self.file_path.as_os_str().is_empty() {
+            return Err("cannot persist registry: no state root configured".to_string());
+        }
         let json = serde_json::to_string_pretty(entries).map_err(|error| {
             let message = format!(
                 "could not serialize registry for {}: {}",
@@ -486,9 +490,6 @@ impl ProjectRegistry {
             message
         })?;
         let path = self.file_path.clone();
-        // Propagate the blocking result out of the worker: a failed
-        // write/rename used to vanish silently and the registry quietly
-        // reverted on restart (a rename failure also leaked the tmp file).
         let result = tokio::task::spawn_blocking(move || {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;

@@ -583,3 +583,35 @@ async fn uncreatable_state_dir_fails_register_without_tmp_orphans() {
     assert!(reg.list().await.is_empty());
     assert!(tmp_files(temp.path()).is_empty());
 }
+
+/// The empty `state_path` sentinel means "read nothing, write fails": a
+/// mutation must return a clear error and must not write a tmp file in cwd.
+#[tokio::test]
+async fn empty_state_path_sentinel_fails_mutations_without_writing() {
+    let reg = ProjectRegistry::new_with_path(PathBuf::new());
+    assert!(reg.list().await.is_empty());
+    let before = tmp_files(std::path::Path::new("."));
+
+    let err = reg
+        .register("/workspace/new".to_string(), "New".to_string())
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("no state root"),
+        "sentinel error names the missing state root: {err}"
+    );
+    assert!(
+        err.contains("persist registry"),
+        "sentinel error matches the persistence contract: {err}"
+    );
+    assert!(
+        reg.list().await.is_empty(),
+        "memory stays consistent with disk"
+    );
+    assert!(reg.flush().await.unwrap_err().contains("no state root"));
+    assert_eq!(
+        tmp_files(std::path::Path::new(".")),
+        before,
+        "no tmp file written in cwd"
+    );
+}
