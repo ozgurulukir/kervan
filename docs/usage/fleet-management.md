@@ -88,7 +88,8 @@ sidebar offers the same action behind its "N not openable" summary row.
 
 Unregisters the project entry. The directory is **never deleted**: this drops a pointer, which is
 useful when a workspace is missing after a reboot or rename. Removal fails closed while the project
-has a running team; use `/project status` to confirm, then stop the team first.
+has a running team (including symlinked or alternate spellings of its working directory); use
+`/project status` to confirm, then stop the team first.
 
 ### Dispatching Teams into Remote Repositories
 

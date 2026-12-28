@@ -34,6 +34,7 @@ mod tests {
     fn create_test_tool(dir: &std::path::Path) -> (ProjectTool, Arc<ProjectRegistry>) {
         let file = dir.join("projects.json");
         let reg = Arc::new(ProjectRegistry::new_with_path(file));
+        reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
         let tool = ProjectTool::new(Arc::clone(&reg));
         (tool, reg)
     }
@@ -110,5 +111,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::ExecutionFailed(_)));
+    }
+
+    /// Regression (#1439): a fallback `ProjectTool` registry with no team
+    /// manager attached must refuse `remove` rather than skip the guard.
+    #[tokio::test]
+    async fn test_remove_fails_closed_when_registry_has_no_team_manager() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("projects.json");
+        let reg = Arc::new(ProjectRegistry::new_with_path(file.clone()));
+        let tool = ProjectTool::new(Arc::clone(&reg));
+        let ctx = make_ctx(temp.path());
+        let progress = NoopProgress;
+        let project = reg
+            .register("/workspace/live".to_string(), "Live".to_string())
+            .await
+            .unwrap();
+
+        let err = tool
+            .call(
+                json!({ "operation": "remove", "project_id": project.id }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap_err();
+        let ToolError::ExecutionFailed(message) = err else {
+            panic!("expected ExecutionFailed for unguarded registry");
+        };
+        assert!(
+            message.contains("team manager is not attached"),
+            "{message}"
+        );
+        assert_eq!(reg.list().await.len(), 1);
+
+        reg.set_team_manager(Arc::new(crate::engine::team::TeamManager::new()));
+        let removed = tool
+            .call(
+                json!({ "operation": "remove", "project_id": project.id }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(removed.data["removed"], true);
     }
 }
