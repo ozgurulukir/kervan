@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use super::project_tool_path::canonicalize_register_path;
 use crate::engine::projects::ProjectRegistry;
 use crate::tools::trait_def::*;
 
@@ -48,7 +49,7 @@ impl Tool for ProjectTool {
                 "operation": {
                     "type": "string",
                     "enum": ["list", "get", "register", "update", "remove"],
-                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add new workspace), 'update' (edit description), 'remove' (unregister by id; never deletes the directory)"
+                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add an existing workspace directory; canonicalized and deduplicated), 'update' (edit description), 'remove' (unregister by id; never deletes the directory)"
                 },
                 "query": {
                     "type": "string",
@@ -56,7 +57,7 @@ impl Tool for ProjectTool {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Workspace directory path for 'register' (defaults to current session cwd if omitted)"
+                    "description": "Existing workspace directory for 'register' (absolute, relative to session cwd, or ~-prefixed; canonicalized and deduplicated; defaults to current session cwd if omitted)"
                 },
                 "description": {
                     "type": "string",
@@ -78,8 +79,7 @@ impl Tool for ProjectTool {
         "Discover, query, and register multi-workspace projects in Kervan. \
          Use operation 'list' to view all registered workspaces and repositories, \
          'get' to find a project by ID, path, directory name, or description, \
-          'register' to add a new project workspace directory, 'update' to edit a project's description, \
-          or 'remove' to unregister a project by id (state only — the directory is never deleted). \
+          'register' to add an existing project workspace directory (canonicalized, ~ and relative paths resolved, duplicates rejected), 'update' to edit a project's description, or 'remove' to unregister a project by id (state only — the directory is never deleted). \
           'remove' fails closed while the project has a running team. \
           Always use ProjectTool to discover project IDs or paths before dispatching cross-project teams via TeamTool."
             .to_string()
@@ -175,7 +175,7 @@ impl Tool for ProjectTool {
                 }
             }
             "register" => {
-                let cwd = input
+                let raw_cwd = input
                     .get("cwd")
                     .or_else(|| input.get("path"))
                     .and_then(|v| v.as_str())
@@ -183,6 +183,12 @@ impl Tool for ProjectTool {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| context.cwd.to_string_lossy().to_string());
+
+                let cwd = canonicalize_register_path(&raw_cwd, &context.cwd)
+                    .await
+                    .map_err(ToolError::ExecutionFailed)?
+                    .to_string_lossy()
+                    .into_owned();
 
                 let description = input
                     .get("description")
@@ -199,7 +205,7 @@ impl Tool for ProjectTool {
                             .unwrap_or_else(|| cwd.clone())
                     });
 
-                match self.registry.register(cwd, description).await {
+                match self.registry.register_canonical(cwd, description).await {
                     Ok(entry) => Ok(ToolResult {
                         data: json!({
                             "registered": true,

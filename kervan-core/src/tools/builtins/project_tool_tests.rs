@@ -115,6 +115,10 @@ mod tests {
         let (tool, _) = create_test_tool(temp.path());
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
+        let backend = temp.path().join("apps/backend-api");
+        let frontend = temp.path().join("apps/web-client");
+        std::fs::create_dir_all(&backend).unwrap();
+        std::fs::create_dir_all(&frontend).unwrap();
 
         // 1. Initial list should be empty
         let list_res = tool
@@ -130,7 +134,7 @@ mod tests {
             .call(
                 json!({
                     "operation": "register",
-                    "cwd": "/workspace/apps/backend-api",
+                    "cwd": backend.to_string_lossy(),
                     "description": "Backend Core Service"
                 }),
                 &ctx,
@@ -148,7 +152,7 @@ mod tests {
             .call(
                 json!({
                     "operation": "register",
-                    "cwd": "/workspace/apps/web-client",
+                    "cwd": frontend.to_string_lossy(),
                     "description": "Frontend React Dashboard"
                 }),
                 &ctx,
@@ -263,6 +267,8 @@ mod tests {
         let (tool, _) = create_test_tool(temp.path());
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
+        let repo_a = temp.path().join("repo-a");
+        std::fs::create_dir_all(&repo_a).unwrap();
 
         // Missing operation
         let err1 = tool.call(json!({}), &ctx, &progress).await.unwrap_err();
@@ -297,7 +303,7 @@ mod tests {
         tool.call(
             json!({
                 "operation": "register",
-                "cwd": "/workspace/repo-a",
+                "cwd": repo_a.to_string_lossy(),
                 "description": "Repo A"
             }),
             &ctx,
@@ -311,7 +317,7 @@ mod tests {
             .call(
                 json!({
                     "operation": "register",
-                    "cwd": "/workspace/repo-a",
+                    "cwd": repo_a.to_string_lossy(),
                     "description": "Duplicate Repo A"
                 }),
                 &ctx,
@@ -365,6 +371,8 @@ mod tests {
         let (tool, _) = create_test_tool(temp.path());
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
+        let analytics = temp.path().join("apps/analytics");
+        std::fs::create_dir_all(&analytics).unwrap();
 
         // is_read_only case-insensitivity
         assert!(tool.is_read_only(&json!({ "operation": "LIST" })));
@@ -375,7 +383,7 @@ mod tests {
             .call(
                 json!({
                     "operation": "REGISTER",
-                    "path": "/workspace/apps/analytics",
+                    "path": analytics.to_string_lossy(),
                     "desc": "Analytics Microservice"
                 }),
                 &ctx,
@@ -433,12 +441,16 @@ mod tests {
         let (tool, reg) = create_test_tool(dir);
         let ctx = make_ctx(dir);
         let progress = NoopProgress;
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
 
         let registered = tool
             .call(
                 json!({
                     "operation": "register",
-                    "cwd": "/workspace/a",
+                    "cwd": a.to_string_lossy(),
                     "description": "A"
                 }),
                 &ctx,
@@ -457,7 +469,7 @@ mod tests {
         std::fs::create_dir(&file).unwrap();
 
         for input in [
-            json!({ "operation": "register", "cwd": "/workspace/b", "description": "B" }),
+            json!({ "operation": "register", "cwd": b.to_string_lossy(), "description": "B" }),
             json!({ "operation": "update", "project_id": id, "description": "Changed" }),
             json!({ "operation": "remove", "project_id": id }),
         ] {
@@ -485,5 +497,249 @@ mod tests {
             orphans.is_empty(),
             "no orphaned uuid tmp files: {orphans:?}"
         );
+    }
+
+    fn error_message(err: ToolError) -> String {
+        match err {
+            ToolError::ExecutionFailed(message) => message,
+            other => panic!("expected ExecutionFailed, got {other:?}"),
+        }
+    }
+
+    /// Regression (#1436): spelling variants of one directory must collapse to
+    /// a single canonical entry instead of registering the same workspace many
+    /// times under different textual forms.
+    #[tokio::test]
+    async fn register_dedupes_spelling_variants() {
+        let temp = tempdir().unwrap();
+        let (tool, reg) = create_test_tool(temp.path());
+        let ctx = make_ctx(temp.path());
+        let progress = NoopProgress;
+        let real = temp.path().join("real");
+        let sibling = temp.path().join("sibling");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        let canonical_str = canonical.to_string_lossy().into_owned();
+
+        let first = tool
+            .call(
+                json!({
+                    "operation": "register",
+                    "cwd": format!("{}/", real.display()),
+                    "description": "Real"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.data["project"]["cwd"], canonical_str);
+        let id = first.data["project"]["id"].as_str().unwrap();
+
+        let mut variants = vec![
+            real.to_string_lossy().into_owned(),
+            format!("{}/./", real.display()),
+            format!("{}/../real", sibling.display()),
+            format!("{}/./", canonical.display()),
+        ];
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            variants.push(link.to_string_lossy().into_owned());
+            variants.push(format!("{}/", link.display()));
+        }
+
+        for variant in variants {
+            let err = tool
+                .call(
+                    json!({ "operation": "register", "cwd": variant, "description": "Dup" }),
+                    &ctx,
+                    &progress,
+                )
+                .await
+                .unwrap_err();
+            let message = error_message(err);
+            assert!(message.contains("Project already exists"), "{message}");
+            assert!(
+                message.contains(id),
+                "error must point to the existing id: {message}"
+            );
+        }
+
+        let listed = reg.list().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].cwd, canonical_str);
+    }
+
+    /// Regression (#1436): a symlinked spelling as the *first* registration
+    /// still stores the canonical target, so later spellings dedupe too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn register_stores_canonical_target_of_symlink() {
+        let temp = tempdir().unwrap();
+        let (tool, reg) = create_test_tool(temp.path());
+        let ctx = make_ctx(temp.path());
+        let progress = NoopProgress;
+        let real = temp.path().join("real");
+        let link = temp.path().join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let canonical_str = std::fs::canonicalize(&real)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let first = tool
+            .call(
+                json!({ "operation": "register", "cwd": link.to_string_lossy() }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.data["project"]["cwd"], canonical_str);
+
+        let err = tool
+            .call(
+                json!({ "operation": "register", "cwd": real.to_string_lossy() }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap_err();
+        assert!(error_message(err).contains("Project already exists"));
+        assert_eq!(reg.list().await.len(), 1);
+    }
+
+    /// Regression (#1436): nonexistent, file, and literal `~` paths fail with
+    /// clear errors and leave the registry untouched.
+    #[tokio::test]
+    async fn register_rejects_fake_paths() {
+        let temp = tempdir().unwrap();
+        let (tool, reg) = create_test_tool(temp.path());
+        let ctx = make_ctx(temp.path());
+        let progress = NoopProgress;
+        let file = temp.path().join("not-a-dir.txt");
+        std::fs::write(&file, "content").unwrap();
+        let _home = crate::brand_home::test_env::HomeEnv::new(Some(temp.path()), None);
+
+        for (path, expected) in [
+            (
+                temp.path()
+                    .join("does-not-exist")
+                    .to_string_lossy()
+                    .into_owned(),
+                "directory does not exist",
+            ),
+            ("relative/nope".to_string(), "directory does not exist"),
+            (file.to_string_lossy().into_owned(), "is not a directory"),
+            ("~/still-literal".to_string(), "directory does not exist"),
+        ] {
+            let err = tool
+                .call(
+                    json!({ "operation": "register", "cwd": path, "description": "Fake" }),
+                    &ctx,
+                    &progress,
+                )
+                .await
+                .unwrap_err();
+            let message = error_message(err);
+            assert!(
+                message.contains(expected),
+                "expected '{expected}' for '{path}', got '{message}'"
+            );
+        }
+        assert!(reg.list().await.is_empty());
+    }
+
+    /// Regression (#1436): `~` and relative spellings resolve to canonical
+    /// absolute paths, matching `projectsNew`.
+    #[tokio::test]
+    async fn register_expands_tilde_and_relative_paths() {
+        let temp = tempdir().unwrap();
+        let (tool, reg) = create_test_tool(temp.path());
+        let home = temp.path().join("home");
+        let session = temp.path().join("session");
+        let home_proj = home.join("home-proj");
+        let rel_proj = session.join("apps/rel-proj");
+        std::fs::create_dir_all(&home_proj).unwrap();
+        std::fs::create_dir_all(&rel_proj).unwrap();
+        let ctx = make_ctx(&session);
+        let progress = NoopProgress;
+        let _home = crate::brand_home::test_env::HomeEnv::new(Some(&home), None);
+
+        let tilde = tool
+            .call(
+                json!({ "operation": "register", "cwd": "~/home-proj" }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tilde.data["project"]["cwd"],
+            std::fs::canonicalize(&home_proj)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        );
+        assert_eq!(tilde.data["project"]["description"], "home-proj");
+
+        let relative = tool
+            .call(
+                json!({ "operation": "register", "cwd": "apps/rel-proj/" }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            relative.data["project"]["cwd"],
+            std::fs::canonicalize(&rel_proj)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        );
+        assert_eq!(reg.list().await.len(), 2);
+
+        let dup = tool
+            .call(
+                json!({ "operation": "register", "cwd": "apps/../apps/./rel-proj" }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap_err();
+        assert!(error_message(dup).contains("Project already exists"));
+    }
+
+    /// Regression (#1436): the 8-hex-char id namespace must not collide even
+    /// when many workspaces are registered in one registry.
+    #[tokio::test]
+    async fn register_allocates_unique_short_ids() {
+        let temp = tempdir().unwrap();
+        let (tool, reg) = create_test_tool(temp.path());
+        let ctx = make_ctx(temp.path());
+        let progress = NoopProgress;
+        let mut ids = std::collections::HashSet::new();
+
+        for i in 0..40 {
+            let dir = temp.path().join(format!("p-{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let res = tool
+                .call(
+                    json!({ "operation": "register", "cwd": dir.to_string_lossy() }),
+                    &ctx,
+                    &progress,
+                )
+                .await
+                .unwrap();
+            let id = res.data["project"]["id"].as_str().unwrap().to_string();
+            assert_eq!(id.len(), 8);
+            assert!(ids.insert(id), "duplicate project id allocated");
+        }
+        assert_eq!(reg.list().await.len(), 40);
     }
 }
