@@ -640,15 +640,26 @@ async fn ensure_registered_different_spelling_race_never_panics() {
         let reg = Arc::clone(&reg);
         let spelling = spelling.to_string();
         tasks.push(tokio::spawn(async move {
-            let _ = reg.ensure_registered(&spelling, None).await;
+            let result = reg.ensure_registered(&spelling, None).await;
+            (spelling, result)
         }));
     }
     for task in tasks {
-        task.await.expect("ensure_registered must not panic");
+        let (spelling, result) = task.await.expect("ensure_registered must not panic");
+        let (entry, _is_new) =
+            result.unwrap_or_else(|err| panic!("ensure_registered({spelling}) failed: {err}"));
+        assert_eq!(entry.cwd, spelling);
     }
 
     let reloaded = ProjectRegistry::new_with_path(file);
-    assert!(!reloaded.list().await.is_empty());
+    let listed = reloaded.list().await;
+    assert_eq!(listed.len(), spellings.len());
+    for spelling in &spellings {
+        assert!(
+            listed.iter().any(|e| e.cwd == *spelling),
+            "missing persisted spelling: {spelling}"
+        );
+    }
 }
 
 /// Regression (#1438): when `register` fails on an alternate spelling that
