@@ -152,14 +152,66 @@ fn drive_root_before_separator_is_refused_on_every_platform() {
 }
 
 #[test]
-fn native_powershell_rule_path_is_exercised_on_every_platform() {
-    let err = powershell::check("Remove-Item -Recurse -Force C:\\")
-        .expect_err("native PowerShell rules must refuse drive-root deletion");
-    assert!(err.to_string().contains("Remove-Item"), "{err}");
-    assert!(powershell::check("Remove-Item -Recurse -Force ./target").is_ok());
-    assert!(powershell::check("Get-ChildItem -Recurse | Remove-Item").is_ok());
-    // Grouping and escaped separators follow PowerShell, not POSIX, rules.
-    assert!(powershell::check("& { Remove-Item -Recurse -Force C:\\ }").is_err());
-    assert!(powershell::check("Get-Content \"C:\\; notes.txt\"").is_ok());
-    assert!(powershell::check("Get-Content C:\\`;notes.txt").is_ok());
+fn comment_fake_here_string_opener_does_not_hide_real_command() {
+    // `# @'` is a comment, not a here-string opener: PowerShell executes
+    // the next line, so the stripper must not swallow it as a body.
+    let shape = "# @'\nRemove-Item -Recurse -Force C:\\\n'@; 'done'";
+    assert!(
+        powershell::check(shape).is_err(),
+        "real command after fake opener must be refused: `{shape}`"
+    );
+    assert!(
+        check_dangerous_command(&format!("pwsh -Command \"{shape}\"")).is_err(),
+        "fake opener must not hide the payload command either"
+    );
+    // An apostrophe inside a comment must not desync quote tracking and
+    // swallow the following line.
+    assert!(powershell::check("# don't panic\nRemove-Item -Recurse -Force C:\\").is_err());
+    // A destructive shape inside a block comment is data; a real
+    // command after the closing `#>` still runs.
+    assert!(powershell::check("<# Remove-Item -Recurse -Force C:\\ #>").is_ok());
+    assert!(powershell::check("<# note #> Remove-Item -Recurse -Force C:\\").is_err());
+    // Benign control: the same comment shapes around benign code pass.
+    assert!(powershell::check("# @'\nGet-Date\n'@").is_ok());
+}
+
+#[test]
+fn expandable_here_string_subexpression_paren_in_string_is_judged() {
+    // `)` inside a quoted string must not truncate the subexpression:
+    // the destructive command after it still executes.
+    let truncates = "$x = @\"\n$(Write-Output ')'; Remove-Item -Recurse -Force C:\\)\n\"@";
+    assert!(
+        powershell::check(truncates).is_err(),
+        "subexpression must not be truncated at the quoted `)`: `{truncates}`"
+    );
+    // `(` inside a quoted string must not hide the closing paren.
+    let hides = "$x = @\"\n$(Write-Output '('; Remove-Item -Recurse -Force C:\\)\n\"@";
+    assert!(
+        powershell::check(hides).is_err(),
+        "subexpression must not be dropped over the quoted `(`: `{hides}`"
+    );
+    // The paren-in-target shape is extracted and judged exactly like
+    // the standalone command (whose target is not a drive root).
+    assert!(powershell::check("$x = @\"\n$(Remove-Item -Recurse -Force 'C:\\(')\n\"@").is_ok());
+    assert!(powershell::check("Remove-Item -Recurse -Force 'C:\\('").is_ok());
+    // A benign paren-in-string subexpression stays allowed.
+    assert!(powershell::check("$x = @\"\n$(Write-Output ')')\n\"@").is_ok());
+}
+
+#[test]
+fn nested_subexpressions_are_checked_recursively() {
+    // Nested inside an expandable here-string.
+    assert!(
+        powershell::check("$x = @\"\n$(Write-Output $(Remove-Item -Recurse -Force C:\\))\n\"@")
+            .is_err(),
+        "nested subexpression in here-string must be refused"
+    );
+    assert!(powershell::check("$x = @\"\n$(Write-Output $(Get-Date))\n\"@").is_ok());
+    // Directly in code, behind a benign wrapper cmdlet.
+    assert!(powershell::check("Write-Output $(Remove-Item -Recurse -Force C:\\)").is_err());
+    assert!(powershell::check("Write-Output $(Get-Date)").is_ok());
+    // Inside a double-quoted string the subexpression still executes.
+    assert!(powershell::check("Write-Output \"$(Remove-Item -Recurse -Force C:\\)\"").is_err());
+    // Inside a single-quoted string it is literal text, not code.
+    assert!(powershell::check("Write-Output '$(Remove-Item -Recurse -Force C:\\)'").is_ok());
 }

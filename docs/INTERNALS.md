@@ -48,7 +48,7 @@ The engine internals documentation was reorganized into the [Internals](internal
   escapes. `PipedIntoInterpreter` is the first rule ported onto the tree, with
   its text twin still active as a second pass; `tests/census_tests.rs` (generated
   by `scripts/generate-shell-verdict-census.mjs` from the pre-change tree) pins
-  99 expected verdicts so no previously refused command becomes auto-approved.
+  127 expected verdicts so no previously refused command becomes auto-approved.
 - **POSIX rules** — `kervan-core/src/engine/security.rs` (`BLOCKED_COMMANDS`,
   `check_rm`, `check_dd`, `check_redirects`, `check_chmod`, `command_payloads`).
   They always run, for every command line, after the AST pass.
@@ -62,6 +62,18 @@ The engine internals documentation was reorganized into the [Internals](internal
   They apply when `cfg!(windows)` (the native shell is PowerShell) or when the
   command line contains an explicit `pwsh`/`powershell` invocation on any
   platform; `-Command`/`-c` payloads are re-checked through the same rule set.
+  Behind the same shared parse gate, `powershell::ast` extracts argv from
+  word-only `tree-sitter-powershell` command sequences (command-name and
+  parameter nodes) and the cmdlet rules run on those node facts first, with
+  the text rules as second pass. Here-string bodies are string literals:
+  `powershell::here_string::strip` replaces terminated `@'…'@` / `@"…"@`
+  spans with an empty literal before splitting (re-emitting `$(…)` bodies
+  of expandable here-strings, which do execute; the scan is quote-aware
+  and nested subexpressions are checked recursively), so a body containing
+  `Remove-Item -Recurse -Force C:\` is allowed while the same text as a
+  real command is refused; comments are dropped first so a fake opener in
+  a `#` comment cannot hide the command after it, and unterminated
+  here-strings stay intact.
 
 PowerShell matching resolves the cmdlet through the `Remove-Item` alias set
 (`rm`, `ri`, `rd`, `rmdir`, `del`, `erase`), ignores case, and uses a

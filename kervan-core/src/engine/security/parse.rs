@@ -1,4 +1,6 @@
-//! Parse-gate and word-only command-sequence extraction on a `tree-sitter-bash` tree.
+//! Parse gate and word-only command-sequence extraction on `tree-sitter-bash`
+//! and `tree-sitter-powershell` trees. Both grammars share one fail-closed
+//! gate: any syntax error makes the parse return `None`.
 //!
 //! The parser is a *second pass* over the text checker during the staged
 //! migration: a parse error, an unsupported node, or an unresolved shell word
@@ -41,10 +43,22 @@ const DYNAMIC_WORD_CHARS: &[char] = &[
 /// Parse `source` with the bash grammar. Returns `None` when the tree contains
 /// any syntax error (the fail-closed parse gate).
 pub(super) fn parse_bash(source: &str) -> Option<tree_sitter::Tree> {
+    parse_with_language(source, &tree_sitter_bash::LANGUAGE.into())
+}
+
+/// Parse `source` with the PowerShell grammar, behind the same fail-closed
+/// gate as [`parse_bash`]: a tree with any syntax error returns `None`, so
+/// callers fall back to the text verdict instead of approving a partial tree.
+pub(super) fn parse_powershell(source: &str) -> Option<tree_sitter::Tree> {
+    parse_with_language(source, &tree_sitter_powershell::LANGUAGE.into())
+}
+
+fn parse_with_language(
+    source: &str,
+    language: &tree_sitter::Language,
+) -> Option<tree_sitter::Tree> {
     let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_bash::LANGUAGE.into())
-        .ok()?;
+    parser.set_language(language).ok()?;
     let tree = parser.parse(source, None)?;
     if tree.root_node().has_error() {
         return None;

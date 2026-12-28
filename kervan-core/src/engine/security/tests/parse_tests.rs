@@ -1,4 +1,4 @@
-use super::super::parse::{parse_bash, word_only_pipelines};
+use super::super::parse::{parse_bash, parse_powershell, word_only_pipelines};
 
 fn word_only_command_sequence(source: &str) -> Option<Vec<Vec<String>>> {
     word_only_pipelines(source).map(|groups| groups.into_iter().flatten().collect())
@@ -94,6 +94,53 @@ fn parse_gate_fails_closed_on_grammar_error_trees() {
         assert_eq!(word_only_command_sequence(cmd), None);
     }
     assert!(parse_bash("ls -la").is_some());
+}
+
+#[test]
+fn powershell_parse_gate_fails_closed_on_error_trees() {
+    // The PowerShell grammar shares the bash fail-closed gate: any syntax
+    // error returns None instead of a partial tree callers could approve.
+    for cmd in [
+        "Get-ChildItem |",
+        "$x = @{",
+        "Remove-Item 'C:\\",
+        "Remove-Item -Recurse -Force \"C:\\",
+        "$x = @'\nunterminated",
+        "Remove-Item -Recurse -Force C:\\ }",
+    ] {
+        assert!(
+            parse_powershell(cmd).is_none(),
+            "expected error tree: {cmd}"
+        );
+    }
+    assert!(parse_powershell("Remove-Item -Recurse -Force C:\\").is_some());
+    assert!(parse_powershell("$x = @'\nhello\n'@").is_some());
+}
+
+#[test]
+fn parse_time_for_4kb_powershell_command() {
+    let command = format!("Write-Output {}", "word ".repeat(820));
+    assert!(command.len() >= 4096, "test command must be at least 4 KB");
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_powershell::LANGUAGE.into())
+        .expect("powershell grammar");
+
+    let iterations = 20;
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        let tree = parser.parse(&command, None).expect("parse");
+        assert!(!tree.root_node().has_error());
+    }
+    let per_parse = start.elapsed() / iterations;
+    eprintln!(
+        "tree-sitter-powershell parse time for {} bytes: {:?} ({} iterations)",
+        command.len(),
+        per_parse,
+        iterations
+    );
+    // Generous debug-build bound; the PR body reports the measured value.
+    assert!(per_parse < std::time::Duration::from_millis(100));
 }
 
 #[test]

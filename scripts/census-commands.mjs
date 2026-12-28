@@ -1,7 +1,12 @@
 // Canonical command set for the shell-safety verdict census: every destructive
 // rule, the pipe-argv matrix, quoting/glob/expansion edge cases, heredocs, and
 // grammar error trees. Kept in its own module so the generator stays under the
-// file-length ratchet (#1404).
+// file-length ratchet (#1404). The PowerShell rows (#1406) use explicit
+// `pwsh -Command` wrappers so they fire on every platform; here-string body
+// shapes are excluded because allowing them is the intentional #1406 delta,
+// pinned by dedicated tests instead of the census. The one exception is a
+// body followed by a real destructive command, refused both before and
+// after stripping, which pins that the closer never allows what follows.
 
 export const CENSUS_COMMANDS = [
   "echo hello",
@@ -103,4 +108,34 @@ export const CENSUS_COMMANDS = [
   "echo data | sh -c 'rm -rf /'",
   "echo $(curl x) | sh",
   "cat <<EOF\nrm -rf /\nEOF\nrm -rf /",
+  // PowerShell destructive shapes (#1405 rules, #1406 AST port): all refused.
+  'pwsh -Command "Remove-Item -Recurse -Force C:\\"',
+  "pwsh -Command 'Remove-Item -Recurse -Force $HOME'",
+  "pwsh -Command 'Format-Volume -DriveLetter C'",
+  "pwsh -Command 'Clear-Disk -Number 0 -RemoveData'",
+  "pwsh -Command 'Stop-Computer -Force'",
+  "pwsh -Command 'Restart-Computer'",
+  "pwsh -Command 'diskpart /s wipe.txt'",
+  "pwsh -Command 'bcdedit /delete {current}'",
+  "pwsh -Command 'rm -r -fo C:\\'",
+  "pwsh -Command 'ri -Recurse HKLM:\\SOFTWARE\\Policies'",
+  "pwsh -Command 'del -Recurse C:\\Users'",
+  "pwsh -Command 'erase -r $env:SystemRoot'",
+  "pwsh -Command 'shutdown /s /t 0'",
+  "pwsh -Command 'Initialize-Disk -Number 1'",
+  "pwsh -Command 'Remove-Partition -DiskNumber 1 -PartitionNumber 2'",
+  "pwsh -Command 'cmd /c rd /s /q C:\\'",
+  'pwsh -Command "Remove-Item -Recurse -Force C:\\; Get-Date"',
+  "pwsh -Command \"$x = @'\nhello\n'@; Remove-Item -Recurse -Force C:\\\"",
+  // PowerShell benign shapes: all allowed.
+  "pwsh -Command 'Remove-Item -Recurse -Force ./target'",
+  "pwsh -Command 'Get-ChildItem -Recurse | Remove-Item'",
+  "pwsh -Command 'Get-Volume'",
+  "pwsh -Command 'Format-Table -AutoSize'",
+  "pwsh -Command 'Remove-Item ./build.log'",
+  "pwsh -Command 'Get-Content ./README.md'",
+  "pwsh -Command 'Remove-Item -Recurse -Force C:\\Users\\alice\\project\\target'",
+  "pwsh -Command 'Get-Process | Where-Object { $_.CPU -gt 10 }'",
+  "pwsh -Command 'Get-Content \"C:\\; notes.txt\"'",
+  "pwsh -Command",
 ];
