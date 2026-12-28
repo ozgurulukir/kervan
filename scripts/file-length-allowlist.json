@@ -224,8 +224,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 477,
-    "reason": "late-bound team_manager() getter so TeamTool can publish to the shared manager (#1086)"
+    "max": 540,
+    "reason": "quarantine a corrupt projects.json on load instead of silently resetting the registry (#1434)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,

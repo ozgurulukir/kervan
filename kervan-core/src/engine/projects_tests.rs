@@ -1,4 +1,9 @@
 use super::*;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::EnvFilter;
 
 /// Regression: without a save lock, two concurrent registrations could
 /// each snapshot the entries after their own mutation but persist in the
@@ -273,4 +278,198 @@ async fn test_find_project_resolution_variants() {
     let ambig = reg.find_project("Backend").await;
     assert!(ambig.is_err());
     assert!(ambig.unwrap_err().contains("Ambiguous project"));
+}
+
+/// Capture `warn`-level lifecycle lines emitted synchronously during `run`
+/// with a scoped subscriber, so parallel tests never contend for a global one.
+#[derive(Clone, Default)]
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for BufWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for SharedBuf {
+    type Writer = BufWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        BufWriter(Arc::clone(&self.0))
+    }
+}
+
+fn capture_warnings<T>(run: impl FnOnce() -> T) -> (T, String) {
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(buf.clone()),
+        );
+    let value = tracing::subscriber::with_default(subscriber, run);
+    let logs =
+        String::from_utf8_lossy(&buf.0.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    (value, logs)
+}
+
+/// Sibling files a corrupt-registry load quarantined aside.
+fn quarantined_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("projects.json.corrupt-"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Regression (#1434): a truncated `projects.json` must be quarantined
+/// aside with its original bytes intact — never silently treated as an
+/// empty registry whose next save overwrites the only copy.
+#[tokio::test]
+async fn corrupt_projects_json_is_quarantined_and_preserved_aside() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let truncated = r#"[{"id":"abcd1234","cwd":"/workspace/a","description":"A","created_at":"2026-01-01T00:00:00Z","last_accessed":null},{"id":"trunc"#;
+    std::fs::write(&file, truncated).unwrap();
+
+    let (reg, warnings) = capture_warnings(|| ProjectRegistry::new_with_path(file.clone()));
+    assert!(
+        warnings.contains("WARN") && warnings.contains("corrupt"),
+        "corruption emits a warning: {warnings}"
+    );
+    assert!(
+        reg.list().await.is_empty(),
+        "a corrupt registry loads empty (after quarantine)"
+    );
+    assert!(
+        !file.exists(),
+        "the corrupt file was moved aside, not left in place"
+    );
+
+    let quarantined = quarantined_files(temp.path());
+    assert_eq!(quarantined.len(), 1, "exactly one quarantine aside");
+    assert!(
+        warnings.contains(&quarantined[0].display().to_string()),
+        "the warning names the quarantine destination: {warnings}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&quarantined[0]).unwrap(),
+        truncated,
+        "the original bytes survive aside untouched"
+    );
+
+    // The next save writes a fresh registry; it must not overwrite the
+    // quarantined original.
+    reg.register("/workspace/new".to_string(), "New".to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&quarantined[0]).unwrap(),
+        truncated,
+        "the next save leaves the quarantined bytes alone"
+    );
+    let reloaded = ProjectRegistry::new_with_path(file).list().await;
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded[0].description, "New");
+}
+
+/// Legacy-shaped entries (fields added after the file was written) load
+/// via per-field `#[serde(default)]` instead of failing the whole parse —
+/// and a successful load neither quarantines nor rewrites the file.
+#[tokio::test]
+async fn legacy_shaped_entries_load_without_quarantine() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let seed = r#"[{"id":"legacy1","cwd":"/workspace/legacy"},{"id":"legacy2","cwd":"/workspace/l2","description":"only desc"}]"#;
+    std::fs::write(&file, seed).unwrap();
+
+    let (reg, warnings) = capture_warnings(|| ProjectRegistry::new_with_path(file.clone()));
+    assert!(
+        warnings.is_empty(),
+        "legacy shapes emit no warning: {warnings}"
+    );
+    let listed = reg.list().await;
+    assert_eq!(listed.len(), 2);
+    let first = listed.iter().find(|e| e.id == "legacy1").unwrap();
+    assert_eq!(first.description, "");
+    assert_eq!(first.created_at, "");
+    assert_eq!(first.last_accessed, None);
+    let second = listed.iter().find(|e| e.id == "legacy2").unwrap();
+    assert_eq!(second.description, "only desc");
+    assert_eq!(second.created_at, "");
+    assert_eq!(second.last_accessed, None);
+
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        seed,
+        "a loadable legacy file is left exactly as written"
+    );
+    assert!(
+        quarantined_files(temp.path()).is_empty(),
+        "legacy shapes are not corruption — nothing is quarantined"
+    );
+}
+
+/// ENOENT is a fresh registry, not corruption: loads empty with no
+/// quarantine aside and no file created by the load itself.
+#[tokio::test]
+async fn missing_projects_file_loads_fresh_empty_without_quarantine() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    assert!(!file.exists());
+
+    let (reg, warnings) = capture_warnings(|| ProjectRegistry::new_with_path(file.clone()));
+    assert!(warnings.is_empty(), "ENOENT emits no warning: {warnings}");
+    assert!(reg.list().await.is_empty());
+    assert!(!file.exists(), "loading a missing file creates nothing");
+    assert!(
+        quarantined_files(temp.path()).is_empty(),
+        "a missing file is never conflated with corruption"
+    );
+}
+
+/// Non-ENOENT read errors (e.g. invalid UTF-8) take the same quarantine path
+/// as parse errors, preserving the unreadable bytes aside with a warning.
+#[tokio::test]
+async fn unreadable_projects_json_is_quarantined_and_preserved_aside() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let raw = b"[{\"id\":\"ok\"}, \xff\xfe]";
+    std::fs::write(&file, raw).unwrap();
+
+    let (reg, warnings) = capture_warnings(|| ProjectRegistry::new_with_path(file.clone()));
+    assert!(reg.list().await.is_empty());
+    assert!(!file.exists(), "the unreadable file was moved aside");
+    assert!(
+        warnings.contains("WARN") && warnings.contains("corrupt"),
+        "an unreadable registry emits a warning: {warnings}"
+    );
+    let quarantined = quarantined_files(temp.path());
+    assert_eq!(quarantined.len(), 1, "exactly one quarantine aside");
+    assert_eq!(
+        std::fs::read(&quarantined[0]).unwrap(),
+        raw,
+        "the original bytes survive aside untouched"
+    );
+    assert!(
+        warnings.contains(&quarantined[0].display().to_string()),
+        "the warning names the quarantine destination: {warnings}"
+    );
 }
