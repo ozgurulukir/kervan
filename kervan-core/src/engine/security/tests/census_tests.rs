@@ -1,7 +1,7 @@
 // Verdict census generated from the pre-change tree by
 // `node scripts/generate-shell-verdict-census.mjs --base <ref> --write`.
 // Each row is (command, expected command_refusal_kind); None means allowed.
-// Step 1 of #1404 must keep these verdicts unchanged.
+// Step 1 of #1404 and the PowerShell rows of #1406 must keep these verdicts unchanged.
 
 use super::super::check_dangerous_command;
 
@@ -144,6 +144,81 @@ const CENSUS: &[(&str, Option<&str>)] = &[
         "cat <<EOF\nrm -rf /\nEOF\nrm -rf /",
         Some("recursive_force_delete"),
     ),
+    (
+        "pwsh -Command \"Remove-Item -Recurse -Force C:\\\"",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'Remove-Item -Recurse -Force $HOME'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'Format-Volume -DriveLetter C'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'Clear-Disk -Number 0 -RemoveData'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'Stop-Computer -Force'",
+        Some("blocked_command"),
+    ),
+    ("pwsh -Command 'Restart-Computer'", Some("blocked_command")),
+    (
+        "pwsh -Command 'diskpart /s wipe.txt'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'bcdedit /delete {current}'",
+        Some("blocked_command"),
+    ),
+    ("pwsh -Command 'rm -r -fo C:\\'", Some("blocked_command")),
+    (
+        "pwsh -Command 'ri -Recurse HKLM:\\SOFTWARE\\Policies'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'del -Recurse C:\\Users'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'erase -r $env:SystemRoot'",
+        Some("blocked_command"),
+    ),
+    ("pwsh -Command 'shutdown /s /t 0'", Some("blocked_command")),
+    (
+        "pwsh -Command 'Initialize-Disk -Number 1'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'Remove-Partition -DiskNumber 1 -PartitionNumber 2'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command 'cmd /c rd /s /q C:\\'",
+        Some("blocked_command"),
+    ),
+    (
+        "pwsh -Command \"Remove-Item -Recurse -Force C:\\; Get-Date\"",
+        Some("blocked_command"),
+    ),
+    ("pwsh -Command 'Remove-Item -Recurse -Force ./target'", None),
+    ("pwsh -Command 'Get-ChildItem -Recurse | Remove-Item'", None),
+    ("pwsh -Command 'Get-Volume'", None),
+    ("pwsh -Command 'Format-Table -AutoSize'", None),
+    ("pwsh -Command 'Remove-Item ./build.log'", None),
+    ("pwsh -Command 'Get-Content ./README.md'", None),
+    (
+        "pwsh -Command 'Remove-Item -Recurse -Force C:\\Users\\alice\\project\\target'",
+        None,
+    ),
+    (
+        "pwsh -Command 'Get-Process | Where-Object { $_.CPU -gt 10 }'",
+        None,
+    ),
+    ("pwsh -Command 'Get-Content \"C:\\; notes.txt\"'", None),
+    ("pwsh -Command", None),
 ];
 
 #[test]

@@ -59,6 +59,7 @@ tracing = "0.1"
 serde_json = "1"
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25"
+tree-sitter-powershell = "0.26"
 
 [workspace]
 
@@ -135,7 +136,7 @@ function writeCensus(rows) {
     "// Verdict census generated from the pre-change tree by",
     "// `node scripts/generate-shell-verdict-census.mjs --base <ref> --write`.",
     "// Each row is (command, expected command_refusal_kind); None means allowed.",
-    "// Step 1 of #1404 must keep these verdicts unchanged.",
+    "// Step 1 of #1404 and the PowerShell rows of #1406 must keep these verdicts unchanged.",
     "",
     "use super::super::check_dangerous_command;",
     "",
