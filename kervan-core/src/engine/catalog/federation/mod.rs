@@ -24,9 +24,7 @@ use crate::engine::projects::ProjectRegistry;
 pub use cross_lineage::stitch_cross_project_why;
 pub use fleet_fold::{FleetArtifactFold, LogicalArtifact};
 pub use fleet_query::{FleetStatusReport, ProjectFleetStatus};
-pub use resolver::{
-    extract_project_from_urn, find_project_by_slug, locate_catalog_db, resolve_project_and_id,
-};
+pub use resolver::{extract_project_from_urn, locate_catalog_db, resolve_project_and_id};
 
 /// Federated multi-project catalog coordinator.
 pub struct FederatedCatalog {
@@ -193,43 +191,30 @@ impl FederatedCatalog {
         &self,
         project_slug: &str,
     ) -> Result<CatalogStore, CatalogError> {
-        if let (Some(ref local_slug), Some(ref local_store)) = (&self.local_slug, &self.local_store)
-        {
-            if local_slug.eq_ignore_ascii_case(project_slug) {
+        // Shared resolver: ambiguity fails closed with candidate ids.
+        let entry = self.registry.find_project(project_slug).await.map_err(|err| {
+            CatalogError::NotFound(format!(
+                "Cannot resolve project '{}' in workspace registry (~/.kervan/projects.json): {}. Use 'ProjectTool(operation: \"list\")' to inspect available fleet workspaces.",
+                project_slug, err
+            ))
+        })?;
+
+        if let (Some(local_slug), Some(local_store)) = (&self.local_slug, &self.local_store) {
+            let entry_slug = slug_for_cwd(&entry.cwd, &entry.id);
+            if local_slug.eq_ignore_ascii_case(&entry.id)
+                || local_slug.eq_ignore_ascii_case(&entry_slug)
+                || local_slug.eq_ignore_ascii_case(project_slug)
+            {
                 return Ok(local_store.clone());
             }
         }
 
         {
             let cache = self.stores.read().await;
-            if let Some(store) = cache.get(project_slug) {
-                // Cached foreign stores are read-only and never mutated here;
-                // freshness across processes is the fleet event bus's job
-                // (handle_fleet_event evicts on foreign deliverable events),
-                // so cache hits must not re-read and re-replay the whole
-                // event log on every query.
+            if let Some(store) = cache.get(project_slug).or_else(|| cache.get(&entry.id)) {
+                // Cached foreign stores are read-only; freshness is the fleet
+                // event bus's job, so cache hits never re-replay the event log.
                 return Ok(store.clone());
-            }
-        }
-
-        let projects = self.registry.list().await;
-        let entry = find_project_by_slug(&projects, project_slug).ok_or_else(|| {
-            CatalogError::NotFound(format!(
-                "Cannot resolve project '{}' in workspace registry (~/.kervan/projects.json). Use 'ProjectTool(operation: \"list\")' to inspect available fleet workspaces.",
-                project_slug
-            ))
-        })?;
-
-        if let (Some(ref local_slug), Some(ref local_store)) = (&self.local_slug, &self.local_store)
-        {
-            let entry_slug = Path::new(&entry.cwd)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            if local_slug.eq_ignore_ascii_case(&entry.id)
-                || local_slug.eq_ignore_ascii_case(entry_slug)
-            {
-                return Ok(local_store.clone());
             }
         }
 
@@ -287,8 +272,7 @@ impl FederatedCatalog {
     pub async fn check_freshness(&self, urn: &str) -> Option<FreshnessStatus> {
         let (store, entry) = self.resolve_urn(urn).await.ok()?;
         let project_slug = extract_project_from_urn(urn).ok()?;
-        let projects = self.registry.list().await;
-        let project_entry = find_project_by_slug(&projects, &project_slug)?;
+        let project_entry = self.registry.find_project(&project_slug).await.ok()?;
         Some(
             store
                 .check_freshness_local(&entry, Path::new(&project_entry.cwd), None)

@@ -1,12 +1,14 @@
 //! #1193: registry lookups must precede the writer lock, and every failed
 //! project lookup uses one error code.
 
-use super::{resolve_project_query, JSONRPC_PROJECT_ERROR};
+use super::JSONRPC_PROJECT_ERROR;
 use kervan_core::engine::projects::ProjectRegistry;
 use tempfile::tempdir;
 
+/// The switch surface resolves through the one shared `find_project` resolver
+/// (index, cwd hash, prefix, ambiguity) rather than a local copy.
 #[tokio::test]
-async fn resolver_handles_prefix_index_cwd_and_unknown() {
+async fn switch_resolver_handles_prefix_index_cwd_hash_and_unknown() {
     let dir = tempdir().unwrap();
     let registry = ProjectRegistry::new_with_path(dir.path().join("projects.json"));
     let project = registry
@@ -18,32 +20,32 @@ async fn resolver_handles_prefix_index_cwd_and_unknown() {
         .unwrap();
 
     assert_eq!(
-        resolve_project_query(&registry, &project.id[..4])
-            .await
-            .unwrap()
-            .cwd,
+        registry.find_project(&project.id[..4]).await.unwrap().cwd,
         project.cwd
     );
+    assert_eq!(registry.find_project("1").await.unwrap().cwd, project.cwd);
     assert_eq!(
-        resolve_project_query(&registry, "1").await.unwrap().cwd,
-        project.cwd
+        registry.find_project(&project.cwd).await.unwrap().id,
+        project.id
+    );
+    let hash = kervan_core::engine::transcript::cwd_identity_hash(&project.cwd);
+    assert_eq!(
+        registry.find_project(&hash[..6]).await.unwrap().id,
+        project.id
     );
     assert_eq!(
-        resolve_project_query(&registry, &project.cwd)
+        registry
+            .find_project(&format!("{hash}-main"))
             .await
             .unwrap()
             .id,
         project.id
     );
-    assert!(resolve_project_query(&registry, "no-such-project")
-        .await
-        .is_err());
+    assert!(registry.find_project("no-such-project").await.is_err());
     // An all-digit query can still be the hash prefix of a generated id
     // ("99" matched when that id happened to start with 99). Use a non-hex
     // key so the unknown case is deterministic on every host.
-    assert!(resolve_project_query(&registry, "zzzz-not-a-project")
-        .await
-        .is_err());
+    assert!(registry.find_project("zzzz-not-a-project").await.is_err());
 }
 
 #[test]
@@ -60,8 +62,8 @@ fn registry_work_precedes_the_writer_lock() {
         .expect("compute-then-lock marker");
     let main = &body[main..];
     let resolve = main
-        .find("resolve_project_query(&shared.project_registry")
-        .expect("handler resolves through the pure helper");
+        .find("shared.project_registry.find_project(")
+        .expect("handler resolves through the shared registry resolver");
     let first_lock = main
         .find("writer.lock().await")
         .expect("handler writes replies");

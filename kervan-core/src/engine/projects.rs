@@ -93,14 +93,7 @@ impl ProjectRegistry {
     /// two different workspaces (#869). A never-opened entry has no
     /// `last_accessed` and sorts after every visited one.
     pub async fn list(&self) -> Vec<ProjectEntry> {
-        let mut entries = self.entries.lock().await.clone();
-        entries.sort_by(|a, b| {
-            b.last_accessed
-                .cmp(&a.last_accessed)
-                .then_with(|| b.created_at.cmp(&a.created_at))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        entries
+        resolve::ordered_entries(&self.entries.lock().await)
     }
 
     /// Find a project by cwd.
@@ -116,121 +109,19 @@ impl ProjectRegistry {
             .iter()
             .filter(|e| e.id.starts_with(prefix))
             .collect();
-        match matches.len() {
-            0 => Err(format!("No project matching '{}'", prefix)),
-            1 => Ok(matches[0].clone()),
-            n => {
-                let ids: Vec<&str> = matches.iter().map(|e| e.id.as_str()).collect();
-                Err(format!(
-                    "Ambiguous prefix '{}', matches {} projects: {}",
-                    prefix,
-                    n,
-                    ids.join(", ")
-                ))
-            }
+        match matches.as_slice() {
+            [] => Err(format!("No project matching '{}'", prefix)),
+            [only] => Ok((*only).clone()),
+            many => Err(resolve::ambiguous_error("id prefix", prefix, many)),
         }
     }
 
-    /// Find a project by flexible query:
-    /// 1. ID prefix match
-    /// 2. Exact CWD match
-    /// 3. Directory basename (e.g. "backend" matches ".../backend")
-    /// 4. Case-insensitive description match
-    /// 5. Canonical path match
+    /// Find a project by flexible query. Single resolver for every surface
+    /// (tool, IPC, TeamTool, Catalog); ambiguity always fails closed with the
+    /// candidate ids listed. See `projects_resolve.rs` for the query stages.
     pub async fn find_project(&self, query: &str) -> Result<ProjectEntry, String> {
-        let trimmed = query.trim();
-        let trimmed = if trimmed.len() > 1 {
-            trimmed.trim_end_matches('/')
-        } else {
-            trimmed
-        };
-        if trimmed.is_empty() {
-            return Err("Project query cannot be empty".to_string());
-        }
         let entries = self.entries.lock().await;
-        if entries.is_empty() {
-            return Err("No projects registered in the workspace registry".to_string());
-        }
-
-        // 1. Direct prefix / ID match
-        let id_matches: Vec<&ProjectEntry> = entries
-            .iter()
-            .filter(|e| e.id.starts_with(trimmed))
-            .collect();
-        if id_matches.len() == 1 {
-            return Ok(id_matches[0].clone());
-        }
-
-        // 2. Exact CWD match
-        if let Some(entry) = entries.iter().find(|e| e.cwd == trimmed) {
-            return Ok(entry.clone());
-        }
-
-        // 3. Directory basename match (e.g. "backend" matches ".../backend")
-        let basename_matches: Vec<&ProjectEntry> = entries
-            .iter()
-            .filter(|e| {
-                std::path::Path::new(&e.cwd)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.eq_ignore_ascii_case(trimmed))
-                    .unwrap_or(false)
-            })
-            .collect();
-        if basename_matches.len() == 1 {
-            return Ok(basename_matches[0].clone());
-        } else if basename_matches.len() > 1 {
-            let ids: Vec<String> = basename_matches
-                .iter()
-                .map(|e| format!("[{}] {}", e.id, e.cwd))
-                .collect();
-            return Err(format!(
-                "Ambiguous project name '{}', matches: {}",
-                trimmed,
-                ids.join(", ")
-            ));
-        }
-
-        // 4. Case-insensitive description match (exact or substring)
-        let desc_exact: Vec<&ProjectEntry> = entries
-            .iter()
-            .filter(|e| e.description.eq_ignore_ascii_case(trimmed))
-            .collect();
-        if desc_exact.len() == 1 {
-            return Ok(desc_exact[0].clone());
-        }
-
-        let desc_contains: Vec<&ProjectEntry> = entries
-            .iter()
-            .filter(|e| {
-                e.description
-                    .to_lowercase()
-                    .contains(&trimmed.to_lowercase())
-            })
-            .collect();
-        if desc_contains.len() == 1 {
-            return Ok(desc_contains[0].clone());
-        } else if desc_contains.len() > 1 {
-            let ids: Vec<String> = desc_contains
-                .iter()
-                .map(|e| format!("[{}] {}", e.id, e.description))
-                .collect();
-            return Err(format!(
-                "Ambiguous project description '{}', matches: {}",
-                trimmed,
-                ids.join(", ")
-            ));
-        }
-
-        // 5. Canonical path match on disk
-        if let Ok(canon) = std::fs::canonicalize(trimmed) {
-            let canon_str = canon.to_string_lossy();
-            if let Some(entry) = entries.iter().find(|e| e.cwd == canon_str.as_ref()) {
-                return Ok(entry.clone());
-            }
-        }
-
-        Err(format!("No registered project matching '{}'", trimmed))
+        resolve::resolve_project_query(&entries, query)
     }
 
     /// Update last_accessed timestamp for a project.
@@ -511,6 +402,9 @@ impl ProjectRegistry {
 
 #[path = "projects_register.rs"]
 mod register;
+
+#[path = "projects_resolve.rs"]
+mod resolve;
 
 #[cfg(test)]
 #[path = "projects_tests.rs"]

@@ -21,28 +21,13 @@ pub(crate) async fn scm_projects_remove(
     let project = match shared.project_registry.find_project(id_prefix.trim()).await {
         Ok(p) => p,
         Err(err) => {
-            if let Ok(idx) = id_prefix.trim().parse::<usize>() {
-                let projects = shared.project_registry.list().await;
-                if idx >= 1 && idx <= projects.len() {
-                    projects[idx - 1].clone()
-                } else {
-                    let mut conn_guard = writer.lock().await;
-                    super::super::log_send(
-                        conn_guard
-                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
-                            .await,
-                    );
-                    return;
-                }
-            } else {
-                let mut conn_guard = writer.lock().await;
-                super::super::log_send(
-                    conn_guard
-                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
-                        .await,
-                );
-                return;
-            }
+            let mut conn_guard = writer.lock().await;
+            super::super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
+                    .await,
+            );
+            return;
         }
     };
 

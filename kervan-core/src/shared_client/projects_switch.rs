@@ -7,53 +7,11 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kervan_core::engine::projects::{ProjectEntry, ProjectRegistry};
 use kervan_core::engine::shared_session::{ClientId, SharedSession};
 use kervan_core::ipc::protocol::RequestId;
 
 use super::{report_send, WriterRef, JSONRPC_APP_ERROR, JSONRPC_PROJECT_ERROR};
-use crate::{cwd_hash, switch_shared_client, SharedState};
-
-/// Resolve by id prefix, 1-based display index, exact cwd, or unique hash prefix.
-/// Pure with respect to the IPC writer: call this BEFORE locking it.
-pub(super) async fn resolve_project_query(
-    registry: &ProjectRegistry,
-    clean_query: &str,
-) -> Result<ProjectEntry, String> {
-    match registry.find_project(clean_query).await {
-        Ok(project) => Ok(project),
-        Err(error) => {
-            if let Ok(idx) = clean_query.parse::<usize>() {
-                let projects = registry.list().await;
-                if idx >= 1 && idx <= projects.len() {
-                    Ok(projects[idx - 1].clone())
-                } else {
-                    Err(error)
-                }
-            } else {
-                let prefix_hash = clean_query
-                    .split_once('-')
-                    .map(|(h, _)| h)
-                    .unwrap_or(clean_query);
-                let projects = registry.list().await;
-                let mut matches: Vec<_> = projects
-                    .into_iter()
-                    .filter(|p| {
-                        p.cwd == clean_query || {
-                            let h = cwd_hash(&p.cwd);
-                            h.starts_with(prefix_hash) || prefix_hash.starts_with(&h)
-                        }
-                    })
-                    .collect();
-                if matches.len() == 1 {
-                    Ok(matches.remove(0))
-                } else {
-                    Err(error)
-                }
-            }
-        }
-    }
-}
+use crate::{switch_shared_client, SharedState};
 
 pub(crate) async fn scm_projects_switch(
     shared: &SharedState,
@@ -126,7 +84,7 @@ pub(crate) async fn scm_projects_switch(
     // #1193: registry work happens with NO writer guard held. The old code
     // locked the writer here and awaited find_project/list under it, stalling
     // every other writer on this connection.
-    let project_res = resolve_project_query(&shared.project_registry, clean_query).await;
+    let project_res = shared.project_registry.find_project(clean_query).await;
     match project_res {
         Ok(project) => {
             let abs_cwd = PathBuf::from(&project.cwd);
