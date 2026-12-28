@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::engine::catalog::federation::{find_project_by_slug, FederatedCatalog};
+use crate::engine::catalog::federation::FederatedCatalog;
 use crate::engine::catalog::{CatalogQuery, CatalogStore, IndexCategory, IndexEntry};
 use crate::tools::trait_def::*;
 
@@ -500,11 +500,10 @@ impl Tool for CatalogTool {
             .filter(|s| !s.is_empty());
         if let Some(slug) = project_param {
             let fed = self.federation_or_fallback(&_context.cwd).await;
-            let projects = fed.registry().list().await;
-            let entry = find_project_by_slug(&projects, &slug).ok_or_else(|| {
+            let entry = fed.registry().find_project(&slug).await.map_err(|e| {
                 ToolError::ExecutionFailed(format!(
-                    "Cannot resolve project '{}' in the workspace registry (~/.kervan/projects.json). Use ProjectTool(operation: \"list\") to inspect available fleet workspaces.",
-                    slug
+                    "Cannot resolve project '{}' in the workspace registry (~/.kervan/projects.json): {}. Use ProjectTool(operation: \"list\") to inspect available fleet workspaces.",
+                    slug, e
                 ))
             })?;
             let store = fed.get_store_for_project(&entry.id).await.map_err(|e| {

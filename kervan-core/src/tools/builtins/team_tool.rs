@@ -143,7 +143,7 @@ impl TeamTool {
             .or_else(|| self.kit.project_registry.clone());
 
         // Slug identity rule: a registered target takes its registry slug
-        // (what find_project_by_slug matches), so URNs minted during the run
+        // (what find_project matches), so URNs minted during the run
         // resolve back to this store from any workspace. Unregistered targets
         // fall back to cwd-based detection.
         let slug = match registry.as_ref() {
@@ -217,7 +217,7 @@ impl TeamTool {
                     Ok(entry) => Ok((PathBuf::from(&entry.cwd), Some(entry.description.clone()))),
                     Err(e) => {
                         let p = PathBuf::from(proj_query);
-                        if p.is_dir() {
+                        if !crate::engine::projects::is_ambiguous_error(&e) && p.is_dir() {
                             let label = p.file_name().map(|n| n.to_string_lossy().to_string());
                             Ok((p, label))
                         } else {
@@ -2514,7 +2514,7 @@ mod tests {
     }
 
     /// Regression: a registered target takes its registry slug (what
-    /// `find_project_by_slug` matches) even when addressed through a
+    /// `find_project` matches) even when addressed through a
     /// different path spelling, so deliverable URNs minted during the
     /// dispatch resolve back to this store from any workspace. Path
     /// identity itself must be canonical, not textual, or symlinked

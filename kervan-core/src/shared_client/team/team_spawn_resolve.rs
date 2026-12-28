@@ -3,6 +3,50 @@ use super::*;
 
 use engine::team::{AgentTeam, TeamConfig, TeamExecutor, TeamMode};
 
+/// Resolve the optional `project` argument of team-spawn RPCs through the
+/// shared project resolver. An ambiguous query never falls through to the
+/// raw directory path, so both spawn surfaces agree with the other project
+/// resolution surfaces (#1437).
+pub(crate) async fn resolve_spawn_project(
+    shared: &SharedState,
+    project: Option<&str>,
+    work_cwd: &std::path::Path,
+) -> Result<(PathBuf, Option<Arc<engine::memory::MemoryStore>>), String> {
+    let Some(proj_query) = project else {
+        return Ok((work_cwd.to_path_buf(), None));
+    };
+    let trimmed = proj_query.trim();
+    if trimmed.eq_ignore_ascii_case("home") {
+        return Ok((
+            crate::startup::home_directory(),
+            Some(Arc::new(engine::memory::MemoryStore::load())),
+        ));
+    }
+
+    let cwd = match shared.project_registry.find_project(trimmed).await {
+        Ok(entry) => PathBuf::from(&entry.cwd),
+        Err(e) => {
+            let p = PathBuf::from(trimmed);
+            if !engine::projects::is_ambiguous_error(&e) && p.is_dir() {
+                p
+            } else {
+                return Err(format!(
+                    "Cannot resolve target project '{}': {}",
+                    trimmed, e
+                ));
+            }
+        }
+    };
+    // Project memory when the workspace has `.kervan/`, else the resolved
+    // state root; `no_root()` (inert, seeds nothing) when neither exists (#669).
+    Ok((
+        cwd.clone(),
+        Some(Arc::new(engine::memory::MemoryStore::load_for_project(
+            &cwd,
+        ))),
+    ))
+}
+
 /// Resolve an explicit team payload or a DAG file, else create a fresh team.
 /// `Err(())` means the handler already replied with an error and must stop.
 pub(crate) async fn resolve_team_for_run(

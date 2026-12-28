@@ -27,6 +27,9 @@ pub(super) use projects_switch::scm_projects_switch;
 #[cfg(test)]
 #[path = "projects_persist_tests.rs"]
 mod projects_persist_tests;
+#[cfg(test)]
+#[path = "projects_resolver_tests.rs"]
+mod projects_resolver_tests;
 
 pub(super) async fn scm_projects_status(
     shared: &SharedState,
@@ -109,21 +112,7 @@ pub(super) async fn scm_projects_status(
         return;
     }
 
-    let project_res = match shared.project_registry.find_project(clean_prefix).await {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            if let Ok(idx) = clean_prefix.parse::<usize>() {
-                let projects = shared.project_registry.list().await;
-                if idx >= 1 && idx <= projects.len() {
-                    Ok(projects[idx - 1].clone())
-                } else {
-                    Err(e)
-                }
-            } else {
-                Err(e)
-            }
-        }
-    };
+    let project_res = shared.project_registry.find_project(clean_prefix).await;
 
     match project_res {
         Ok(project) => {

@@ -50,51 +50,19 @@ pub(crate) async fn scm_team_spawn(
         None => None,
     };
 
-    let (target_cwd, custom_memory_store) = if let Some(ref proj_query) = project {
-        let trimmed = proj_query.trim();
-        if trimmed.eq_ignore_ascii_case("home") {
-            let home_cwd = crate::startup::home_directory();
-            let store = Arc::new(crate::engine::memory::MemoryStore::load());
-            (home_cwd, Some(store))
-        } else {
-            let resolved = match shared.project_registry.find_project(trimmed).await {
-                Ok(entry) => Ok(PathBuf::from(&entry.cwd)),
-                Err(e) => {
-                    let p = PathBuf::from(trimmed);
-                    if p.is_dir() {
-                        Ok(p)
-                    } else {
-                        Err(e)
-                    }
-                }
-            };
-            match resolved {
-                Ok(cwd) => {
-                    // Project memory when the workspace has `.kervan/`, else the
-                    // resolved state root; `no_root()` (inert, seeds nothing) when
-                    // neither exists (#669).
-                    let store =
-                        Arc::new(crate::engine::memory::MemoryStore::load_for_project(&cwd));
-                    (cwd, Some(store))
-                }
-                Err(err_msg) => {
-                    let mut conn_guard = writer.lock().await;
-                    super::log_send(
-                        conn_guard
-                            .send_error(
-                                Some(id),
-                                JSONRPC_APP_ERROR,
-                                format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
-                            )
-                            .await,
-                    );
-                    return ScmFlow::Continue;
-                }
+    let (target_cwd, custom_memory_store) =
+        match resolve_spawn_project(shared, project.as_deref(), work_cwd).await {
+            Ok(resolved) => resolved,
+            Err(err_msg) => {
+                let mut conn_guard = writer.lock().await;
+                super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_APP_ERROR, err_msg)
+                        .await,
+                );
+                return ScmFlow::Continue;
             }
-        }
-    } else {
-        (work_cwd.clone(), None)
-    };
+        };
 
     // Workspace trust gate on the spawn target (Phase 2): see
     // `gate_team_spawn_workspace`. Shadow mode proceeds unchanged.
