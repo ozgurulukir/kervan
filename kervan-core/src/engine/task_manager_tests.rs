@@ -60,6 +60,7 @@ fn test_task_engine_config_inherits_kit_permission_bridge() {
         make_api_client(),
         "claude-sonnet-4-20250514".to_string(),
         std::path::PathBuf::from("/tmp"),
+        None,
     );
     let carried = config
         .services
@@ -443,6 +444,7 @@ fn background_task_config_carries_task_id() {
         api_client,
         "claude-sonnet-4-20250514".to_string(),
         std::path::PathBuf::from("/tmp"),
+        None,
     );
 
     assert_eq!(config.task_id.as_deref(), Some("ab12cd34"));
@@ -605,4 +607,170 @@ async fn list_tasks_summary_keeps_metadata_and_drops_result() {
     assert_eq!(tasks[0].description, "summary projection");
     assert_eq!(tasks[0].result, None);
     assert_eq!(tasks[0].status, BgTaskStatus::Running);
+}
+
+// ── #1391: background children share SUBAGENT_EXCLUDED_TOOLS ─────────
+
+struct NamedTool {
+    name: String,
+    aliases: Vec<String>,
+}
+
+impl NamedTool {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            aliases: vec![],
+        }
+    }
+
+    fn with_aliases(mut self, aliases: &[&str]) -> Self {
+        self.aliases = aliases.iter().map(|s| s.to_string()).collect();
+        self
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for NamedTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn aliases(&self) -> Vec<&str> {
+        self.aliases.iter().map(String::as_str).collect()
+    }
+
+    fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+        crate::tools::trait_def::JsonSchema {
+            schema_type: "object".to_string(),
+            properties: None,
+            required: None,
+            description: None,
+        }
+    }
+
+    fn prompt(&self) -> String {
+        format!("fake {}", self.name)
+    }
+
+    async fn call(
+        &self,
+        _input: serde_json::Value,
+        _context: &crate::tools::trait_def::ToolContext,
+        _progress: &dyn crate::tools::trait_def::ProgressSender,
+    ) -> Result<crate::tools::trait_def::ToolResult, crate::tools::trait_def::ToolError> {
+        unreachable!("tool resolution tests never invoke a tool")
+    }
+}
+
+#[test]
+fn subagent_excluded_tools_blocks_background_session_and_team_spawning() {
+    let excluded = crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS;
+    for name in [
+        "CronTool",
+        "WakeTool",
+        "TeamTool",
+        "AgentTool",
+        "TaskTool",
+        "MemoryTool",
+        "Evolve",
+        "ToolSearchTool",
+    ] {
+        assert!(
+            excluded.contains(&name),
+            "{name} must be excluded from background children"
+        );
+    }
+}
+
+#[test]
+fn background_child_tools_applies_subagent_exclusions_to_both_sources() {
+    use crate::tools::registry::{ToolRegistry, ToolSource};
+
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(NamedTool::new("Shell")),
+        Arc::new(NamedTool::new("FileRead")),
+    ];
+    for excluded in crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS {
+        tools.push(Arc::new(NamedTool::new(excluded)));
+        // Alias-registered or case-variant instances must not slip through.
+        tools.push(Arc::new(
+            NamedTool::new(&format!("Custom{}", excluded.to_ascii_lowercase()))
+                .with_aliases(&[excluded]),
+        ));
+    }
+
+    let from_static: Vec<String> = background_child_tools(&ToolSource::Static(tools.clone()))
+        .iter()
+        .map(|t| t.name().to_string())
+        .collect();
+    assert_eq!(from_static, vec!["Shell", "FileRead"]);
+
+    let registry = ToolRegistry::new(tools);
+    let from_registry: Vec<String> = background_child_tools(&ToolSource::Registry(registry))
+        .iter()
+        .map(|t| t.name().to_string())
+        .collect();
+    assert_eq!(from_registry, vec!["Shell", "FileRead"]);
+}
+
+#[test]
+fn task_engine_config_propagates_caller_node_urn() {
+    let config = task_engine_config(
+        "bg123456",
+        &crate::engine::kit::HeadlessEngineKit::for_test(),
+        vec![],
+        make_api_client(),
+        "claude-sonnet-4-20250514".to_string(),
+        std::path::PathBuf::from("/tmp"),
+        Some("urn:kervan:node:caller-7".to_string()),
+    );
+    assert_eq!(
+        config.services.caller_node_urn.as_deref(),
+        Some("urn:kervan:node:caller-7")
+    );
+}
+
+#[tokio::test]
+async fn completion_hook_survives_child_toolbelt_exclusion() {
+    // The child engine cannot register its own wake/cron subscriptions, but
+    // `on_completion` runs in a fresh wake session via the wake manager.
+    let child_tools = background_child_tools(&crate::tools::registry::ToolSource::Static(vec![
+        Arc::new(NamedTool::new("CronTool")),
+        Arc::new(NamedTool::new("WakeTool")),
+        Arc::new(NamedTool::new("Shell")),
+    ]));
+    assert_eq!(
+        child_tools.iter().map(|t| t.name()).collect::<Vec<_>>(),
+        vec!["Shell"]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+        dir.path().join("wake.json"),
+    ));
+    let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let prompts_clone = Arc::clone(&prompts);
+    wake.set_runner(Arc::new(move |prompt: String, _| {
+        prompts_clone.lock().unwrap().push(prompt);
+        tokio::spawn(async move { "ok".to_string() })
+    }));
+
+    TaskManager::notify_wake(
+        Some(&wake),
+        "t7",
+        "nightly sweep",
+        &BgTaskStatus::Completed,
+        "out",
+        Some("file the report"),
+        None,
+    )
+    .await;
+    for _ in 0..100 {
+        if !prompts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(prompts.lock().unwrap()[0].starts_with("file the report"));
 }

@@ -168,8 +168,13 @@ run with the kit's permission bridge stripped out, so every mutating call
 failed closed even under `inherit` and the work fell back to the
 interactive session. They now carry the kit's headless bridge like team
 sub-agents: the operator's allow rules apply, and an Ask no rule covers
-still fails closed immediately (never a prompt, never a stall). The
-shared cron/wake runner inherits the same bridge for the same reason:
+still fails closed immediately (never a prompt, never a stall). Their child
+engines use the same `SUBAGENT_EXCLUDED_TOOLS` list as team sub-agents, so a
+background child cannot schedule persistent `CronTool`/`WakeTool` sessions,
+spawn nested teams, or mutate long-term memory; `on_completion` hooks still
+run in a fresh wake session. An originating `caller_node_urn` is propagated
+into the child's tool context. The shared cron/wake runner inherits the same
+bridge for the same reason:
 scheduled jobs and wake follow-ups resolve the operator's allow rules,
 and an uncovered Ask still fails closed immediately — a headless bridge
 never parks on a prompt nobody can answer.
