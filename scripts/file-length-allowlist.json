@@ -312,8 +312,8 @@
     "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 844,
-    "reason": "authenticated origin URN stamping and regression test (#1393)"
+    "max": 861,
+    "reason": "originating trust-scope wire field and regression test (#1394)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1732,
@@ -480,8 +480,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3993,
-    "reason": "strengthened forged caller URN regression test with attested refusal and shared in-memory Noise helpers (#1393)"
+    "max": 4019,
+    "reason": "inbound trust-scope validation against pinned peer tier/project gates (#1394)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -600,8 +600,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 1411,
-    "reason": "scoped boundary tools, sandbox kit, and policy/locality propagation (#1389)"
+    "max": 1456,
+    "reason": "worker bridge trust-scope stamping and wire contract (#1394)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,
