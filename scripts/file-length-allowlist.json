@@ -292,8 +292,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5240,
-    "reason": "alias-aware agent policy tool filtering via is_tool_allowed_for (#1397)"
+    "max": 5478,
+    "reason": "remote isolated worktree harvest/merge/conflict tests (#1442)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -312,8 +312,8 @@
     "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 861,
-    "reason": "originating trust-scope wire field and regression test (#1394)"
+    "max": 1347,
+    "reason": "remote worktree return leg and round-trip tests (#1442)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1732,
@@ -600,16 +600,16 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 725,
-    "reason": "remote runner, trust scope, and sandbox grant scoping (#1399); inline tests extracted in #1398"
+    "max": 870,
+    "reason": "peer worktree commit, bounded patch return, and cleanup (#1442)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 359,
     "reason": "forward caller_node_urn to background child engine (#1391)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 1445,
-    "reason": "team dispatch and remote origin URN seam (#1393); inline tests extracted in #1398"
+    "max": 1447,
+    "reason": "align remote worktree isolation guidance (#1442)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 417,
