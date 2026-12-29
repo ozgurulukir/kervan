@@ -10,9 +10,10 @@
  * split across a chunk boundary is not tag-shaped), so when the
  * DOMPurify bundle is missing the result is `""` and the caller
  * keeps the diagram source visible instead of injecting unverified
- * SVG. Mermaid itself loads lazily on first render only.
+ * SVG. Mermaid loads lazily on first render; the vendored DOMPurify
+ * global is ensured by the same loader before sanitization.
  */
-import { createVendorLoader, type VendorLoader } from "../vendor/loader";
+import { defaultVendorLoader, type VendorLoader } from "../vendor/loader";
 
 export interface SvgSanitizer {
   sanitize(svg: string, options?: Record<string, unknown>): string;
@@ -73,15 +74,18 @@ export function lazyMermaid(loader: MermaidLoader): MermaidLoader {
   };
 }
 
-let sharedVendorLoader: VendorLoader | null = null;
-
-/** Default loader: vendored mermaid via the CSP-safe vendor loader. */
+/**
+ * Default loader: vendored DOMPurify and mermaid via the CSP-safe
+ * vendor loader. DOMPurify is loaded first so the fail-closed global
+ * sanitizer is present even when boot's critical load has not finished
+ * (or failed) — no unsanitized SVG is ever injected.
+ */
 export function vendorMermaidLoader(
-  loader: VendorLoader = (sharedVendorLoader ??= createVendorLoader()),
+  loader: VendorLoader = defaultVendorLoader(),
   globals: Record<string, unknown> = globalThis as Record<string, unknown>,
 ): MermaidLoader {
   return lazyMermaid(async () => {
-    await loader.loadLazy("mermaid");
+    await Promise.all([loader.load("dompurify"), loader.loadLazy("mermaid")]);
     const mermaid = globals.mermaid as MermaidLike | undefined;
     if (!mermaid || typeof mermaid.render !== "function") {
       throw new Error(

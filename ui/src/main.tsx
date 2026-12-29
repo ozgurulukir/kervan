@@ -1,6 +1,7 @@
 import { render } from "solid-js/web";
 import App from "./App";
 import { createTransport } from "./transport/createTransport";
+import { bootVendorBundles } from "./vendor/loader";
 import "./styles/tokens.css";
 import "./styles/surface.css";
 import "./styles/layout.css";
@@ -17,4 +18,5 @@ if (!root) {
 // browsers get the WebSocket transport. Same components above the seam.
 const transport = createTransport();
 transport.connect();
+void bootVendorBundles();
 render(() => <App transport={transport} />, root);
