@@ -1618,7 +1618,12 @@ impl TeamExecutor {
                     agent.worktree_branch = Some(branch.to_string());
                 }
             }
-            for key in ["remote_execution_dir", "remote_worktree_branch"] {
+            for key in [
+                "remote_execution_dir",
+                "remote_worktree_branch",
+                "remote_sandbox",
+                "remote_sandbox_notice",
+            ] {
                 if let Some(val) = result.metadata.get(key).and_then(|v| v.as_str()) {
                     agent.metadata.insert(key.to_string(), val.to_string());
                 }
@@ -4816,6 +4821,8 @@ mod worktree_preservation_tests {
     use crate::config::GitMergeStrategy;
     use crate::engine::team::policy::AgentResult;
     use crate::engine::team::worktree::{WorktreeInfo, WorktreeManager};
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
 
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
@@ -5309,6 +5316,43 @@ mod worktree_preservation_tests {
     }
 
     #[tokio::test]
+    async fn apply_agent_outcome_copies_remote_sandbox_notice_to_agent_metadata() {
+        let executor = make_executor();
+        let mut agent = SubAgent::new("r-sandbox", "non-isolated remote");
+        let mut result = AgentResult::success("r-sandbox", "done".to_string());
+        result.metadata.insert(
+            "remote_sandbox".to_string(),
+            serde_json::json!("empty_ephemeral"),
+        );
+        result.metadata.insert(
+            "remote_sandbox_notice".to_string(),
+            serde_json::json!("[remote sandbox] no checkout on peer"),
+        );
+        let (ok, _, _, _) = executor
+            .apply_agent_outcome(
+                Path::new("."),
+                "team-1",
+                &mut agent,
+                Ok(result),
+                None,
+                false,
+            )
+            .await;
+        assert!(ok);
+        assert_eq!(
+            agent.metadata.get("remote_sandbox").map(String::as_str),
+            Some("empty_ephemeral")
+        );
+        assert_eq!(
+            agent
+                .metadata
+                .get("remote_sandbox_notice")
+                .map(String::as_str),
+            Some("[remote sandbox] no checkout on peer")
+        );
+    }
+
+    #[tokio::test]
     async fn remote_isolated_patch_harvests_and_merges_into_caller_branch() {
         let executor = make_executor();
         let (_dir, root) = init_git_repo().await;
@@ -5319,7 +5363,7 @@ mod worktree_preservation_tests {
         let data = serde_json::json!({
             "execution_dir": "/peer/worktrees/remote-r1",
             "worktree_branch": "kervan/worktree/peer-r1",
-            "worktree_patch": patch,
+            "worktree_patch": BASE64.encode(&patch),
         });
         crate::engine::team::remote_dispatch::apply_worktree_return(
             &agent,
@@ -5328,6 +5372,7 @@ mod worktree_preservation_tests {
             Some("main"),
             true,
             &peer,
+            &data,
             &data,
             &mut result,
         )
@@ -5424,7 +5469,7 @@ mod worktree_preservation_tests {
         let data = serde_json::json!({
             "execution_dir": "/peer/worktrees/remote-r-conflict",
             "worktree_branch": "kervan/worktree/peer-r-conflict",
-            "worktree_patch": patch,
+            "worktree_patch": BASE64.encode(&patch),
         });
         crate::engine::team::remote_dispatch::apply_worktree_return(
             &agent,
@@ -5433,6 +5478,7 @@ mod worktree_preservation_tests {
             Some("feature-base"),
             true,
             &peer,
+            &data,
             &data,
             &mut result,
         )

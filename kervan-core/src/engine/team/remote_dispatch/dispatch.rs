@@ -315,15 +315,6 @@ pub async fn execute_remote_subagent(
     });
     agent_res.cost_usd = cost_usd;
     agent_res.duration_ms = duration_ms;
-    emit_global(dispatch_remote_event(
-        peer,
-        !is_error,
-        input_tokens,
-        output_tokens,
-        cost_usd,
-        duration_ms,
-        isolate_worktrees,
-    ));
 
     // #1442: harvest the peer's worktree patch into a local worktree so the
     // normal merge/conflict path handles it (or fail loudly).
@@ -335,9 +326,25 @@ pub async fn execute_remote_subagent(
         isolate_worktrees,
         peer,
         &scrubbed_data,
+        &response.result.data,
         &mut agent_res,
     )
     .await;
+
+    // Emit the usage line after harvest: on a return-leg failure
+    // `fail_worktree_return` already emitted the detailed `ok=false` event, so
+    // do not contradict it with an earlier `ok=true` line (review L2).
+    if is_error || agent_res.success {
+        emit_global(dispatch_remote_event(
+            peer,
+            agent_res.success,
+            input_tokens,
+            output_tokens,
+            cost_usd,
+            duration_ms,
+            isolate_worktrees,
+        ));
+    }
 
     // 24E E2 CAS return leg: materialize the `deliverables` manifest the
     // worker published into the attested response (see `mesh::cas_publish`)
@@ -372,6 +379,7 @@ pub(crate) async fn apply_worktree_return(
     isolate_worktrees: bool,
     peer: &RemoteNodeCapability,
     data: &serde_json::Value,
+    raw_data: &serde_json::Value,
     agent_res: &mut AgentResult,
 ) {
     let wt = super::worktree_return::parse_worktree_response(data);
@@ -414,10 +422,34 @@ pub(crate) async fn apply_worktree_return(
         return;
     }
 
+    // The patch is base64-framed so DLP never rewrites raw diff bytes. If a
+    // scrubber did alter the encoded field (e.g. an exact config secret
+    // matching a base64 substring), refuse to apply corrupted bytes loudly.
+    if raw_data.get("worktree_patch") != data.get("worktree_patch") {
+        let reason = format!(
+            "DLP redacted the encoded worktree patch (execution_dir: {:?}, branch: {:?}); refusing to apply corrupted bytes. Peer worktree retained reason: {:?}",
+            wt.execution_dir, wt.worktree_branch, wt.retained_reason
+        );
+        fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
+        return;
+    }
+    if let Some(decode_err) = wt.patch_error {
+        let reason = format!(
+            "{decode_err} (execution_dir: {:?}, branch: {:?}); peer worktree retained reason: {:?}",
+            wt.execution_dir, wt.worktree_branch, wt.retained_reason
+        );
+        fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
+        return;
+    }
+
     // A successful isolated response MUST carry the patch contract key (empty
     // string = clean worktree with no changes). A missing key means a legacy or
     // broken peer: never report success while its work may be stranded.
-    let Some(patch) = data.get("worktree_patch").and_then(|v| v.as_str()) else {
+    if data
+        .get("worktree_patch")
+        .and_then(|v| v.as_str())
+        .is_none()
+    {
         let reason = wt.retained_reason.unwrap_or_else(|| {
             format!(
                 "peer did not return a worktree patch (execution_dir: {:?}, branch: {:?})",
@@ -426,9 +458,8 @@ pub(crate) async fn apply_worktree_return(
         });
         fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
         return;
-    };
+    }
     let response_for_apply = super::worktree_return::RemoteWorktreeResponse {
-        patch: (!patch.is_empty()).then(|| patch.to_string()),
         retained_reason: wt.retained_reason.clone(),
         ..wt
     };
@@ -506,6 +537,8 @@ mod tests {
     use crate::mesh::ToolAttestationEnvelope;
     use crate::tools::builtins::remote_proxy::MetaToolRpcResponse;
     use crate::tools::trait_def::{ToolError, ToolResult};
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
 
     /// Like [`test_cap`], but the capability's URN names the signing identity:
     /// attestation verification binds `executing_node_urn` to the expected
@@ -1217,7 +1250,7 @@ mod tests {
                 "output": "remote agent done",
                 "execution_dir": "/peer/worktrees/remote-r1",
                 "worktree_branch": "kervan/worktree/peer-r1",
-                "worktree_patch": patch,
+                "worktree_patch": BASE64.encode(&patch),
             }),
             captured: std::sync::Mutex::new(None),
         });
@@ -1255,6 +1288,170 @@ mod tests {
             std::fs::read_to_string(local_wt.join("peer.txt")).unwrap(),
             "peer edit\n"
         );
+    }
+
+    /// #1442 review M1: a diff whose content looks like a credential must
+    /// survive the peer-side, wire-level and caller-side DLP passes so
+    /// `git apply` can still reconstruct the peer's exact bytes.
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_patch_survives_dlp_scrubbing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        init_caller_repo(tmp.path()).await;
+        let peer_clone = tempfile::TempDir::new().unwrap();
+        let clone_path = peer_clone.path().join("clone");
+        git_ok(
+            &[
+                "clone",
+                "-q",
+                &tmp.path().to_string_lossy(),
+                &clone_path.to_string_lossy(),
+            ],
+            tmp.path(),
+        )
+        .await;
+        let secret_line = "password = 'hunter2-secret'\n";
+        std::fs::write(clone_path.join("config.txt"), secret_line).unwrap();
+        git_ok(&["add", "-A"], &clone_path).await;
+        git_ok(
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@local",
+                "commit",
+                "-qm",
+                "peer config",
+            ],
+            &clone_path,
+        )
+        .await;
+        let patch = git_ok(&["diff", "--binary", "HEAD~1", "HEAD"], &clone_path).await;
+        assert!(
+            patch.contains("hunter2-secret"),
+            "fixture must contain a credential-shaped line"
+        );
+
+        // Mirror mesh/worker.rs:324: the peer scrubs outbound result data
+        // before attestation; the wire scrubber then sees the serialized frame.
+        let mut peer_data = serde_json::json!({
+            "output": "remote agent done",
+            "execution_dir": "/peer/worktrees/remote-r1",
+            "worktree_branch": "kervan/worktree/peer-r1",
+            "worktree_patch": BASE64.encode(&patch),
+        });
+        peer_data = ExtractionGuard::new().scrub_value(&peer_data);
+        let wire_frame = serde_json::to_string(&peer_data).unwrap();
+        assert_eq!(
+            crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(&wire_frame),
+            wire_frame,
+            "wire DLP must not corrupt the signed patch"
+        );
+
+        let identity = NodeIdentity::generate(Some("dlp-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: peer_data,
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-dlp", "dlp patch");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            &tmp.path().to_string_lossy(),
+            Some("main"),
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+
+        assert!(result.success, "harvest failed: {:?}", result.error);
+        let local_wt = std::path::PathBuf::from(
+            result.metadata["worktree_path"]
+                .as_str()
+                .expect("local worktree stamped"),
+        );
+        assert_eq!(
+            std::fs::read_to_string(local_wt.join("config.txt")).unwrap(),
+            secret_line,
+            "DLP must not rewrite bytes inside the returned patch"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_invalid_base64_patch_fails_loudly() {
+        let identity = NodeIdentity::generate(Some("bad-b64-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "done",
+                "execution_dir": "/peer/wt",
+                "worktree_branch": "kervan/worktree/bad-b64",
+                "worktree_patch": "not-base64!!!",
+            }),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-b64", "bad base64");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            ".",
+            None,
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+        assert!(!result.success, "invalid patch encoding must fail loudly");
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("invalid base64 worktree_patch"));
+    }
+
+    #[tokio::test]
+    async fn apply_worktree_return_refuses_dlp_altered_patch() {
+        let identity = NodeIdentity::generate(Some("dlp-alter-node".to_string()));
+        let peer = cap_for(&identity);
+        let agent = SubAgent::new("r-alter", "dlp altered");
+        let mut result = AgentResult::success("r-alter", "done".to_string());
+        let raw = serde_json::json!({
+            "output": "done",
+            "execution_dir": "/peer/wt",
+            "worktree_branch": "kervan/worktree/alter",
+            "worktree_patch": "ZGlmZiAtLWRpciBhL2YudHh0IGIvZi50eHQ=",
+        });
+        let mut scrubbed = raw.clone();
+        scrubbed["worktree_patch"] = serde_json::json!("[REDACTED_SECRET]");
+        apply_worktree_return(
+            &agent,
+            ".",
+            "team-1",
+            None,
+            true,
+            &peer,
+            &scrubbed,
+            &raw,
+            &mut result,
+        )
+        .await;
+        assert!(!result.success);
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("DLP redacted the encoded worktree patch"));
     }
 
     #[tokio::test]

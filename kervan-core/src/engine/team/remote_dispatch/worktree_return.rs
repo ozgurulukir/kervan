@@ -10,6 +10,8 @@
 
 use crate::engine::team::worktree::WorktreeManager;
 use crate::utils::command::run_command_async;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use std::path::{Path, PathBuf};
 
 use super::MAX_WORKTREE_PATCH_BYTES;
@@ -19,11 +21,18 @@ use super::MAX_WORKTREE_PATCH_BYTES;
 pub(super) struct RemoteWorktreeResponse {
     pub execution_dir: Option<String>,
     pub worktree_branch: Option<String>,
+    /// Decoded UTF-8 `git diff --binary` patch (`None` = clean worktree).
     pub patch: Option<String>,
+    /// Set when `worktree_patch` is present but cannot be decoded; callers must
+    /// fail loudly instead of treating a broken return as a clean worktree.
+    pub patch_error: Option<String>,
     pub retained_reason: Option<String>,
 }
 
 /// Parses the worktree return fields from a scrubbed response payload.
+///
+/// `worktree_patch` is base64-encoded on the peer so credential-shaped lines
+/// inside code or fixtures survive the DLP passes byte-exact.
 pub(super) fn parse_worktree_response(data: &serde_json::Value) -> RemoteWorktreeResponse {
     let str_field = |key: &str| {
         data.get(key)
@@ -31,12 +40,26 @@ pub(super) fn parse_worktree_response(data: &serde_json::Value) -> RemoteWorktre
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    RemoteWorktreeResponse {
+    let mut response = RemoteWorktreeResponse {
         execution_dir: str_field("execution_dir"),
         worktree_branch: str_field("worktree_branch"),
-        patch: str_field("worktree_patch"),
+        patch: None,
+        patch_error: None,
         retained_reason: str_field("worktree_retained_reason"),
+    };
+    if let Some(encoded) = str_field("worktree_patch") {
+        match BASE64
+            .decode(&encoded)
+            .map_err(|e| format!("invalid base64 worktree_patch: {e}"))
+            .and_then(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|e| format!("worktree_patch is not valid UTF-8: {e}"))
+            }) {
+            Ok(patch) => response.patch = (!patch.is_empty()).then_some(patch),
+            Err(e) => response.patch_error = Some(e),
+        }
     }
+    response
 }
 
 /// The local worktree created to receive a peer's patch.

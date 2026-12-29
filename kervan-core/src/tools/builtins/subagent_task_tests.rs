@@ -4,6 +4,11 @@ use crate::tools::builtins::FileReadTool;
 use std::sync::Mutex as StdMutex;
 use tempfile::TempDir;
 
+fn decode_patch(data: &Value) -> String {
+    let encoded = data["worktree_patch"].as_str().expect("patch key");
+    String::from_utf8(BASE64.decode(encoded).expect("valid base64 patch")).expect("utf-8 patch")
+}
+
 struct StubRunner {
     seen: StdMutex<Option<SubagentRunSpec>>,
     result: AgentResult,
@@ -904,7 +909,7 @@ async fn isolated_remote_run_commits_uncommitted_work_and_returns_patch() {
         .unwrap();
 
     assert!(!out.is_error, "unexpected error: {}", out.data);
-    let patch = out.data["worktree_patch"].as_str().expect("patch key");
+    let patch = decode_patch(&out.data);
     assert!(patch.contains("remote-change.txt"), "patch: {patch}");
     assert!(patch.contains("written on peer"), "patch: {patch}");
     assert!(out.data.get("worktree_retained_reason").is_none());
@@ -981,7 +986,7 @@ async fn isolated_remote_run_honors_base_ref_and_rejects_invalid_ref() {
         .await
         .unwrap();
     assert!(!out.is_error, "unexpected error: {}", out.data);
-    let patch = out.data["worktree_patch"].as_str().expect("patch key");
+    let patch = decode_patch(&out.data);
     assert!(
         patch.contains("from base"),
         "worktree must branch from base_ref so base-marker.txt is present: {patch}"
@@ -1034,6 +1039,59 @@ async fn isolated_remote_run_with_stale_base_ref_fails_loudly() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Failed to create worktree"));
+}
+
+#[tokio::test]
+async fn read_isolated_worktree_base_sha_cleans_up_on_failure() {
+    let tmp = TempDir::new().unwrap();
+    let (repo, _registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    let branch = "kervan/worktree/remote-head-probe";
+    let outside = tmp.path().join("outside-wt");
+    let add = std::process::Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            &outside.to_string_lossy(),
+        ])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    // Point the worktree's HEAD at a missing ref so `git rev-parse HEAD`
+    // fails while the worktree stays removable, exercising the #1442 review
+    // M2 cleanup path.
+    let wt_name = outside.file_name().unwrap().to_string_lossy();
+    std::fs::write(
+        repo.join(".git")
+            .join("worktrees")
+            .join(wt_name.as_ref())
+            .join("HEAD"),
+        "ref: refs/heads/no-such-branch\n",
+    )
+    .unwrap();
+    let err = read_isolated_worktree_base_sha(&repo, &outside, branch)
+        .await
+        .expect_err("rev-parse on detached worktree must fail");
+    assert!(err
+        .to_string()
+        .contains("Failed to read isolated worktree HEAD"));
+    let branches = std::process::Command::new("git")
+        .args(["branch", "--list", branch])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+        "worktree branch must be cleaned up on HEAD probe failure"
+    );
+    assert!(!outside.exists(), "worktree directory must be cleaned up");
 }
 
 #[tokio::test]

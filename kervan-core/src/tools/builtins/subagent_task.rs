@@ -26,6 +26,8 @@ use crate::tools::trait_def::{
 };
 use crate::utils::command::run_command_async;
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -398,6 +400,38 @@ fn default_remote_timeout_secs() -> u64 {
     crate::engine::team::policy::default_timeout_secs()
 }
 
+/// Reads the isolated worktree's start commit, cleaning up the fresh worktree
+/// on failure so a `rev-parse` error never leaks a branch or directory (#1442
+/// review M2). If cleanup cannot remove the directory, its path and branch are
+/// named in the error for inspection.
+async fn read_isolated_worktree_base_sha(
+    repo_root: &std::path::Path,
+    exec_dir: &std::path::Path,
+    branch: &str,
+) -> Result<String, ToolError> {
+    let fail = |detail: String| async move {
+        let _ = WorktreeManager::cleanup_worktree_force(repo_root, exec_dir, branch).await;
+        let retained = exec_dir.exists().then(|| {
+            format!(
+                "; worktree retained at '{}' (branch '{branch}')",
+                exec_dir.display()
+            )
+        });
+        ToolError::ExecutionFailed(format!(
+            "Failed to read isolated worktree HEAD: {detail}{}",
+            retained.unwrap_or_default()
+        ))
+    };
+    let outcome = run_command_async("git", &["rev-parse", "HEAD"], Some(exec_dir)).await;
+    match outcome {
+        Ok(out) if out.success() && !out.stdout.trim().is_empty() => {
+            Ok(out.stdout.trim().to_string())
+        }
+        Ok(out) => Err(fail(out.stderr.trim().to_string()).await),
+        Err(e) => Err(fail(e.to_string()).await),
+    }
+}
+
 /// Validates a caller-supplied git ref before passing it to `git`. Rejects
 /// option-like strings, whitespace/control bytes, `..` traversal and `@{...}`
 /// expressions so a remote peer cannot turn a ref into a git flag or rev query.
@@ -708,14 +742,8 @@ impl Tool for SubagentTaskTool {
             let wt = WorktreeManager::create_worktree(&repo_root, &unique, "remote", base_ref)
                 .await
                 .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-            let sha = run_command_async("git", &["rev-parse", "HEAD"], Some(&wt.path))
-                .await
-                .map_err(|e| {
-                    ToolError::ExecutionFailed(format!("Failed to read worktree HEAD: {e}"))
-                })?
-                .stdout
-                .trim()
-                .to_string();
+            let sha =
+                read_isolated_worktree_base_sha(&repo_root, &wt.path, &wt.branch_name).await?;
             worktree_branch = Some(wt.branch_name);
             isolated_repo_root = Some(repo_root);
             worktree_base_sha = Some(sha);
@@ -818,7 +846,12 @@ impl Tool for SubagentTaskTool {
             // Empty string = clean worktree with no code changes. Its presence
             // is part of the wire contract so the caller fails loudly on a
             // legacy peer that omits it instead of reporting silent success.
-            data["worktree_patch"] = serde_json::json!(worktree_patch.unwrap_or_default());
+            // Base64 framing keeps the binary diff byte-exact through the
+            // ExtractionGuard / WireScrubber passes (credential-shaped lines in
+            // ordinary code or fixtures would otherwise be redacted into
+            // `[REDACTED_SECRET]`, silently corrupting the applied work).
+            data["worktree_patch"] =
+                serde_json::json!(BASE64.encode(worktree_patch.unwrap_or_default()));
         }
         if let Some(reason) = retained_reason {
             data["worktree_retained_reason"] = serde_json::json!(reason);
