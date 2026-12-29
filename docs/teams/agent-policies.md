@@ -18,6 +18,8 @@ Each agent within a team can independently declare execution boundaries and arti
 - `timeout_secs`: Wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout.
 - `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion. If the agent writes that path itself (FileWrite/FileEdit), the harvest never overwrites it — the final message is skipped with an `ArtifactConflict` warning.
 
+Tool allow/deny lists match both a tool's registered name and every alias (for example `Read` for `FileRead`, or `Bash`/`sh`/`pwsh` for `Shell`), case-insensitively; a denied name or alias always takes precedence over an allowed one. Local teams and remote sub-agents share this filter.
+
 ### Sub-Agent Budgets & Timeouts
 
 Per-agent limits are configurable in `~/.kervan/config.json` (read at
