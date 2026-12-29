@@ -27,6 +27,13 @@ meta-tool calls) cross a node boundary and get their own approval gate:
   substitutions are re-validated and re-sanitized before `call`. An `Ask`
   without substitution is decided by the router's consent check below, which
   also elevates read-only tools whose `check_permissions` asks.
+- The originating identity is **authenticated**, not wire-claimed: the inbound
+  router derives `ToolContext.caller_node_urn` from the Noise-authenticated
+  peer's pinned registry record and refuses any request whose wire
+  `caller_node_urn` disagrees with that record (attested refusal, fail-closed).
+  Team dispatch and remote proxies stamp the dispatching node's own URN, so a
+  nested `remote_proxy` call cannot present itself as `urn:kervan:node:local`
+  and ride the operator's local `AllowSession` grants.
 - The sanctioned `subagent_task` dispatch channel is **exempt** from the
   interactive gate: it already carries its own guard stack (Director-tier
   floor, tenant boundary, worktree containment, prompt sanitization, headless
@@ -49,7 +56,8 @@ execution concurrency budget, so an unanswered consent cannot pin an execution
 slot.
 
 The shipped operator surface approves **once** (`AllowOnce`). The gate also
-supports session-scoped approval (`AllowSession`, cached per executing
-node + tool), which the interactive path does not expose yet.
+supports session-scoped approval (`AllowSession`, cached per
+`(originating_node_id, executing_node_id, tool_name)`), which the interactive
+path does not expose yet.
 
 Previous: [Configuration: Permissions & Teams](configuration-teams.md) | [Index](./README.md) | Next: [Gateway Prompt Behavior](gateway-prompts.md)
