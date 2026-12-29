@@ -476,8 +476,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3601,
-    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945); attested refused envelope routing for remote policy refusals (#1400)"
+    "max": 3694,
+    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945); attested refused envelope routing for remote policy refusals (#1400); read-only Ask consent gate elevation and hermetic consent tests (#1392)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -496,8 +496,8 @@
     "reason": "record_pending_consent factored method on MeshServerState, inbound + outbound recording (#1300 review B1)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 1029,
-    "reason": "inbound is_enabled and validate_input seam parity (#1389); typed Refused validation refusals and attested refused envelope (#1400)"
+    "max": 1370,
+    "reason": "tool-level check_permissions gate, sanitizer extraction, and hermetic permission refusal tests on the inbound mesh worker (#1392); asks_permission helper and typed injection refusal on substituted input (#1392)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 1060,

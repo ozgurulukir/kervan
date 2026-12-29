@@ -25,6 +25,7 @@ use super::wire_scrubber::WireScrubber;
 use super::worker::MeshWorker;
 use crate::permissions::distributed_gate::{
     ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,
+    RiskTier,
 };
 use crate::tools::builtins::remote_proxy::{
     MetaToolRpcRequest, MetaToolRpcResponse, RemoteToolDispatcher,
@@ -363,6 +364,24 @@ impl MeshStreamRouter {
         else {
             return Ok(()); // unknown tool: the worker refuses it with a clear error
         };
+        // A read-only tool whose own `check_permissions` returns `Ask` must
+        // still pass the operator gate (#1392): `is_read_only` alone is not a
+        // permission grant. `subagent_task` is exempt above by design.
+        let mut risk = risk;
+        if !risk.is_elevated() {
+            let context = ToolContext {
+                cwd: self.sandbox_base.clone().unwrap_or_default(),
+                locality: request.locality.clone(),
+                caller_node_urn: Some(request.caller_node_urn.clone()),
+                ..Default::default()
+            };
+            if worker
+                .asks_permission(&request.tool_name, &request.input, &context)
+                .await
+            {
+                risk = RiskTier::Medium;
+            }
+        }
         if !risk.is_elevated() {
             return Ok(());
         }
@@ -2985,6 +3004,7 @@ mod tests {
     /// Mutating stub: neither read-only nor destructive → Medium risk.
     struct ConsentStubTool {
         read_only: bool,
+        ask_permission: bool,
     }
 
     #[async_trait::async_trait]
@@ -3003,6 +3023,22 @@ mod tests {
         fn is_read_only(&self, _input: &Value) -> bool {
             self.read_only
         }
+        async fn check_permissions(
+            &self,
+            _input: &Value,
+            _context: &ToolContext,
+        ) -> crate::tools::trait_def::ToolPermissionCheckResult {
+            if self.ask_permission {
+                crate::tools::trait_def::ToolPermissionCheckResult::Ask {
+                    message: "Tool 'consent_stub' requires permission".to_string(),
+                    updated_input: Value::Null,
+                }
+            } else {
+                crate::tools::trait_def::ToolPermissionCheckResult::Allow {
+                    updated_input: Value::Null,
+                }
+            }
+        }
         fn prompt(&self) -> String {
             "consent-gate fixture tool".to_string()
         }
@@ -3020,10 +3056,21 @@ mod tests {
     }
 
     async fn consent_router(alias: &str, read_only: bool) -> Arc<MeshStreamRouter> {
+        consent_router_with_permission(alias, read_only, false).await
+    }
+
+    async fn consent_router_with_permission(
+        alias: &str,
+        read_only: bool,
+        ask_permission: bool,
+    ) -> Arc<MeshStreamRouter> {
         let router = test_router(alias);
         let worker = MeshWorker::new(router.identity.clone(), None);
         worker
-            .register_tool(Arc::new(ConsentStubTool { read_only }))
+            .register_tool(Arc::new(ConsentStubTool {
+                read_only,
+                ask_permission,
+            }))
             .await;
         router.set_worker(Some(Arc::new(worker))).await;
         router
@@ -3173,6 +3220,52 @@ mod tests {
                 .await
                 .is_ok(),
             "read-only inbound execution needs no consent"
+        );
+    }
+
+    #[tokio::test]
+    async fn readonly_tool_asking_permission_cannot_bypass_consent_gate() {
+        // A read-only tool whose `check_permissions` returns `Ask` must be
+        // gated like an elevated tool (#1392), and fail closed without a gate.
+        let router = consent_router_with_permission("consent-readonly-ask", true, true).await;
+        let err = router
+            .consent_check_inbound(
+                router.worker.read().await.as_ref().unwrap(),
+                "urn:kervan:node:caller-ask",
+                &elevated_request(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("no consent gate is installed"),
+            "read-only Ask must fail closed without a gate: {err}"
+        );
+
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(5)));
+        let responder_gate = gate.clone();
+        tokio::spawn(async move {
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let pending = responder_gate.list_pending().await;
+                if let Some(req) = pending.first() {
+                    responder_gate
+                        .respond(&req.request_id, ConsentDecision::AllowOnce)
+                        .await;
+                    return;
+                }
+            }
+        });
+        router.set_consent_gate(gate).await;
+        assert!(
+            router
+                .consent_check_inbound(
+                    router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-ask",
+                    &elevated_request(),
+                )
+                .await
+                .is_ok(),
+            "an approved read-only Ask must proceed"
         );
     }
 

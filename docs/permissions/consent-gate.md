@@ -13,15 +13,26 @@ meta-tool calls) cross a node boundary and get their own approval gate:
 
 ### Policy
 
-- **Read-only** inbound tools run without prompting.
+- **Read-only** inbound tools run without prompting unless their own
+  `Tool::check_permissions` returns `Ask`, which elevates them into the gate.
 - **Mutating or destructive** inbound tools (everything else, classified per
   registered tool via `MeshWorker::consent_risk`) suspend and raise an
   operator consent request. Fails closed: rejection or the **120 s** ceiling
   denies the call; no gate installed also refuses elevated calls.
-- The sanctioned `subagent_task` dispatch channel is **exempt**: it already
-  carries its own guard stack (Director-tier floor, tenant boundary, worktree
-  containment, prompt sanitization, headless fail-closed permissions), and
-  interactive gating would strand unattended cross-host team runs.
+- Before the gate, `MeshWorker::execute_request` applies the same tool-level
+  pre-dispatch checks as the local executor: `is_enabled`, `validate_input`,
+  and `Tool::check_permissions`. A tool's `Deny` is a hard refusal (typed
+  `ToolError::Refused`, signed as `"kind": "refused"` for caller health
+  accounting) that operator consent cannot override; `updated_input`
+  substitutions are re-validated and re-sanitized before `call`. An `Ask`
+  without substitution is decided by the router's consent check below, which
+  also elevates read-only tools whose `check_permissions` asks.
+- The sanctioned `subagent_task` dispatch channel is **exempt** from the
+  interactive gate: it already carries its own guard stack (Director-tier
+  floor, tenant boundary, worktree containment, prompt sanitization, headless
+  fail-closed permissions), and interactive gating would strand unattended
+  cross-host team runs. Its `check_permissions` is still consulted, so a
+  future `Deny` override on that tool is enforced.
 
 ### Operator surface
 
