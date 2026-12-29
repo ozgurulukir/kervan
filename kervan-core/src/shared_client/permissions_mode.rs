@@ -5,6 +5,8 @@
 
 use kervan_core::ipc::protocol::{RequestId, JSONRPC_INVALID_PARAMS};
 use kervan_core::permissions;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::WriterRef;
 use crate::SharedState;
@@ -16,9 +18,10 @@ pub(super) async fn scm_permissions_set_mode(
     mode: String,
 ) {
     match apply_mode_update(
-        &shared.permission_manager,
+        Arc::clone(&shared.permission_manager),
         &mode,
-        crate::permissions::persist_context_to_config,
+        &shared.config_path,
+        super::permissions::persist_permission_context_at,
     )
     .await
     {
@@ -62,23 +65,26 @@ fn applied_str(mode: permissions::manager::PermissionMode) -> &'static str {
 /// refusal path is testable without a socket or the real `~/.kervan`: a mode
 /// this daemon cannot honour must leave the manager untouched and write
 /// nothing. The manager lock is released before `persist` runs, so config I/O
-/// never happens under it (`AGENTS.md` §3 D).
-pub(super) async fn apply_mode_update<F>(
-    manager: &tokio::sync::RwLock<permissions::manager::PermissionManager>,
+/// never happens under it (`AGENTS.md` §3 D); the injected persister re-clones
+/// the live context under the persist mutex so a stale clone cannot overwrite
+/// newer grants (#1395).
+pub(super) async fn apply_mode_update<F, Fut>(
+    manager: Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
     mode: &str,
+    config_path: &Path,
     persist: F,
 ) -> Result<permissions::manager::PermissionMode, String>
 where
-    F: FnOnce(&permissions::manager::ToolPermissionContext),
+    F: FnOnce(PathBuf, Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
 {
     let parsed = permissions::manager::parse_mode_str(mode)
         .ok_or_else(|| format!("Unsupported mode: {mode}"))?;
-    let context = {
+    {
         let mgr = manager.write().await;
         mgr.set_mode(parsed.clone());
-        mgr.get_context()
-    };
-    persist(&context);
+    }
+    persist(config_path.to_path_buf(), manager).await;
     Ok(parsed)
 }
 

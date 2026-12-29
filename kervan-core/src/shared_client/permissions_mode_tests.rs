@@ -15,13 +15,15 @@
 use super::apply_mode_update;
 use kervan_core::permissions::manager::{PermissionManager, PermissionMode, ToolPermissionContext};
 use std::cell::Cell;
+use std::path::Path;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
-fn manager(mode: PermissionMode) -> RwLock<PermissionManager> {
-    RwLock::new(PermissionManager::new(ToolPermissionContext {
+fn manager(mode: PermissionMode) -> Arc<RwLock<PermissionManager>> {
+    Arc::new(RwLock::new(PermissionManager::new(ToolPermissionContext {
         mode,
         ..Default::default()
-    }))
+    })))
 }
 
 #[tokio::test]
@@ -30,9 +32,12 @@ async fn unsupported_mode_is_refused_without_moving_the_manager() {
 
     for unsupported in ["auto", "garbage", "", "acceptEdits"] {
         let persisted = Cell::new(0u32);
-        let err = apply_mode_update(&manager, unsupported, |_| {
-            persisted.set(persisted.get() + 1)
-        })
+        let err = apply_mode_update(
+            Arc::clone(&manager),
+            unsupported,
+            Path::new("unused.json"),
+            |_, _| async { persisted.set(persisted.get() + 1) },
+        )
         .await
         .expect_err("an unsupported mode must not resolve");
 
@@ -55,9 +60,14 @@ async fn supported_mode_is_applied_and_persisted_once() {
     let manager = manager(PermissionMode::Default);
     let persisted = Cell::new(0u32);
 
-    let applied = apply_mode_update(&manager, "bypass", |_| persisted.set(persisted.get() + 1))
-        .await
-        .expect("a documented mode must resolve");
+    let applied = apply_mode_update(
+        Arc::clone(&manager),
+        "bypass",
+        Path::new("unused.json"),
+        |_, _| async { persisted.set(persisted.get() + 1) },
+    )
+    .await
+    .expect("a documented mode must resolve");
 
     assert_eq!(applied, PermissionMode::BypassPermissions);
     assert_eq!(persisted.get(), 1);

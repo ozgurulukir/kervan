@@ -170,6 +170,12 @@ Via IPC methods or slash commands:
 - `/permissions persist <on|off>` — toggle whether allow-always rules are written to config
 - `/permissions remove <allow|deny|ask> <tool> [glob]` — remove a rule (`*` wildcards allowed)
 
+Persisted changes re-clone the live `ToolPermissionContext` under a dedicated
+persist mutex immediately before writing `config.json`, so a concurrently
+queued persister cannot overwrite newer grants with a stale clone. The
+`PermissionManager` lock is released before config I/O; the config file RMW
+itself stays serialized under `CONFIG_MUTEX`.
+
 ## Backward compatibility
 
 - When the `permissions` field is absent from `config.json`, defaults are used (mode=Default, empty rules)

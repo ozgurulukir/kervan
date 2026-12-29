@@ -5,11 +5,13 @@ pub mod gate;
 pub mod headless;
 pub mod manager;
 pub mod path_deny;
+mod persist;
 
 pub use distributed_gate::{
     ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,
     RiskTier, DEFAULT_CONSENT_TIMEOUT_SECS,
 };
+pub use persist::{persist_manager_context_to_config, persist_manager_context_to_config_at};
 
 use std::sync::Arc;
 
