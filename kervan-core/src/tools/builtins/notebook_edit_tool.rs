@@ -54,6 +54,16 @@ impl Tool for NotebookEditTool {
         true
     }
 
+    fn with_scoped_grants(
+        &self,
+        _read_grants: crate::permissions::GrantedSearchDirs,
+        write_grants: crate::permissions::GrantedWriteDirs,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(
+            NotebookEditTool::new().with_granted_dirs(write_grants),
+        ))
+    }
+
     fn input_schema(&self) -> JsonSchema {
         JsonSchema {
             schema_type: "object".to_string(),

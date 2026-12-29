@@ -75,6 +75,16 @@ impl Tool for FileWriteTool {
         true
     }
 
+    fn with_scoped_grants(
+        &self,
+        _read_grants: crate::permissions::GrantedSearchDirs,
+        write_grants: crate::permissions::GrantedWriteDirs,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(
+            FileWriteTool::new(vec![]).with_granted_dirs(write_grants),
+        ))
+    }
+
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
         false
     }

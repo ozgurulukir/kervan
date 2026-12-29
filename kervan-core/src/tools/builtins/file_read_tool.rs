@@ -84,6 +84,16 @@ impl Tool for FileReadTool {
         out_of_cwd_target(path, cwd, BoundaryAccess::Read).map(|t| (BoundaryAccess::Read, t))
     }
 
+    fn with_scoped_grants(
+        &self,
+        read_grants: crate::permissions::GrantedSearchDirs,
+        _write_grants: crate::permissions::GrantedWriteDirs,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(
+            FileReadTool::new(vec![]).with_granted_dirs(read_grants),
+        ))
+    }
+
     fn max_result_size_chars(&self) -> usize {
         200_000
     }

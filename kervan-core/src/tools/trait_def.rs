@@ -170,6 +170,22 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Rebuild this tool with fresh boundary grant cells scoped to a sandbox
+    /// root. Implemented ONLY by built-in path tools whose `call` consults
+    /// grant `Arc`s captured at registry build, so a remote runner can rebind
+    /// them to its execution root on every call — including the executor's
+    /// permission-Allow fast path, which never consults bridge grants.
+    /// Default `None`: the tool does not participate in grant rebinding and
+    /// must never be replaced by a built-in instance based on its name or
+    /// aliases (a custom/MCP tool named `Read` is not a `FileReadTool`).
+    fn with_scoped_grants(
+        &self,
+        _read_grants: crate::permissions::GrantedSearchDirs,
+        _write_grants: crate::permissions::GrantedWriteDirs,
+    ) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
     /// JSON Schema for the tool's input
     fn input_schema(&self) -> JsonSchema;
 

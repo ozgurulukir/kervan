@@ -576,20 +576,20 @@
     "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 610,
-    "reason": "reads name the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963); boundary refusal reported as typed ToolError::Refused (#1400)"
+    "max": 620,
+    "reason": "capability-based sandbox grant rebinding (#1399)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
-    "max": 655,
-    "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963); boundary refusal reported as typed ToolError::Refused (#1400)"
+    "max": 665,
+    "reason": "capability-based sandbox grant rebinding (#1399)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 982,
     "reason": "permission_field canonical action field for permission parity (#1388)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
-    "max": 605,
-    "reason": "is_builtin_write_path_tool impl for the notebook write tool #1332; boundary refusal reported as typed ToolError::Refused (#1400)"
+    "max": 615,
+    "reason": "capability-based sandbox grant rebinding (#1399)"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 638,
@@ -600,8 +600,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 1456,
-    "reason": "worker bridge trust-scope stamping and wire contract (#1394)"
+    "max": 1508,
+    "reason": "boundary-target probe and camelCase path matching for sandbox grant scoping (#1399)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,
@@ -640,8 +640,8 @@
     "reason": "permission parity test companion declaration, cumulative with wave-1 gate tests (#1388); ask-path refused-kind assertions (#1400)"
   },
   "kervan-core/src/tools/trait_def.rs": {
-    "max": 360,
-    "reason": "is_builtin_write_path_tool marker trait method gates the worktree-scope auto-proceed #1332; ToolError::Refused for tool-internal policy refusals (#1400)"
+    "max": 376,
+    "reason": "capability-based sandbox grant rebinding (#1399)"
   },
   "kervan-core/src/trust_cli.rs": {
     "max": 371,

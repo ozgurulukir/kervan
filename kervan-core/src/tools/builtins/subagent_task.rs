@@ -20,12 +20,8 @@ use crate::engine::projects::ProjectRegistry;
 use crate::engine::team::executor::{TeamError, TeamExecutor};
 use crate::engine::team::policy::{default_max_turns, AgentPolicy, AgentResult};
 use crate::engine::team::worktree::WorktreeManager;
-use crate::tools::builtins::{
-    FileEditTool, FileReadTool, FileWriteTool, GlobTool, GrepTool, NotebookEditTool,
-};
 use crate::tools::trait_def::{
-    tool_names_equivalent, ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext,
-    ToolError, ToolResult,
+    ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -96,11 +92,13 @@ fn sandbox_scoped_cwd(cwd: &std::path::Path) -> Option<PathBuf> {
 /// originating `trust_scope` (#1394) is stamped on the clone so
 /// `Trusted(ReadOnly)` enforces read-only on the worker bridge. Host-wide
 /// grants (`~/.kervan`, OS temp, `additional_write_dirs`) are stripped at the
-/// bridge layer; the boundary tools additionally get fresh scoped cells
-/// via [`scoped_tools_for_cwd`], because they captured the host-wide
+/// bridge layer; the six built-in path tools additionally get fresh scoped
+/// cells via [`scoped_tools_for_cwd`], because they captured the host-wide
 /// `Arc`s at registry build and check them internally on every call —
 /// including the executor's permission-Allow fast path, which never
-/// consults bridge grants.
+/// consults bridge grants. A tool that declares out-of-cwd boundary access
+/// without opting into rebinding is dropped with a warning; other unrecognized
+/// file-access-shaped tools are logged and kept (#1399).
 fn sandbox_kit_for_cwd(
     kit: &HeadlessEngineKit,
     cwd: &std::path::Path,
@@ -124,51 +122,100 @@ fn sandbox_kit_for_cwd(
     scoped_kit
 }
 
-/// Which built-in boundary tool a registry entry is, matched by canonical
-/// name or alias (alias-aware so an alias-registered instance is rebuilt
-/// too, never left holding host-wide grant cells).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoundaryToolKind {
-    FileRead,
-    FileWrite,
-    FileEdit,
-    Glob,
-    Grep,
-    Notebook,
+/// Normalized input field-name hints that signal filesystem access. Used ONLY
+/// for a diagnostic log on runner tools that did not opt into
+/// [`Tool::with_scoped_grants`], never to identify or substitute a tool by
+/// name, and never to drop a tool solely on schema shape.
+const PATH_FIELD_HINTS: &[&str] = &[
+    "path",
+    "filename",
+    "directory",
+    "dir",
+    "folder",
+    "root",
+    "cwd",
+    "uri",
+    "src",
+];
+
+/// Case- and camelCase-aware match without allocating per hint:
+/// `file_path`, `filePath`, `filepath` and `targetDirectory` all normalize.
+fn is_path_field(name: &str) -> bool {
+    let normalized: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    PATH_FIELD_HINTS
+        .iter()
+        .any(|hint| normalized == *hint || normalized.ends_with(hint))
 }
 
-fn boundary_tool_kind(tool: &dyn Tool) -> Option<BoundaryToolKind> {
-    const TABLE: &[(BoundaryToolKind, &[&str])] = &[
-        (BoundaryToolKind::FileRead, &["FileRead", "Read"]),
-        (BoundaryToolKind::FileWrite, &["FileWrite", "Write"]),
-        (BoundaryToolKind::FileEdit, &["FileEdit", "Edit"]),
-        (BoundaryToolKind::Glob, &["GlobTool", "Glob", "FindFiles"]),
-        (BoundaryToolKind::Grep, &["GrepTool", "Grep"]),
-        (
-            BoundaryToolKind::Notebook,
-            &["NotebookEditTool", "NotebookEdit"],
-        ),
-    ];
-    let mut candidates = vec![tool.name()];
-    candidates.extend(tool.aliases());
-    TABLE.iter().find_map(|(kind, names)| {
-        candidates
-            .iter()
-            .any(|c| names.iter().any(|n| tool_names_equivalent(n, c)))
-            .then_some(*kind)
-    })
+/// A path guaranteed outside `cwd` for probing `Tool::boundary_target`, or
+/// `None` when `cwd` is unusable or has no parent (filesystem root).
+fn sandbox_probe_outside(cwd: &std::path::Path) -> Option<PathBuf> {
+    let canonical = sandbox_scoped_cwd(cwd)?;
+    let outside = canonical.parent()?.join("kervan-sandbox-boundary-probe");
+    (!outside.starts_with(&canonical)).then_some(outside)
 }
 
-/// Rebuild the six boundary tools (FileRead/FileWrite/FileEdit/Glob/Grep/
-/// NotebookEdit) with fresh grant cells scoped to the validated execution
-/// `cwd`, leaving every other tool's `Arc` untouched. These tools captured
-/// the daemon-wide granted-dir `Arc`s at registry build
-/// (`startup::registry`) and consult them inside `call`, so scoping only
-/// the permission bridge leaves the executor's Allow fast path — and the
-/// direct read-only path — reading host-wide grants. Fresh instances are
-/// equivalent to the registry ones (their `additional_dirs` is empty
-/// there); only the grant cell differs. An unusable `cwd` yields empty
-/// cells: boundary tools then admit nothing beyond `cwd` itself.
+/// What a tool that did not opt into [`Tool::with_scoped_grants`] looks like
+/// from the sandbox boundary's point of view.
+enum UnscopedToolShape {
+    /// Declares an out-of-cwd boundary target without rebinding; must be
+    /// dropped so it cannot keep host-wide grants on the Allow fast path.
+    UnboundBoundary,
+    /// Path-like input schema but no declared boundary target; log and keep,
+    /// since non-file builtins (`CatalogTool.path`, `ProjectTool.cwd`) and MCP
+    /// tools share such field names without holding captured boundary grants.
+    PathShaped,
+    /// No filesystem signal; keep silently.
+    Plain,
+}
+
+/// Classify a tool that lacks grant rebinding. `boundary_target` is the
+/// authoritative declaration of out-of-cwd access, so probe it with EVERY
+/// schema field set to a synthetic out-of-cwd path — custom tools may name
+/// their path field anything (`filePath`, `uri`, `src`, ...). Schema field
+/// names alone only drive the diagnostic log, never a drop.
+fn unscoped_tool_shape(tool: &dyn Tool, cwd: &std::path::Path) -> UnscopedToolShape {
+    let Some(properties) = tool.input_schema().properties else {
+        return UnscopedToolShape::Plain;
+    };
+    let Some(obj) = properties.as_object() else {
+        return UnscopedToolShape::Plain;
+    };
+    if let Some(outside) = sandbox_probe_outside(cwd) {
+        let mut probe = serde_json::Map::new();
+        for key in obj.keys() {
+            probe.insert(key.clone(), serde_json::json!(outside));
+        }
+        if !probe.is_empty()
+            && tool
+                .boundary_target(&serde_json::Value::Object(probe), cwd)
+                .is_some()
+        {
+            return UnscopedToolShape::UnboundBoundary;
+        }
+    }
+    if obj.keys().any(|k| is_path_field(k)) {
+        return UnscopedToolShape::PathShaped;
+    }
+    UnscopedToolShape::Plain
+}
+
+/// Rebuild tools that opt into [`Tool::with_scoped_grants`] with fresh grant
+/// cells scoped to the validated execution `cwd`, leaving non-file tools'
+/// `Arc`s untouched. These tools captured the daemon-wide granted-dir `Arc`s
+/// at registry build (`startup::registry`) and consult them inside `call`, so
+/// scoping only the permission bridge leaves the executor's Allow fast path —
+/// and the direct read-only path — reading host-wide grants. Capability, not
+/// name/alias, identifies rebuildable tools: an MCP or custom tool mimicking
+/// a builtin name is never replaced by a builtin. A tool that declares
+/// out-of-cwd boundary access without opting into rebinding is dropped with a
+/// warning; other file-access-shaped tools are logged and kept. An unusable
+/// `cwd` yields empty cells: rebuilt boundary tools then admit nothing beyond
+/// `cwd` itself (which is empty, hence nothing).
 fn scoped_tools_for_cwd(tools: &[Arc<dyn Tool>], cwd: &std::path::Path) -> Vec<Arc<dyn Tool>> {
     let scoped: Vec<PathBuf> = sandbox_scoped_cwd(cwd).into_iter().collect();
     let read_cell: crate::permissions::GrantedSearchDirs =
@@ -176,30 +223,29 @@ fn scoped_tools_for_cwd(tools: &[Arc<dyn Tool>], cwd: &std::path::Path) -> Vec<A
     let write_cell: crate::permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(scoped));
     tools
         .iter()
-        .map(|tool| match boundary_tool_kind(tool.as_ref()) {
-            Some(BoundaryToolKind::FileRead) => {
-                Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(&read_cell)))
-                    as Arc<dyn Tool>
+        .filter_map(|tool| {
+            if let Some(rebuilt) =
+                tool.with_scoped_grants(Arc::clone(&read_cell), Arc::clone(&write_cell))
+            {
+                return Some(rebuilt);
             }
-            Some(BoundaryToolKind::FileWrite) => {
-                Arc::new(FileWriteTool::new(vec![]).with_granted_dirs(Arc::clone(&write_cell)))
-                    as Arc<dyn Tool>
+            match unscoped_tool_shape(tool.as_ref(), cwd) {
+                UnscopedToolShape::UnboundBoundary => {
+                    tracing::warn!(
+                        tool = %tool.name(),
+                        "remote runner dropped unscoped file-boundary tool: it declares outside-cwd access without grant rebinding"
+                    );
+                    None
+                }
+                UnscopedToolShape::PathShaped => {
+                    tracing::debug!(
+                        tool = %tool.name(),
+                        "remote runner kept unrecognized file-access-shaped tool without grant rebinding"
+                    );
+                    Some(Arc::clone(tool))
+                }
+                UnscopedToolShape::Plain => Some(Arc::clone(tool)),
             }
-            Some(BoundaryToolKind::FileEdit) => {
-                Arc::new(FileEditTool::new(vec![]).with_granted_dirs(Arc::clone(&write_cell)))
-                    as Arc<dyn Tool>
-            }
-            Some(BoundaryToolKind::Glob) => {
-                Arc::new(GlobTool::with_granted_dirs(Arc::clone(&read_cell))) as Arc<dyn Tool>
-            }
-            Some(BoundaryToolKind::Grep) => {
-                Arc::new(GrepTool::with_granted_dirs(Arc::clone(&read_cell))) as Arc<dyn Tool>
-            }
-            Some(BoundaryToolKind::Notebook) => {
-                Arc::new(NotebookEditTool::new().with_granted_dirs(Arc::clone(&write_cell)))
-                    as Arc<dyn Tool>
-            }
-            None => Arc::clone(tool),
         })
         .collect()
 }
@@ -671,6 +717,7 @@ impl Tool for SubagentTaskTool {
 mod tests {
     use super::*;
     use crate::engine::query_engine::NoopProgressSender;
+    use crate::tools::builtins::FileReadTool;
     use std::sync::Mutex as StdMutex;
     use tempfile::TempDir;
 
@@ -1452,5 +1499,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod scoped_tools_boundary_tests;
+#[cfg(test)]
+mod scoped_tools_tests;
 #[cfg(test)]
 mod trust_scope_tests;
