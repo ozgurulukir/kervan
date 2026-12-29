@@ -774,3 +774,209 @@ async fn completion_hook_survives_child_toolbelt_exclusion() {
     }
     assert!(prompts.lock().unwrap()[0].starts_with("file the report"));
 }
+
+/// Loopback Anthropic SSE server: first request asks for `Probe`, subsequent
+/// ones finish the turn. No real API or daemon socket is contacted.
+fn spawn_probe_sse_server() -> String {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn frame(payload: &str) -> String {
+        format!("data: {payload}\n\n")
+    }
+    let tool_turn = [
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"Probe","id":"tu1"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        r#"{"type":"message_stop"}"#,
+    ]
+    .iter()
+    .map(|p| frame(p))
+    .collect::<String>();
+    let text_turn = [
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+        r#"{"type":"message_stop"}"#,
+    ]
+    .iter()
+    .map(|p| frame(p))
+    .collect::<String>();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = AtomicUsize::new(0);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            // Drain headers + Content-Length body so reqwest never sees a reset.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            while header_end.is_none() {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let want = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut have = buf.len() - end;
+                while have < want {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => have += n,
+                    }
+                }
+            }
+            let body = if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                &tool_turn
+            } else {
+                &text_turn
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    format!("http://{addr}")
+}
+
+struct CallerCapturingTool {
+    seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+}
+
+#[async_trait::async_trait]
+impl Tool for CallerCapturingTool {
+    fn name(&self) -> &str {
+        "Probe"
+    }
+    fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+        crate::tools::trait_def::JsonSchema {
+            schema_type: "object".to_string(),
+            properties: None,
+            required: None,
+            description: None,
+        }
+    }
+    fn prompt(&self) -> String {
+        "Records the caller URN it observes".to_string()
+    }
+    fn is_read_only(&self, _input: &serde_json::Value) -> bool {
+        true
+    }
+    fn is_concurrency_safe(&self, _input: &serde_json::Value) -> bool {
+        true
+    }
+    async fn call(
+        &self,
+        _input: serde_json::Value,
+        context: &crate::tools::trait_def::ToolContext,
+        _progress: &dyn crate::tools::trait_def::ProgressSender,
+    ) -> Result<crate::tools::trait_def::ToolResult, crate::tools::trait_def::ToolError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(context.caller_node_urn.clone());
+        Ok(crate::tools::trait_def::ToolResult {
+            data: serde_json::json!({ "ok": true }),
+            is_error: false,
+        })
+    }
+    async fn check_permissions(
+        &self,
+        _input: &serde_json::Value,
+        _context: &crate::tools::trait_def::ToolContext,
+    ) -> crate::tools::trait_def::ToolPermissionCheckResult {
+        crate::tools::trait_def::ToolPermissionCheckResult::Allow {
+            updated_input: serde_json::Value::Null,
+        }
+    }
+}
+
+/// End-to-end wire for #1391: `TaskTool::call(start)` -> spawned child engine
+/// -> `ToolContext` observed by a child tool must carry the originating URN.
+#[tokio::test]
+async fn task_tool_start_propagates_caller_urn_to_spawned_child_context() {
+    use crate::tools::builtins::task_tool::TaskTool;
+    use crate::tools::registry::ToolRegistry;
+    use crate::tools::trait_def::{ProgressSender, Tool, ToolContext};
+
+    struct NoopProgress;
+    #[async_trait::async_trait]
+    impl ProgressSender for NoopProgress {
+        async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+    }
+
+    let base_url = spawn_probe_sse_server();
+    let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: Some(base_url),
+        api_path: Some(String::new()),
+    }));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let registry = ToolRegistry::new(vec![Arc::new(CallerCapturingTool {
+        seen: Arc::clone(&seen),
+    })]);
+    let manager = Arc::new(TaskManager::with_registry(
+        api_client,
+        registry,
+        crate::engine::kit::HeadlessEngineKit::for_test(),
+    ));
+    let tool = TaskTool::new(Arc::clone(&manager));
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ToolContext {
+        cwd: dir.path().to_path_buf(),
+        model: "claude-sonnet-4-20250514".to_string(),
+        ..ToolContext::default()
+    }
+    .with_caller(Some("urn:kervan:node:caller-e2e".to_string()));
+    let result = tool
+        .call(
+            serde_json::json!({
+                "operation": "start",
+                "description": "caller urn probe",
+                "prompt": "call Probe"
+            }),
+            &ctx,
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.data["started"], true);
+    let task_id = result.data["task_id"].as_str().unwrap().to_string();
+
+    for _ in 0..300 {
+        if !seen.lock().unwrap().is_empty()
+            || matches!(
+                manager.get_task_status(&task_id).await.map(|t| t.status),
+                Some(BgTaskStatus::Failed(_))
+            )
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![Some("urn:kervan:node:caller-e2e".to_string())],
+        "spawned child tool must observe the originating caller URN"
+    );
+}
