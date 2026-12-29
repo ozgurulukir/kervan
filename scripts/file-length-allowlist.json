@@ -191,6 +191,10 @@
     "max": 642,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
+  "kervan-core/src/engine/kit.rs": {
+    "max": 305,
+    "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
+  },
   "kervan-core/src/engine/memory/archive.rs": {
     "max": 542,
     "reason": "two-file memory journal with crash-safe archive recovery (#1245); bi-temporal validity fields and gated read filtering (#1361)"
@@ -304,12 +308,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": {
-    "max": 1160,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias in cas-return logs and errors (#997)"
+    "max": 1168,
+    "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 743,
-    "reason": "remote subagent policy forwarding and locality stamps (#1389)"
+    "max": 844,
+    "reason": "authenticated origin URN stamping and regression test (#1393)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1732,
@@ -476,8 +480,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3694,
-    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945); attested refused envelope routing for remote policy refusals (#1400); read-only Ask consent gate elevation and hermetic consent tests (#1392)"
+    "max": 3936,
+    "reason": "authenticated inbound caller URN enforcement and regression tests (#1393)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -588,8 +592,8 @@
     "reason": "is_builtin_write_path_tool impl for the notebook write tool #1332; boundary refusal reported as typed ToolError::Refused (#1400)"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
-    "max": 523,
-    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569); remote policy refusals surface as typed ToolError::Refused (#1400)"
+    "max": 638,
+    "reason": "authenticated origin URN stamping, consent scoping, and tests (#1393)"
   },
   "kervan-core/src/tools/builtins/skill_tool.rs": {
     "max": 1760,
@@ -604,8 +608,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 3001,
-    "reason": "workspace trust gate, trust-scope stamp, and gate tests (#1390)"
+    "max": 3005,
+    "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 417,
