@@ -16,6 +16,10 @@ use tokio::sync::{oneshot, RwLock};
 /// Default timeout duration for operator consent (120 seconds).
 pub const DEFAULT_CONSENT_TIMEOUT_SECS: u64 = 120;
 
+/// Default lifetime of an `AllowSession` grant before it expires (#1396).
+/// Bounds how long a cached approval survives on a long-lived daemon.
+pub const DEFAULT_SESSION_ALLOWLIST_TTL: Duration = Duration::from_secs(15 * 60);
+
 /// Risk tier classifying the operational impact of a requested tool call.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -112,14 +116,20 @@ impl Drop for PendingCleanupGuard {
 /// Key for session-scoped consent approvals: `(originating_node_id, executing_node_id, tool_name)`.
 type SessionAllowlistKey = (String, String, String);
 
+struct SessionAllowlistEntry {
+    approved_tier: RiskTier,
+    granted_at: std::time::Instant,
+}
+
 /// Thread-safe coordinator managing interactive cross-node permission requests.
 #[derive(Clone)]
 pub struct DistributedConsentGate {
     pending: Arc<RwLock<HashMap<String, PendingConsentEntry>>>,
     /// Maps `(originating_node_id, executing_node_id, tool_name)` to the maximum approved
-    /// `RiskTier` for the session (`Critical` is never cached).
-    session_allowlist: Arc<RwLock<HashMap<SessionAllowlistKey, RiskTier>>>,
+    /// `RiskTier` and the time of approval (`Critical` is never cached).
+    session_allowlist: Arc<RwLock<HashMap<SessionAllowlistKey, SessionAllowlistEntry>>>,
     timeout_duration: Duration,
+    session_allowlist_ttl: Duration,
 }
 
 impl Default for DistributedConsentGate {
@@ -131,16 +141,25 @@ impl Default for DistributedConsentGate {
 impl DistributedConsentGate {
     /// Creates a new DistributedConsentGate with the given timeout ceiling.
     pub fn new(timeout_duration: Duration) -> Self {
+        Self::with_session_allowlist_ttl(timeout_duration, DEFAULT_SESSION_ALLOWLIST_TTL)
+    }
+
+    /// Creates a gate with an explicit session-allowlist TTL (test/ops seam).
+    pub fn with_session_allowlist_ttl(
+        timeout_duration: Duration,
+        session_allowlist_ttl: Duration,
+    ) -> Self {
         Self {
             pending: Arc::new(RwLock::new(HashMap::new())),
             session_allowlist: Arc::new(RwLock::new(HashMap::new())),
             timeout_duration,
+            session_allowlist_ttl,
         }
     }
 
     /// Checks if an originating + executing node + tool triple has been pre-approved for the
-    /// duration of the current session at or above `risk_tier`. `Critical` risk is never
-    /// auto-approved by the session allowlist.
+    /// current session at or above `risk_tier`, within `session_allowlist_ttl` of approval.
+    /// Expired entries are pruned on check. `Critical` risk is never auto-approved.
     pub async fn is_session_allowed(
         &self,
         originating_node_id: &str,
@@ -156,11 +175,21 @@ impl DistributedConsentGate {
             executing_node_id.to_string(),
             tool_name.to_string(),
         );
-        self.session_allowlist
-            .read()
-            .await
-            .get(&key)
-            .is_some_and(|&approved_tier| risk_tier <= approved_tier)
+        let mut allowlist = self.session_allowlist.write().await;
+        let now = std::time::Instant::now();
+        match allowlist.get(&key) {
+            Some(entry)
+                if risk_tier <= entry.approved_tier
+                    && now.duration_since(entry.granted_at) < self.session_allowlist_ttl =>
+            {
+                true
+            }
+            Some(_) => {
+                allowlist.remove(&key);
+                false
+            }
+            None => false,
+        }
     }
 
     /// Registers a consent request and returns a receiver to await the operator's decision.
@@ -187,14 +216,19 @@ impl DistributedConsentGate {
                     req.tool_name.clone(),
                 );
                 let mut allowlist = self.session_allowlist.write().await;
+                let now = std::time::Instant::now();
                 allowlist
                     .entry(key)
                     .and_modify(|existing| {
-                        if req.risk_tier > *existing {
-                            *existing = req.risk_tier;
+                        if req.risk_tier > existing.approved_tier {
+                            existing.approved_tier = req.risk_tier;
                         }
+                        existing.granted_at = now;
                     })
-                    .or_insert(req.risk_tier);
+                    .or_insert(SessionAllowlistEntry {
+                        approved_tier: req.risk_tier,
+                        granted_at: now,
+                    });
             }
             tx.send(decision).is_ok()
         } else {
@@ -278,300 +312,16 @@ impl DistributedConsentGate {
         self.pending.read().await.len()
     }
 
-    /// Clears the session allowlist.
-    pub async fn clear_session_allowlist(&self) {
-        self.session_allowlist.write().await.clear();
+    /// Revokes all session approvals granted to an originating peer, called
+    /// when that peer disconnects (#1396).
+    pub async fn clear_session_allowlist_for_origin(&self, originating_node_id: &str) {
+        self.session_allowlist
+            .write()
+            .await
+            .retain(|(origin, _, _), _| origin != originating_node_id);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn test_consent_gate_allow_once_and_deny() {
-        let gate = DistributedConsentGate::new(Duration::from_secs(5));
-
-        // 1. Low risk passes immediately
-        let low_res = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "architect",
-                "read_file",
-                ExecutionLocality::Local,
-                "read_file('src/lib.rs')",
-                RiskTier::Low,
-            )
-            .await;
-        assert!(low_res.is_ok());
-
-        // 2. High risk prompts and allows
-        let gate_clone = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let pending = gate_clone.list_pending().await;
-            assert_eq!(pending.len(), 1);
-            let req_id = &pending[0].request_id;
-            assert!(gate_clone.respond(req_id, ConsentDecision::AllowOnce).await);
-        });
-
-        let high_res = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Remote {
-                    node_urn: "urn:kervan:node:b".to_string(),
-                    node_alias: "node-b".to_string(),
-                    owner_pubkey_hex: "01020304".to_string(),
-                },
-                "bash('cargo build --release')",
-                RiskTier::High,
-            )
-            .await;
-        assert!(high_res.is_ok());
-
-        // 3. High risk prompts and gets denied
-        let gate_clone2 = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let pending = gate_clone2.list_pending().await;
-            let req_id = &pending[0].request_id;
-            gate_clone2
-                .respond(
-                    req_id,
-                    ConsentDecision::Deny {
-                        reason: "Untrusted command".to_string(),
-                    },
-                )
-                .await;
-        });
-
-        let deny_res = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "bash('rm -rf /')",
-                RiskTier::Critical,
-            )
-            .await;
-        assert!(matches!(deny_res, Err(DistributedConsentError::Denied(_))));
-    }
-
-    #[tokio::test]
-    async fn test_consent_gate_allow_session_caches_approval() {
-        let gate = DistributedConsentGate::new(Duration::from_secs(5));
-
-        let gate_clone = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let pending = gate_clone.list_pending().await;
-            let req_id = &pending[0].request_id;
-            gate_clone
-                .respond(req_id, ConsentDecision::AllowSession)
-                .await;
-        });
-
-        let first = gate
-            .check_or_request_consent(
-                "node-a",
-                "gpu-server",
-                "optimizer",
-                "cuda_benchmark",
-                ExecutionLocality::Local,
-                "benchmark()",
-                RiskTier::Medium,
-            )
-            .await;
-        assert!(first.is_ok());
-
-        // Second call with same node and tool passes immediately without prompt
-        let second = gate
-            .check_or_request_consent(
-                "node-a",
-                "gpu-server",
-                "optimizer",
-                "cuda_benchmark",
-                ExecutionLocality::Local,
-                "benchmark()",
-                RiskTier::Medium,
-            )
-            .await;
-        assert!(second.is_ok());
-        assert_eq!(gate.pending_count().await, 0);
-    }
-
-    #[tokio::test]
-    async fn test_allow_session_does_not_escalate_across_risk_tiers() {
-        let gate = DistributedConsentGate::new(Duration::from_millis(150));
-
-        // Approve Medium with AllowSession
-        let gate_clone = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let pending = gate_clone.list_pending().await;
-            gate_clone
-                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
-                .await;
-        });
-
-        let med = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "medium op",
-                RiskTier::Medium,
-            )
-            .await;
-        assert!(med.is_ok());
-        assert!(
-            gate.is_session_allowed("node-a", "node-b", "bash", RiskTier::Medium)
-                .await
-        );
-        assert!(
-            !gate
-                .is_session_allowed("node-a", "node-b", "bash", RiskTier::High)
-                .await
-        );
-        assert!(
-            !gate
-                .is_session_allowed("node-a", "node-b", "bash", RiskTier::Critical)
-                .await
-        );
-
-        // High risk must NOT be auto-approved (times out without operator response)
-        let high = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "high op",
-                RiskTier::High,
-            )
-            .await;
-        assert!(matches!(high, Err(DistributedConsentError::Timeout(_))));
-
-        // Critical risk with AllowSession must never be cached in session_allowlist
-        let gate_clone2 = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let pending = gate_clone2.list_pending().await;
-            gate_clone2
-                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
-                .await;
-        });
-        let crit = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "critical op",
-                RiskTier::Critical,
-            )
-            .await;
-        assert!(crit.is_ok());
-        assert!(
-            !gate
-                .is_session_allowed("node-a", "node-b", "bash", RiskTier::Critical)
-                .await
-        );
-    }
-
-    #[tokio::test]
-    async fn test_allow_session_scoped_by_originating_node_id() {
-        let gate = DistributedConsentGate::new(Duration::from_millis(150));
-
-        // Approve Medium with AllowSession for originating_node_id = "node-a"
-        let gate_clone = gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let pending = gate_clone.list_pending().await;
-            gate_clone
-                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
-                .await;
-        });
-
-        let from_a = gate
-            .check_or_request_consent(
-                "node-a",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "medium op",
-                RiskTier::Medium,
-            )
-            .await;
-        assert!(from_a.is_ok());
-
-        // Same originating node is allowed without re-prompting
-        assert!(
-            gate.is_session_allowed("node-a", "node-b", "bash", RiskTier::Medium)
-                .await
-        );
-        // Different originating node is NOT allowed by node-a's session grant
-        assert!(
-            !gate
-                .is_session_allowed("node-c", "node-b", "bash", RiskTier::Medium)
-                .await
-        );
-        let from_c = gate
-            .check_or_request_consent(
-                "node-c",
-                "node-b",
-                "builder",
-                "bash",
-                ExecutionLocality::Local,
-                "medium op",
-                RiskTier::Medium,
-            )
-            .await;
-        assert!(matches!(from_c, Err(DistributedConsentError::Timeout(_))));
-    }
-
-    #[tokio::test]
-    async fn test_cancelled_consent_request_cleans_up_pending() {
-        let gate = DistributedConsentGate::new(Duration::from_secs(30));
-        let gate_clone = gate.clone();
-
-        let handle = tokio::spawn(async move {
-            let _ = gate_clone
-                .check_or_request_consent(
-                    "node-a",
-                    "node-b",
-                    "builder",
-                    "bash",
-                    ExecutionLocality::Local,
-                    "long wait",
-                    RiskTier::High,
-                )
-                .await;
-        });
-
-        // Wait until the request is registered
-        for _ in 0..50 {
-            if gate.pending_count().await == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(gate.pending_count().await, 1);
-
-        // Cancel the task and verify the drop guard removes the pending entry
-        handle.abort();
-        let _ = handle.await;
-        assert_eq!(gate.pending_count().await, 0);
-    }
-}
+#[path = "distributed_gate_tests.rs"]
+mod tests;
