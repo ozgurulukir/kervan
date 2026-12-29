@@ -46,6 +46,10 @@ pub(super) struct SpawnDispatch {
     pub(super) remote_cwd: String,
     pub(super) project_slug: String,
     pub(super) isolate_worktrees: bool,
+    /// Caller's explicit worktree base ref (may be `None` ⇒ peer HEAD).
+    pub(super) base_ref: Option<String>,
+    /// Caller's target branch for the eventual harvest merge.
+    pub(super) target_branch: Option<String>,
     pub(super) policy: crate::engine::team::policy::AgentPolicy,
     pub(super) deliverables: Vec<String>,
     pub(super) catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
@@ -278,6 +282,8 @@ impl TeamExecutor {
             remote_cwd,
             project_slug,
             isolate_worktrees: pre.is_isolated,
+            base_ref: pre.base_ref.clone(),
+            target_branch: pre.target_branch.clone(),
             policy: Self::build_agent_policy(&pre.team_policy, agent.as_deref()),
             deliverables,
             catalog: req.catalog.or_else(|| kit.catalog.clone()),

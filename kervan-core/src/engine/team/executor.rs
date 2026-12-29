@@ -1596,6 +1596,34 @@ impl TeamExecutor {
         commit_worktree: bool,
     ) -> (bool, u64, u64, Option<String>) {
         mark_attestation_outcome(agent, agent_result.is_ok());
+        // #1442: a remote isolated run's patch is materialized into a local
+        // worktree by the return leg and handed here via metadata so the
+        // existing commit + harvest/merge/preserve path owns it.
+        if let Ok(ref result) = agent_result {
+            if agent.worktree_path.is_none() {
+                if let Some(path) = result
+                    .metadata
+                    .get("worktree_path")
+                    .and_then(|v| v.as_str())
+                {
+                    agent.worktree_path = Some(path.to_string());
+                }
+            }
+            if agent.worktree_branch.is_none() {
+                if let Some(branch) = result
+                    .metadata
+                    .get("worktree_branch")
+                    .and_then(|v| v.as_str())
+                {
+                    agent.worktree_branch = Some(branch.to_string());
+                }
+            }
+            for key in ["remote_execution_dir", "remote_worktree_branch"] {
+                if let Some(val) = result.metadata.get(key).and_then(|v| v.as_str()) {
+                    agent.metadata.insert(key.to_string(), val.to_string());
+                }
+            }
+        }
         match agent_result {
             Ok(result) if result.success => {
                 let tokens = result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
@@ -5225,6 +5253,216 @@ mod worktree_preservation_tests {
             (cost - 0.42).abs() < 1e-9,
             "expected executing copy's cost 0.42, got {cost}"
         );
+    }
+
+    // ── #1442: remote isolated worktree → local harvest/merge/conflict ────
+
+    fn remote_peer() -> crate::engine::team::remote::RemoteNodeCapability {
+        crate::engine::team::remote::RemoteNodeCapability::new(
+            "peer-node-id",
+            "urn:kervan:node:peer-1",
+            "peer-1",
+            vec![],
+        )
+    }
+
+    async fn remote_patch_for(root: &Path, filename: &str, body: &str) -> String {
+        let sibling = tempfile::tempdir().unwrap();
+        let clone = sibling.path().join("clone");
+        for (args, cwd) in [
+            (
+                vec![
+                    "clone",
+                    "-q",
+                    &root.to_string_lossy(),
+                    &clone.to_string_lossy(),
+                ],
+                root,
+            ),
+            (vec!["add", "-A"], &clone),
+            (
+                vec![
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@local",
+                    "commit",
+                    "-qm",
+                    "remote edit",
+                ],
+                &clone,
+            ),
+            (vec!["diff", "--binary", "HEAD~1", "HEAD"], &clone),
+        ] {
+            let out = crate::utils::command::run_command_async("git", &args, Some(cwd))
+                .await
+                .unwrap();
+            assert!(out.success(), "git {}: {}", args.join(" "), out.stderr);
+            if args[0] == "clone" {
+                std::fs::write(clone.join(filename), body).unwrap();
+            }
+            if args[0] == "diff" {
+                return out.stdout;
+            }
+        }
+        unreachable!("diff step returns above")
+    }
+
+    #[tokio::test]
+    async fn remote_isolated_patch_harvests_and_merges_into_caller_branch() {
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        let patch = remote_patch_for(&root, "remote.txt", "from peer\n").await;
+        let peer = remote_peer();
+        let mut agent = SubAgent::new("r1", "remote isolated");
+        let mut result = AgentResult::success("r1", "done".to_string());
+        let data = serde_json::json!({
+            "execution_dir": "/peer/worktrees/remote-r1",
+            "worktree_branch": "kervan/worktree/peer-r1",
+            "worktree_patch": patch,
+        });
+        crate::engine::team::remote_dispatch::apply_worktree_return(
+            &agent,
+            &root.to_string_lossy(),
+            "team-1",
+            Some("main"),
+            true,
+            &peer,
+            &data,
+            &mut result,
+        )
+        .await;
+        assert!(result.success, "harvest failed: {:?}", result.error);
+
+        let (ok, _, _, _) = executor
+            .apply_agent_outcome(&root, "team-1", &mut agent, Ok(result), None, true)
+            .await;
+        assert!(ok, "agent must complete");
+        assert!(agent.worktree_path.is_some(), "local worktree stamped");
+        assert_eq!(
+            agent
+                .metadata
+                .get("remote_execution_dir")
+                .map(String::as_str),
+            Some("/peer/worktrees/remote-r1")
+        );
+        assert!(
+            !executor
+                .merge_one_agent_worktree(
+                    &mut agent,
+                    "team-1",
+                    &root,
+                    "main",
+                    crate::config::GitMergeStrategy::Commit,
+                    None,
+                    None,
+                )
+                .await,
+            "merge must succeed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("remote.txt")).unwrap(),
+            "from peer\n"
+        );
+        assert!(agent.worktree_branch.is_none(), "worktree cleaned up");
+    }
+
+    #[tokio::test]
+    async fn remote_isolated_patch_merge_conflict_fails_loudly_and_preserves_worktree() {
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        // Diverge a base branch from main so the returned patch applies to a
+        // worktree branched from `feature-base` but conflicts when merged into
+        // `main` (the caller's target branch).
+        for (args, body) in [
+            (vec!["checkout", "-qb", "feature-base"], None),
+            (vec!["add", "-A"], Some("feature version\n")),
+            (
+                vec![
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@local",
+                    "commit",
+                    "-qm",
+                    "base edit",
+                ],
+                None,
+            ),
+            (vec!["checkout", "-q", "main"], None),
+            (vec!["add", "-A"], Some("caller version\n")),
+            (
+                vec![
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@local",
+                    "commit",
+                    "-qm",
+                    "caller edit",
+                ],
+                None,
+            ),
+            (vec!["checkout", "-q", "feature-base"], None),
+        ] {
+            if let Some(body) = body {
+                std::fs::write(root.join("f.txt"), body).unwrap();
+            }
+            let out = crate::utils::command::run_command_async("git", &args, Some(&root))
+                .await
+                .unwrap();
+            assert!(out.success(), "git {}: {}", args.join(" "), out.stderr);
+        }
+        let patch = remote_patch_for(&root, "f.txt", "peer version\n").await;
+        crate::utils::command::run_command_async("git", &["checkout", "-q", "main"], Some(&root))
+            .await
+            .unwrap();
+
+        let peer = remote_peer();
+        let mut agent = SubAgent::new("r-conflict", "conflicting remote");
+        let mut result = AgentResult::success("r-conflict", "done".to_string());
+        let data = serde_json::json!({
+            "execution_dir": "/peer/worktrees/remote-r-conflict",
+            "worktree_branch": "kervan/worktree/peer-r-conflict",
+            "worktree_patch": patch,
+        });
+        crate::engine::team::remote_dispatch::apply_worktree_return(
+            &agent,
+            &root.to_string_lossy(),
+            "team-1",
+            Some("feature-base"),
+            true,
+            &peer,
+            &data,
+            &mut result,
+        )
+        .await;
+        assert!(result.success, "patch applied cleanly to local worktree");
+        let (ok, _, _, _) = executor
+            .apply_agent_outcome(&root, "team-1", &mut agent, Ok(result), None, true)
+            .await;
+        assert!(ok, "agent itself completed");
+
+        let failed = executor
+            .merge_one_agent_worktree(
+                &mut agent,
+                "team-1",
+                &root,
+                "main",
+                crate::config::GitMergeStrategy::Commit,
+                None,
+                None,
+            )
+            .await;
+        assert!(failed, "conflicting merge must fail loudly");
+        assert_eq!(agent.status, SubAgentStatus::Failed);
+        assert!(agent
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Merge conflict"));
+        let wt = PathBuf::from(agent.worktree_path.as_deref().expect("worktree preserved"));
+        assert!(wt.exists(), "conflicting worktree retained for inspection");
     }
 }
 mod absorb;

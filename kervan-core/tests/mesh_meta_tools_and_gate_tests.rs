@@ -69,6 +69,16 @@ impl RemoteToolDispatcher for TestDispatcher {
             "executed_by": self.worker_identity.alias,
             "input_echo": request.input,
         });
+        // #1442: a conforming isolated worker always returns the patch
+        // contract key (empty string when the run made no code changes).
+        if request
+            .input
+            .get("isolate_worktrees")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            result_json["worktree_patch"] = json!("");
+        }
 
         if self.tamper_result.load(Ordering::SeqCst) {
             result_json = json!({

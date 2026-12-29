@@ -297,6 +297,8 @@ async fn two_node_publish_land_fleet_query_one_logical_artifact() {
         cwd: &cwd_str,
         project_slug: "proj-x",
         isolate_worktrees: false,
+        base_ref: None,
+        target_branch: None,
         policy: None,
         deliverables: vec!["out/report.md".to_string()],
         catalog: Some(Arc::clone(&caller.catalog)),

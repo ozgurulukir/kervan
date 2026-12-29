@@ -86,6 +86,8 @@ async fn execute_remote_subagent_carries_originating_trust_scope_on_the_wire() {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,

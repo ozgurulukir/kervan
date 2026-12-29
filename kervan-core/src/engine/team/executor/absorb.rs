@@ -218,6 +218,8 @@ impl TeamExecutor {
                             cwd: p.remote_cwd,
                             project_slug: p.project_slug,
                             isolate_worktrees: p.isolate_worktrees,
+                            base_ref: p.base_ref,
+                            target_branch: p.target_branch,
                             policy: Some(p.policy),
                             deliverables: p.deliverables,
                             catalog: p.catalog,

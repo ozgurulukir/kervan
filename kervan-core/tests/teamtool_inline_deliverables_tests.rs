@@ -461,6 +461,8 @@ async fn inline_teamtool_deliverables_publish_cas_manifest() {
         cwd: caller.workspace.to_string_lossy().as_ref(),
         project_slug: "proj-x",
         isolate_worktrees: false,
+        base_ref: None,
+        target_branch: None,
         policy: None,
         deliverables: spec_agent.deliverables.clone(),
         catalog: Some(Arc::clone(&caller.catalog)),
