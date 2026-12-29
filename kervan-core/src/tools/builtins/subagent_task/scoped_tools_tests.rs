@@ -178,8 +178,11 @@ async fn boundary_capability_rebuilds_all_six_builtins_and_keeps_non_file_tools(
             original.name()
         );
         assert!(
-            file_access_shaped(original.as_ref(), exec_dir.path()),
-            "host boundary tool '{}' must be recognized as file-shaped",
+            matches!(
+                unscoped_tool_shape(original.as_ref(), exec_dir.path()),
+                UnscopedToolShape::UnboundBoundary
+            ),
+            "host boundary tool '{}' must be recognized as unbound boundary",
             original.name()
         );
     }
@@ -222,7 +225,10 @@ fn mimic_tool_mimicking_builtin_name_is_never_replaced_or_admitted() {
             .is_none(),
         "custom tool must not claim the builtin grant-rebinding capability"
     );
-    assert!(file_access_shaped(mimic.as_ref(), exec_dir.path()));
+    assert!(matches!(
+        unscoped_tool_shape(mimic.as_ref(), exec_dir.path()),
+        UnscopedToolShape::UnboundBoundary
+    ));
     assert!(
         sandbox_probe_outside(exec_dir.path()).is_some(),
         "outside probe path must be derivable for a normal exec dir"
@@ -236,7 +242,7 @@ fn mimic_tool_mimicking_builtin_name_is_never_replaced_or_admitted() {
 }
 
 #[test]
-fn mcp_like_path_schema_is_dropped_while_non_file_tool_passes_through() {
+fn mcp_like_path_schema_is_logged_and_kept_while_non_file_tool_passes_through() {
     let exec_dir = TempDir::new().unwrap();
     let mcp_file: Arc<dyn Tool> = Arc::new(McpLikeTool {
         name: "mcp__fs__read_file".to_string(),
@@ -251,9 +257,18 @@ fn mcp_like_path_schema_is_dropped_while_non_file_tool_passes_through() {
         fields: vec!["query"],
     });
 
-    assert!(file_access_shaped(mcp_file.as_ref(), exec_dir.path()));
-    assert!(file_access_shaped(mcp_nested.as_ref(), exec_dir.path()));
-    assert!(!file_access_shaped(mcp_non_file.as_ref(), exec_dir.path()));
+    assert!(matches!(
+        unscoped_tool_shape(mcp_file.as_ref(), exec_dir.path()),
+        UnscopedToolShape::PathShaped
+    ));
+    assert!(matches!(
+        unscoped_tool_shape(mcp_nested.as_ref(), exec_dir.path()),
+        UnscopedToolShape::PathShaped
+    ));
+    assert!(matches!(
+        unscoped_tool_shape(mcp_non_file.as_ref(), exec_dir.path()),
+        UnscopedToolShape::Plain
+    ));
 
     let tools = vec![
         Arc::clone(&mcp_file),
@@ -261,8 +276,10 @@ fn mcp_like_path_schema_is_dropped_while_non_file_tool_passes_through() {
         Arc::clone(&mcp_non_file),
     ];
     let scoped = scoped_tools_for_cwd(&tools, exec_dir.path());
-    assert_eq!(scoped.len(), 1);
-    assert!(Arc::ptr_eq(&scoped[0], &mcp_non_file));
+    assert_eq!(scoped.len(), tools.len());
+    for (original, kept) in tools.iter().zip(&scoped) {
+        assert!(Arc::ptr_eq(original, kept));
+    }
 }
 
 #[tokio::test]
@@ -274,9 +291,9 @@ async fn unusable_cwd_yields_empty_grants_for_rebuilt_tools() {
     let host_read: Arc<dyn Tool> = Arc::new(FileReadTool::new(vec![]).with_granted_dirs(read_cell));
 
     assert!(sandbox_probe_outside(std::path::Path::new("")).is_none());
-    assert!(file_access_shaped(
-        host_read.as_ref(),
-        std::path::Path::new("")
+    assert!(matches!(
+        unscoped_tool_shape(host_read.as_ref(), std::path::Path::new("")),
+        UnscopedToolShape::PathShaped
     ));
 
     let scoped = scoped_tools_for_cwd(&[host_read], std::path::Path::new(""));

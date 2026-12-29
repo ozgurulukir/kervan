@@ -96,8 +96,9 @@ fn sandbox_scoped_cwd(cwd: &std::path::Path) -> Option<PathBuf> {
 /// cells via [`scoped_tools_for_cwd`], because they captured the host-wide
 /// `Arc`s at registry build and check them internally on every call —
 /// including the executor's permission-Allow fast path, which never
-/// consults bridge grants. Unrecognized file-access-shaped tools are dropped
-/// with a warning rather than allowed to keep host grants (#1399).
+/// consults bridge grants. A tool that declares out-of-cwd boundary access
+/// without opting into rebinding is dropped with a warning; other unrecognized
+/// file-access-shaped tools are logged and kept (#1399).
 fn sandbox_kit_for_cwd(
     kit: &HeadlessEngineKit,
     cwd: &std::path::Path,
@@ -121,26 +122,33 @@ fn sandbox_kit_for_cwd(
     scoped_kit
 }
 
-/// Input field names that signal filesystem access. Used ONLY to fail closed
-/// on runner tools that did not opt into [`Tool::with_scoped_grants`], never to
-/// identify or substitute a tool by name.
+/// Normalized input field-name hints that signal filesystem access. Used ONLY
+/// for a diagnostic log on runner tools that did not opt into
+/// [`Tool::with_scoped_grants`], never to identify or substitute a tool by
+/// name, and never to drop a tool solely on schema shape.
 const PATH_FIELD_HINTS: &[&str] = &[
-    "file_path",
-    "notebook_path",
     "path",
+    "filename",
     "directory",
     "dir",
     "folder",
     "root",
     "cwd",
-    "target_path",
+    "uri",
+    "src",
 ];
 
+/// Case- and camelCase-aware match without allocating per hint:
+/// `file_path`, `filePath`, `filepath` and `targetDirectory` all normalize.
 fn is_path_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let normalized: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect();
     PATH_FIELD_HINTS
         .iter()
-        .any(|hint| lower == *hint || lower.ends_with(&format!("_{hint}")))
+        .any(|hint| normalized == *hint || normalized.ends_with(hint))
 }
 
 /// A path guaranteed outside `cwd` for probing `Tool::boundary_target`, or
@@ -151,33 +159,49 @@ fn sandbox_probe_outside(cwd: &std::path::Path) -> Option<PathBuf> {
     (!outside.starts_with(&canonical)).then_some(outside)
 }
 
-/// Whether a tool that did not opt into grant rebinding appears to access
-/// filesystem paths, either by declaring a boundary target for a synthetic
-/// out-of-cwd path or by advertising path-like input fields (MCP tools).
-fn file_access_shaped(tool: &dyn Tool, cwd: &std::path::Path) -> bool {
+/// What a tool that did not opt into [`Tool::with_scoped_grants`] looks like
+/// from the sandbox boundary's point of view.
+enum UnscopedToolShape {
+    /// Declares an out-of-cwd boundary target without rebinding; must be
+    /// dropped so it cannot keep host-wide grants on the Allow fast path.
+    UnboundBoundary,
+    /// Path-like input schema but no declared boundary target; log and keep,
+    /// since non-file builtins (`CatalogTool.path`, `ProjectTool.cwd`) and MCP
+    /// tools share such field names without holding captured boundary grants.
+    PathShaped,
+    /// No filesystem signal; keep silently.
+    Plain,
+}
+
+/// Classify a tool that lacks grant rebinding. `boundary_target` is the
+/// authoritative declaration of out-of-cwd access, so probe it with EVERY
+/// schema field set to a synthetic out-of-cwd path — custom tools may name
+/// their path field anything (`filePath`, `uri`, `src`, ...). Schema field
+/// names alone only drive the diagnostic log, never a drop.
+fn unscoped_tool_shape(tool: &dyn Tool, cwd: &std::path::Path) -> UnscopedToolShape {
     let Some(properties) = tool.input_schema().properties else {
-        return false;
+        return UnscopedToolShape::Plain;
     };
     let Some(obj) = properties.as_object() else {
-        return false;
+        return UnscopedToolShape::Plain;
     };
-    let path_fields: Vec<&String> = obj.keys().filter(|k| is_path_field(k)).collect();
-    if path_fields.is_empty() {
-        return false;
-    }
     if let Some(outside) = sandbox_probe_outside(cwd) {
         let mut probe = serde_json::Map::new();
-        for key in &path_fields {
-            probe.insert((*key).clone(), serde_json::json!(outside));
+        for key in obj.keys() {
+            probe.insert(key.clone(), serde_json::json!(outside));
         }
-        if tool
-            .boundary_target(&serde_json::Value::Object(probe), cwd)
-            .is_some()
+        if !probe.is_empty()
+            && tool
+                .boundary_target(&serde_json::Value::Object(probe), cwd)
+                .is_some()
         {
-            return true;
+            return UnscopedToolShape::UnboundBoundary;
         }
     }
-    true
+    if obj.keys().any(|k| is_path_field(k)) {
+        return UnscopedToolShape::PathShaped;
+    }
+    UnscopedToolShape::Plain
 }
 
 /// Rebuild tools that opt into [`Tool::with_scoped_grants`] with fresh grant
@@ -187,10 +211,10 @@ fn file_access_shaped(tool: &dyn Tool, cwd: &std::path::Path) -> bool {
 /// scoping only the permission bridge leaves the executor's Allow fast path —
 /// and the direct read-only path — reading host-wide grants. Capability, not
 /// name/alias, identifies rebuildable tools: an MCP or custom tool mimicking
-/// a builtin name is never replaced by a builtin. A tool that does not opt in
-/// but appears file-access-shaped is dropped with a warning rather than
-/// allowed to keep host-wide grants on the Allow fast path. An unusable `cwd`
-/// yields empty cells: rebuilt boundary tools then admit nothing beyond
+/// a builtin name is never replaced by a builtin. A tool that declares
+/// out-of-cwd boundary access without opting into rebinding is dropped with a
+/// warning; other file-access-shaped tools are logged and kept. An unusable
+/// `cwd` yields empty cells: rebuilt boundary tools then admit nothing beyond
 /// `cwd` itself (which is empty, hence nothing).
 fn scoped_tools_for_cwd(tools: &[Arc<dyn Tool>], cwd: &std::path::Path) -> Vec<Arc<dyn Tool>> {
     let scoped: Vec<PathBuf> = sandbox_scoped_cwd(cwd).into_iter().collect();
@@ -205,14 +229,23 @@ fn scoped_tools_for_cwd(tools: &[Arc<dyn Tool>], cwd: &std::path::Path) -> Vec<A
             {
                 return Some(rebuilt);
             }
-            if file_access_shaped(tool.as_ref(), cwd) {
-                tracing::warn!(
-                    tool = %tool.name(),
-                    "remote runner dropped unscoped file-access tool: it does not implement grant rebinding"
-                );
-                return None;
+            match unscoped_tool_shape(tool.as_ref(), cwd) {
+                UnscopedToolShape::UnboundBoundary => {
+                    tracing::warn!(
+                        tool = %tool.name(),
+                        "remote runner dropped unscoped file-boundary tool: it declares outside-cwd access without grant rebinding"
+                    );
+                    None
+                }
+                UnscopedToolShape::PathShaped => {
+                    tracing::debug!(
+                        tool = %tool.name(),
+                        "remote runner kept unrecognized file-access-shaped tool without grant rebinding"
+                    );
+                    Some(Arc::clone(tool))
+                }
+                UnscopedToolShape::Plain => Some(Arc::clone(tool)),
             }
-            Some(Arc::clone(tool))
         })
         .collect()
 }
@@ -1466,6 +1499,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod scoped_tools_boundary_tests;
 #[cfg(test)]
 mod scoped_tools_tests;
 #[cfg(test)]
