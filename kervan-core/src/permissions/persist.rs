@@ -53,7 +53,7 @@ pub async fn persist_manager_context_to_config_at(
 }
 
 /// Persist `manager`'s live context to the default global config path,
-/// logging failures the same way as [`super::persist_context_to_config`].
+/// logging failures rather than propagating them to the caller.
 pub async fn persist_manager_context_to_config(manager: &RwLock<PermissionManager>) {
     if let Err(e) =
         persist_manager_context_to_config_at(&crate::config::config_path(), manager).await

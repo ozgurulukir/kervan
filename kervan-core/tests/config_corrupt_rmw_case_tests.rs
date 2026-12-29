@@ -104,8 +104,7 @@ fn concurrent_modify_config_file_updates_are_not_lost() {
     );
 }
 
-/// The permission-persist path (`persist_context_to_config_at`, which the
-/// global `persist_context_to_config` now delegates to) racing a plain
+/// The permission-persist path (`persist_context_to_config_at`) racing a plain
 /// config RMW on another field must lose neither update.
 #[test]
 fn concurrent_persist_and_modify_do_not_lose_each_other() {
