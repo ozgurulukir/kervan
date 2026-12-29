@@ -43,8 +43,6 @@ import {
 import { useFeedData } from "./useFeedData";
 import type { FeedEvent, FeedFilterState, SpecNode } from "./types";
 
-export { recordSeenId, SEEN_MAIL_MAX } from "./feedSeen";
-
 export function Feed(props: { node: SpecNode }) {
   const ctx = useContext(SmartUIContext);
   const searchable = (): boolean => field(props.node, "searchable") === true;

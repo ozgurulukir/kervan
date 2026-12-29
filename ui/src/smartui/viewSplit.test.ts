@@ -3,11 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { SmartUIContext } from "./context";
-import {
-  Feed,
-  recordSeenId as feedViewRecordSeenId,
-  SEEN_MAIL_MAX as feedViewSeenMax,
-} from "./FeedView";
+import { Feed } from "./FeedView";
 import { FEED_PATH } from "./feed";
 import * as feedSeen from "./feedSeen";
 import { DatasetStore } from "./live";
@@ -94,10 +90,7 @@ afterEach(() => {
 });
 
 describe("split SmartUI view modules", () => {
-  it("keeps feedSeen helpers identical to the FeedView re-exports", () => {
-    expect(feedViewRecordSeenId).toBe(feedSeen.recordSeenId);
-    expect(feedViewSeenMax).toBe(feedSeen.SEEN_MAIL_MAX);
-
+  it("tracks seen IDs with bounded FIFO eviction", () => {
     const seen = new Set<string>();
     expect(feedSeen.recordSeenId(seen, "a", 2)).toBe(true);
     expect(feedSeen.recordSeenId(seen, "b", 2)).toBe(true);
