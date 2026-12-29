@@ -480,8 +480,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3936,
-    "reason": "authenticated inbound caller URN enforcement and regression tests (#1393)"
+    "max": 3993,
+    "reason": "strengthened forged caller URN regression test with attested refusal and shared in-memory Noise helpers (#1393)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
