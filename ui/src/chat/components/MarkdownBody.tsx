@@ -2,7 +2,7 @@ import { For, Show, createMemo, useContext } from "solid-js";
 import { SmartUI, SmartUIContext } from "../../smartui";
 import { renderMarkdown } from "../markdown";
 import { splitSmartuiSegments } from "../smartuiSegments";
-import { findSettleIndex } from "../streamUx";
+import { collectDefinitions, findSafeSettleIndex } from "../streamUx";
 
 export interface MarkdownBodyProps {
   text: string;
@@ -17,6 +17,7 @@ interface SettledChunk {
 interface StreamingState {
   settled: string;
   chunks: SettledChunk[];
+  definitions: string;
 }
 
 /**
@@ -32,47 +33,55 @@ function htmlToNodes(html: string): Node[] {
 }
 
 /**
- * Incremental streaming markdown body: splits at the fence-aware blank-line
- * boundary (`findSettleIndex`) so settled chunks are scanned and parsed once
- * and their DOM nodes stay mounted while only the active tail re-renders.
+ * Incremental streaming markdown body: splits at the safe blank-line boundary
+ * (`findSafeSettleIndex`) so settled chunks are scanned and parsed once and
+ * their DOM nodes stay mounted while only the active tail re-renders.
  */
 function StreamingMarkdownBody(props: { text: string; class?: string }) {
   const stream = createMemo<StreamingState>(
     (prev) => {
       const text = props.text;
       if (prev.settled.length > 0 && text.startsWith(prev.settled)) {
-        const rel = findSettleIndex(text.slice(prev.settled.length));
+        const rel = findSafeSettleIndex(text.slice(prev.settled.length));
         if (rel === 0) return prev;
         const delta = text.slice(
           prev.settled.length,
           prev.settled.length + rel,
         );
-        // Settled chunks parse in isolation, so reference links and
-        // footnotes only resolve at finalize (the static full parse);
-        // intentional tradeoff — re-parsing settled prefixes would
-        // defeat the incremental settle.
         const nodes = htmlToNodes(renderMarkdown(delta, { plain: true }));
         const settled = prev.settled + delta;
+        const defs = collectDefinitions(delta);
+        const definitions = defs
+          ? prev.definitions + "\n" + defs
+          : prev.definitions;
         return nodes.length > 0
-          ? { settled, chunks: [...prev.chunks, { nodes }] }
-          : { settled, chunks: prev.chunks };
+          ? { settled, chunks: [...prev.chunks, { nodes }], definitions }
+          : { settled, chunks: prev.chunks, definitions };
       }
-      const idx = findSettleIndex(text);
+      const idx = findSafeSettleIndex(text);
       if (idx === 0) {
-        return prev.settled.length === 0 ? prev : { settled: "", chunks: [] };
+        return prev.settled.length === 0
+          ? prev
+          : { settled: "", chunks: [], definitions: "" };
       }
       const settled = text.slice(0, idx);
       const nodes = htmlToNodes(renderMarkdown(settled, { plain: true }));
-      return { settled, chunks: nodes.length > 0 ? [{ nodes }] : [] };
+      return {
+        settled,
+        chunks: nodes.length > 0 ? [{ nodes }] : [],
+        definitions: collectDefinitions(settled),
+      };
     },
-    { settled: "", chunks: [] },
+    { settled: "", chunks: [], definitions: "" },
   );
 
   const tailNodes = createMemo(() => {
-    const tail = props.text.slice(stream().settled.length);
-    return tail.length > 0
-      ? htmlToNodes(renderMarkdown(tail, { plain: true }))
-      : [];
+    const state = stream();
+    const tail = props.text.slice(state.settled.length);
+    if (tail.length === 0) return [];
+    // Definitions render to nothing in marked but resolve references in the tail.
+    const source = state.definitions ? state.definitions + "\n\n" + tail : tail;
+    return htmlToNodes(renderMarkdown(source, { plain: true }));
   });
 
   return (

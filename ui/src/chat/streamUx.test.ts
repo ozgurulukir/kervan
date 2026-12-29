@@ -3,6 +3,8 @@ import {
   STREAM_STICK_THRESHOLD_PX,
   bottomGap,
   createRenderScheduler,
+  collectDefinitions,
+  findSafeSettleIndex,
   findSettleIndex,
   isNearBottom,
 } from "./streamUx";
@@ -50,6 +52,58 @@ describe("streamUx", () => {
     expect(findSettleIndex("```js\nx\n``` trailing\n\nafter")).toBe(0);
     expect(findSettleIndex("intro\n\n```python\nprint(1);\n\nmore")).toBe(
       "intro\n\n".length,
+    );
+  });
+
+  it("treats a same-line closed fence as inline code rather than an opener", () => {
+    expect(findSettleIndex("```code```\n\nAfter")).toBe(
+      "```code```\n\n".length,
+    );
+    expect(findSettleIndex("~~~code~~~\n\nAfter")).toBe(
+      "~~~code~~~\n\n".length,
+    );
+    expect(findSettleIndex("```code```")).toBe(0);
+    expect(findSettleIndex("```js\nx\n``` trailing\n\nafter")).toBe(0);
+  });
+
+  it("holds back boundaries with unresolved reference definitions", () => {
+    const doc = "See [x][r].\n\n[r]: https://e.com";
+    expect(findSafeSettleIndex(doc)).toBe(0);
+    expect(findSafeSettleIndex(doc + "\n\nMore")).toBe((doc + "\n\n").length);
+    expect(findSafeSettleIndex("See [x].\n\n[x]: https://e.com\n\nMore")).toBe(
+      "See [x].\n\n[x]: https://e.com\n\n".length,
+    );
+    expect(findSafeSettleIndex("See [^1].\n\n[^1]: note\n\nMore")).toBe(
+      "See [^1].\n\n[^1]: note\n\n".length,
+    );
+    expect(findSafeSettleIndex("Plain\n\n[r]: https://e.com\n\nMore")).toBe(
+      "Plain\n\n[r]: https://e.com\n\n".length,
+    );
+  });
+
+  it("collects reference definitions outside fences", () => {
+    expect(
+      collectDefinitions(
+        "[r]: https://e.com\n\n```\n[fake]: https://bad.com\n```\n\n[^1]: note",
+      ),
+    ).toBe("[r]: https://e.com\n[^1]: note");
+  });
+
+  it("holds back blank lines inside loose lists and indented code", () => {
+    expect(findSafeSettleIndex("- a\n\n- b\n\n")).toBe(0);
+    expect(findSafeSettleIndex("- a\n\n- b\n\nAfter")).toBe(
+      "- a\n\n- b\n\n".length,
+    );
+    expect(findSafeSettleIndex("1. a\n\n2. b\n\nAfter")).toBe(
+      "1. a\n\n2. b\n\n".length,
+    );
+    expect(findSafeSettleIndex("    a\n\n    b\n\n")).toBe(0);
+    expect(findSafeSettleIndex("    a\n\n    b\n\nAfter")).toBe(
+      "    a\n\n    b\n\n".length,
+    );
+    expect(findSafeSettleIndex("- a\n\nAfter")).toBe("- a\n\n".length);
+    expect(findSafeSettleIndex("> a\n\n> b\n\nAfter")).toBe(
+      "> a\n\n> b\n\n".length,
     );
   });
 });
