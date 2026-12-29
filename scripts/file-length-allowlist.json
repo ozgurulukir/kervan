@@ -600,8 +600,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 1472,
-    "reason": "capability-based sandbox grant rebinding (#1399)"
+    "max": 1508,
+    "reason": "boundary-target probe and camelCase path matching for sandbox grant scoping (#1399)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,
