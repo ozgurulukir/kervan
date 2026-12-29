@@ -18,7 +18,7 @@
 //! assert!(!agent_policy.is_tool_allowed("WebSearch"));
 //! ```
 
-use crate::tools::trait_def::tool_names_equivalent;
+use crate::tools::trait_def::{tool_names_equivalent, Tool};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -158,22 +158,40 @@ impl AgentPolicy {
         }
     }
 
-    /// Check if a tool is allowed.
+    /// Check if a tool name is allowed (alias-aware for shell names, #870).
+    ///
+    /// For an actual tool instance prefer `is_tool_allowed_for`, which also
+    /// checks `Tool::aliases()`; a name-only check cannot know non-shell aliases.
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
-        // Alias-aware, so an old `Bash` entry still governs canonical `Shell` (#870).
-        if self
-            .denied_tools
-            .iter()
-            .any(|d| tool_names_equivalent(d, tool_name))
-        {
+        self.is_names_allowed(std::iter::once(tool_name))
+    }
+
+    /// Check if a tool instance is allowed by its primary name and every alias.
+    ///
+    /// Shared by local teams and remote sub-agents via `execute_single_agent`
+    /// so a denied alias never fails open and an allowed alias never fails closed.
+    pub fn is_tool_allowed_for(&self, tool: &dyn Tool) -> bool {
+        self.is_names_allowed(std::iter::once(tool.name()).chain(tool.aliases()))
+    }
+
+    fn is_names_allowed<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        let names: Vec<&str> = names.into_iter().collect();
+        // Any denied name (primary or alias) denies the tool outright.
+        if names.iter().any(|name| {
+            self.denied_tools
+                .iter()
+                .any(|d| tool_names_equivalent(d, name))
+        }) {
             return false;
         }
-        // An empty whitelist means every tool except the denied ones.
+        // An empty whitelist means every tool except the denied ones; otherwise
+        // any matching name (primary or alias) admits the tool.
         if !self.allowed_tools.is_empty() {
-            return self
-                .allowed_tools
-                .iter()
-                .any(|a| tool_names_equivalent(a, tool_name));
+            return names.iter().any(|name| {
+                self.allowed_tools
+                    .iter()
+                    .any(|a| tool_names_equivalent(a, name))
+            });
         }
         true
     }
@@ -739,5 +757,49 @@ mod tests {
     fn test_agent_usage_total() {
         let usage = AgentUsage::new(100, 50);
         assert_eq!(usage.total(), 150);
+    }
+
+    #[test]
+    fn denied_non_shell_alias_denies_the_tool_instance() {
+        use crate::tools::builtins::file_read_tool::FileReadTool;
+        let tool = FileReadTool::new(vec![]);
+        assert_eq!(tool.name(), "FileRead");
+        assert!(tool.aliases().contains(&"Read"));
+
+        let policy = AgentPolicy {
+            denied_tools: ["Read".into()].into_iter().collect(),
+            ..AgentPolicy::from_team_policy(&TeamPolicy::default())
+        };
+        assert!(!policy.is_tool_allowed_for(&tool));
+        // Denied alias takes precedence over an allowed primary name.
+        let policy = AgentPolicy {
+            allowed_tools: ["FileRead".into()].into_iter().collect(),
+            denied_tools: ["read".into()].into_iter().collect(),
+            ..AgentPolicy::from_team_policy(&TeamPolicy::default())
+        };
+        assert!(!policy.is_tool_allowed_for(&tool));
+    }
+
+    #[test]
+    fn allowed_non_shell_alias_admits_the_tool_instance() {
+        use crate::tools::builtins::bash_tool::BashTool;
+        use crate::tools::builtins::file_read_tool::FileReadTool;
+        let read = FileReadTool::new(vec![]);
+        let shell = BashTool::new();
+
+        let policy = AgentPolicy {
+            allowed_tools: ["Read".into()].into_iter().collect(),
+            ..AgentPolicy::from_team_policy(&TeamPolicy::default())
+        };
+        assert!(policy.is_tool_allowed_for(&read));
+        assert!(!policy.is_tool_allowed_for(&shell));
+
+        // Shell aliases still normalize through tool_names_equivalent (#870).
+        let policy = AgentPolicy {
+            denied_tools: ["pwsh".into()].into_iter().collect(),
+            ..AgentPolicy::from_team_policy(&TeamPolicy::default())
+        };
+        assert!(!policy.is_tool_allowed_for(&shell));
+        assert!(policy.is_tool_allowed_for(&read));
     }
 }

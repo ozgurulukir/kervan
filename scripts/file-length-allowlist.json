@@ -292,16 +292,16 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5186,
-    "reason": "locality params, alias-aware subagent exclusion, cumulative with wave-3 excluded-tools (#1389)"
+    "max": 5240,
+    "reason": "alias-aware agent policy tool filtering via is_tool_allowed_for (#1397)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
     "reason": "atomic run-generation fencing: generation minted under the active lock, retained high-water mark, ownership check and snapshot write under one lock (#1086)"
   },
   "kervan-core/src/engine/team/policy.rs": {
-    "max": 743,
-    "reason": "alias-aware tool whitelists keep legacy Bash entries working after the Shell rename (#870)"
+    "max": 805,
+    "reason": "extend AgentPolicy with alias-aware is_tool_allowed_for for denied and allowed aliases (#1397)"
   },
   "kervan-core/src/engine/team/remote.rs": {
     "max": 330,

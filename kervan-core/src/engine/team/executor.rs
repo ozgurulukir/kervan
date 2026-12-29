@@ -146,6 +146,26 @@ fn is_subagent_excluded(tool: &dyn Tool) -> bool {
     matches_excluded(tool.name()) || tool.aliases().iter().any(|a| matches_excluded(a))
 }
 
+/// Apply the agent's tool policy and anti-tamper exclusions to a sub-agent
+/// toolset. Policy matching runs through `AgentPolicy::is_tool_allowed_for`
+/// (primary name + aliases) so local teams and remote sub-agents share one
+/// alias-aware decision.
+fn filter_agent_tools(
+    tools: Vec<Arc<dyn Tool>>,
+    agent_policy: Option<&crate::engine::team::policy::AgentPolicy>,
+) -> Vec<Arc<dyn Tool>> {
+    let base: Vec<Arc<dyn Tool>> = match agent_policy {
+        Some(policy) => tools
+            .into_iter()
+            .filter(|t| policy.is_tool_allowed_for(t.as_ref()))
+            .collect(),
+        None => tools,
+    };
+    base.into_iter()
+        .filter(|t| !is_subagent_excluded(t.as_ref()))
+        .collect()
+}
+
 /// Result of a team execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamResult {
@@ -2687,25 +2707,7 @@ impl TeamExecutor {
         };
 
         // Filter tools based on policy and enforce anti-tamper exclusions
-        let filtered_tools = {
-            let base: Vec<Arc<dyn Tool>> = if let Some(ref policy) = agent_policy {
-                let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-                let allowed_names: HashSet<String> = tool_names
-                    .iter()
-                    .filter(|name| policy.is_tool_allowed(name))
-                    .map(|s| s.to_string())
-                    .collect();
-                tools
-                    .into_iter()
-                    .filter(|t| allowed_names.contains(t.name()))
-                    .collect()
-            } else {
-                tools
-            };
-            base.into_iter()
-                .filter(|t| !is_subagent_excluded(t.as_ref()))
-                .collect()
-        };
+        let filtered_tools = filter_agent_tools(tools, agent_policy.as_ref());
 
         let role_label = role.unwrap_or_else(|| agent_id.clone());
         let task_header = match team_task {
@@ -3848,6 +3850,58 @@ mod tests {
             "CustomTool",
             "Read"
         )));
+    }
+
+    #[test]
+    fn agent_policy_tool_filter_matches_aliases_not_only_primary_names() {
+        use crate::engine::team::policy::AgentPolicy;
+
+        let read_tool: Arc<dyn Tool> = Arc::new(AliasedMockTool("FileReadTool", "Read"));
+        let shell_tool: Arc<dyn Tool> = Arc::new(AliasedMockTool("Shell", "pwsh"));
+        let grep_tool: Arc<dyn Tool> = Arc::new(NamedMockTool("GrepTool"));
+        let tools = || {
+            vec![
+                Arc::clone(&read_tool),
+                Arc::clone(&shell_tool),
+                Arc::clone(&grep_tool),
+            ]
+        };
+        let names = |filtered: Vec<Arc<dyn Tool>>| {
+            filtered
+                .iter()
+                .map(|t| t.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let policy = |allowed: &[&str], denied: &[&str]| AgentPolicy {
+            allowed_tools: allowed.iter().map(|s| s.to_string()).collect(),
+            denied_tools: denied.iter().map(|s| s.to_string()).collect(),
+            ..AgentPolicy::from_team_policy(&crate::engine::team::policy::TeamPolicy::default())
+        };
+
+        // Denied alias must fail closed for a tool registered under a different name.
+        assert_eq!(
+            names(filter_agent_tools(tools(), Some(&policy(&[], &["Read"])))),
+            vec!["Shell", "GrepTool"]
+        );
+        // Allowed alias must admit that tool, not leave an empty toolset.
+        assert_eq!(
+            names(filter_agent_tools(tools(), Some(&policy(&["Read"], &[])))),
+            vec!["FileReadTool"]
+        );
+        // Denied alias takes precedence over an allowed primary name (case-insensitive).
+        assert!(
+            filter_agent_tools(tools(), Some(&policy(&["FileReadTool"], &["read"]))).is_empty()
+        );
+        // Shell alias normalization applies to non-primary aliases too.
+        assert_eq!(
+            names(filter_agent_tools(tools(), Some(&policy(&[], &["sh"])))),
+            vec!["FileReadTool", "GrepTool"]
+        );
+        // Without a policy, only anti-tamper exclusions apply.
+        assert_eq!(
+            names(filter_agent_tools(tools(), None)),
+            vec!["FileReadTool", "Shell", "GrepTool"]
+        );
     }
 
     #[test]
