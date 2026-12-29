@@ -227,16 +227,169 @@ describe("MarkdownBody incremental streaming", () => {
     const spy = vi.spyOn(markdown, "renderMarkdown");
     const view = mountStreaming(doc, true);
     try {
-      expect(view.host.querySelector("a")).toBeNull();
+      const link = view.host.querySelector("a");
+      expect(link?.getAttribute("href")).toBe("https://example.com");
+      expect(link?.textContent).toBe("ref link");
       expect(view.host.querySelector(".hljs-keyword")).toBeNull();
 
       spy.mockClear();
       view.setStreaming(false);
       expect(spy.mock.calls).toEqual([[doc]]);
-      const link = view.host.querySelector("a");
-      expect(link?.getAttribute("href")).toBe("https://example.com");
-      expect(link?.textContent).toBe("ref link");
+      expect(view.host.querySelector("a")?.getAttribute("href")).toBe(
+        "https://example.com",
+      );
       expect(view.host.querySelector(".hljs-keyword")).not.toBeNull();
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("resolves reference links during streaming once definitions arrive", () => {
+    const view = mountStreaming("Intro\n\nSee [x][r].\n\n");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      const intro = container?.querySelector("p");
+      expect(intro?.textContent).toBe("Intro");
+
+      view.setText("Intro\n\nSee [x][r].\n\n[r]: https://e.com");
+      const link = container?.querySelector("a");
+      expect(link?.getAttribute("href")).toBe("https://e.com");
+      expect(link?.textContent).toBe("x");
+      expect(container?.querySelector("p")).toBe(intro);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("resolves reference links when definitions precede usages", () => {
+    const view = mountStreaming("[r]: https://e.com\n\nSee [x][r].");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelector("a")?.getAttribute("href")).toBe(
+        "https://e.com",
+      );
+      expect(container?.querySelector("a")?.textContent).toBe("x");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("renders loose lists spanning blank lines as one element during streaming", () => {
+    const view = mountStreaming("- a\n\n- b\n\nAfter");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelectorAll(":scope > ul")).toHaveLength(1);
+      expect(container?.querySelectorAll(":scope > ul > li")).toHaveLength(2);
+      expect(container?.querySelector(":scope > p")?.textContent).toBe("After");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("renders blockquotes spanning blank lines as one element during streaming", () => {
+    const view = mountStreaming("> a\n>\n> b\n\nAfter");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelectorAll(":scope > blockquote")).toHaveLength(
+        1,
+      );
+      expect(
+        container?.querySelectorAll(":scope > blockquote > p"),
+      ).toHaveLength(2);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("renders indented code blocks spanning blank lines as one element during streaming", () => {
+    const view = mountStreaming("    a\n\n    b\n\nAfter");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelectorAll(":scope > pre")).toHaveLength(1);
+      expect(container?.querySelector("pre code")?.textContent).toContain(
+        "a\n\nb",
+      );
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("settles a single-line triple-backtick paragraph", () => {
+    const spy = vi.spyOn(markdown, "renderMarkdown");
+    const view = mountStreaming("```code```\n\nAfter");
+    try {
+      const container = view.host.querySelector(".msg-body");
+      expect(spy.mock.calls).toEqual([
+        ["```code```\n\n", { plain: true }],
+        ["After", { plain: true }],
+      ]);
+      expect(container?.querySelector("code")?.textContent).toBe("code");
+      expect(container?.querySelectorAll(":scope > p")).toHaveLength(2);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("does not duplicate non-definition bracket lines in the tail", () => {
+    const cases = [
+      "[foo]: bar baz\n\nTail",
+      "\t[r]: https://e.com\n\nTail",
+      "[r]: https://e.com trailing\n\nTail",
+    ];
+    for (const doc of cases) {
+      const view = mountStreaming(doc);
+      try {
+        expect(view.host.querySelector(".msg-body")?.innerHTML).toBe(
+          markdown.renderMarkdown(doc, { plain: true }),
+        );
+      } finally {
+        view.cleanup();
+      }
+    }
+  });
+
+  it("keeps the first definition authoritative across settled chunks", () => {
+    const first = "[r]: https://first.com\n\nPara.\n\n";
+    const second = first + "[r]: https://second.com\n\nSee [x][r].\n\nAfter";
+    const view = mountStreaming(first);
+    try {
+      view.setText(second);
+      expect(view.host.querySelector("a")?.getAttribute("href")).toBe(
+        "https://first.com",
+      );
+      expect(view.host.innerHTML).toContain(
+        markdown.renderMarkdown(second, { plain: true }),
+      );
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("settles GFM task lists incrementally without disabling settling", () => {
+    const spy = vi.spyOn(markdown, "renderMarkdown");
+    const view = mountStreaming("- [x] done\n\n- [ ] todo\n\nAfter");
+    try {
+      expect(spy.mock.calls).toEqual([
+        ["- [x] done\n\n- [ ] todo\n\n", { plain: true }],
+        ["After", { plain: true }],
+      ]);
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelectorAll(":scope > ul")).toHaveLength(1);
+      expect(
+        container?.querySelectorAll('input[type="checkbox"]'),
+      ).toHaveLength(2);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps four-tilde same-line fences open like the full parse", () => {
+    const doc = "~~~~code~~~~\n\n[r]: https://bad.com\n\nAfter";
+    const view = mountStreaming(doc);
+    try {
+      expect(view.host.querySelector(".msg-body")?.innerHTML).toBe(
+        markdown.renderMarkdown(doc, { plain: true }),
+      );
     } finally {
       view.cleanup();
     }
