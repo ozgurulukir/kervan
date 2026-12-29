@@ -312,7 +312,7 @@
     "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 1347,
+    "max": 1349,
     "reason": "remote worktree return leg and round-trip tests (#1442)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
