@@ -14,6 +14,7 @@ use crate::mesh::extraction::ExtractionGuard;
 use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, RemoteToolDispatcher};
 use crate::tools::trait_def::ExecutionLocality;
 use ed25519_dalek::VerifyingKey;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -29,15 +30,21 @@ fn dispatch_remote_event(
     tokens_out: u64,
     cost_usd: f64,
     duration_ms: u64,
+    isolate_worktrees: bool,
 ) -> FeedEvent {
-    FeedEvent::new(EventKind::DispatchRemote)
+    let mut event = FeedEvent::new(EventKind::DispatchRemote)
         .node(peer.node_urn.as_str())
         .extra("alias", serde_json::json!(peer.alias))
         .extra("ok", serde_json::json!(ok))
         .extra("tokens_in", serde_json::json!(tokens_in))
         .extra("tokens_out", serde_json::json!(tokens_out))
         .extra("cost_usd", serde_json::json!(cost_usd))
-        .extra("duration_ms", serde_json::json!(duration_ms))
+        .extra("duration_ms", serde_json::json!(duration_ms));
+    if !isolate_worktrees {
+        // #1442: make the empty-sandbox contract visible in the fleet feed.
+        event = event.extra("sandbox", serde_json::json!("empty_ephemeral"));
+    }
+    event
 }
 
 /// Everything required to run one sub-agent on one remote peer.
@@ -55,6 +62,11 @@ pub struct RemoteSubagentDispatch<'a> {
     pub cwd: &'a str,
     pub project_slug: &'a str,
     pub isolate_worktrees: bool,
+    /// Caller's worktree base ref, sent so the peer branches from the same
+    /// commit and can emit a patch that applies to the caller's checkout.
+    pub base_ref: Option<&'a str>,
+    /// Caller's target branch for the harvest merge (informational on peer).
+    pub target_branch: Option<&'a str>,
     pub policy: Option<&'a AgentPolicy>,
     /// Caller-declared deliverable paths (relative); the worker publishes them
     /// into its CAS store and returns the {path, urn, sha256} manifest inside
@@ -89,6 +101,8 @@ pub async fn execute_remote_subagent(
         cwd,
         project_slug,
         isolate_worktrees,
+        base_ref,
+        target_branch,
         policy,
         deliverables,
         catalog,
@@ -136,6 +150,8 @@ pub async fn execute_remote_subagent(
             "cwd": cwd,
             "project_slug": project_slug,
             "isolate_worktrees": isolate_worktrees,
+            "base_ref": base_ref,
+            "target_branch": target_branch,
             "max_turns": policy.map(|p| p.max_turns),
             "max_cost_usd": policy.and_then(|p| p.max_cost_usd),
             "max_tokens": policy.and_then(|p| p.max_tokens),
@@ -299,14 +315,36 @@ pub async fn execute_remote_subagent(
     });
     agent_res.cost_usd = cost_usd;
     agent_res.duration_ms = duration_ms;
-    emit_global(dispatch_remote_event(
+
+    // #1442: harvest the peer's worktree patch into a local worktree so the
+    // normal merge/conflict path handles it (or fail loudly).
+    apply_worktree_return(
+        agent,
+        cwd,
+        team_id,
+        base_ref,
+        isolate_worktrees,
         peer,
-        !is_error,
-        input_tokens,
-        output_tokens,
-        cost_usd,
-        duration_ms,
-    ));
+        &scrubbed_data,
+        &response.result.data,
+        &mut agent_res,
+    )
+    .await;
+
+    // Emit the usage line after harvest: on a return-leg failure
+    // `fail_worktree_return` already emitted the detailed `ok=false` event, so
+    // do not contradict it with an earlier `ok=true` line (review L2).
+    if is_error || agent_res.success {
+        emit_global(dispatch_remote_event(
+            peer,
+            agent_res.success,
+            input_tokens,
+            output_tokens,
+            cost_usd,
+            duration_ms,
+            isolate_worktrees,
+        ));
+    }
 
     // 24E E2 CAS return leg: materialize the `deliverables` manifest the
     // worker published into the attested response (see `mesh::cas_publish`)
@@ -328,6 +366,166 @@ pub async fn execute_remote_subagent(
     Ok(agent_res)
 }
 
+/// #1442: propagate the peer's `execution_dir` / `worktree_branch`, apply any
+/// returned worktree patch into a caller-local worktree for the existing
+/// harvest/merge path, and make the non-isolated empty-sandbox contract visible
+/// in the result metadata and the `dispatch.remote` feed event.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_worktree_return(
+    agent: &SubAgent,
+    cwd: &str,
+    team_id: &str,
+    base_ref: Option<&str>,
+    isolate_worktrees: bool,
+    peer: &RemoteNodeCapability,
+    data: &serde_json::Value,
+    raw_data: &serde_json::Value,
+    agent_res: &mut AgentResult,
+) {
+    let wt = super::worktree_return::parse_worktree_response(data);
+    if let Some(ref dir) = wt.execution_dir {
+        agent_res
+            .metadata
+            .insert("remote_execution_dir".to_string(), serde_json::json!(dir));
+    }
+    if let Some(ref branch) = wt.worktree_branch {
+        agent_res.metadata.insert(
+            "remote_worktree_branch".to_string(),
+            serde_json::json!(branch),
+        );
+    }
+
+    if !isolate_worktrees {
+        agent_res.metadata.insert(
+            "remote_sandbox".to_string(),
+            serde_json::json!("empty_ephemeral"),
+        );
+        let notice = format!(
+            "[remote sandbox] Agent ran in an empty ephemeral directory on peer '{}' with no checkout of the caller's project; ordinary workspace edits are not returned (use declared deliverables or isolate_worktrees).",
+            peer.alias
+        );
+        agent_res.metadata.insert(
+            "remote_sandbox_notice".to_string(),
+            serde_json::json!(notice),
+        );
+        return;
+    }
+
+    if !agent_res.success {
+        if let Some(ref reason) = wt.retained_reason {
+            let err = agent_res.error.get_or_insert_default();
+            if !err.is_empty() {
+                err.push(' ');
+            }
+            err.push_str(reason);
+        }
+        return;
+    }
+
+    // The patch is base64-framed so DLP never rewrites raw diff bytes. If a
+    // scrubber did alter the encoded field (e.g. an exact config secret
+    // matching a base64 substring), refuse to apply corrupted bytes loudly.
+    if raw_data.get("worktree_patch") != data.get("worktree_patch") {
+        let reason = format!(
+            "DLP redacted the encoded worktree patch (execution_dir: {:?}, branch: {:?}); refusing to apply corrupted bytes. Peer worktree retained reason: {:?}",
+            wt.execution_dir, wt.worktree_branch, wt.retained_reason
+        );
+        fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
+        return;
+    }
+    if let Some(decode_err) = wt.patch_error {
+        let reason = format!(
+            "{decode_err} (execution_dir: {:?}, branch: {:?}); peer worktree retained reason: {:?}",
+            wt.execution_dir, wt.worktree_branch, wt.retained_reason
+        );
+        fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
+        return;
+    }
+
+    // A successful isolated response MUST carry the patch contract key (empty
+    // string = clean worktree with no changes). A missing key means a legacy or
+    // broken peer: never report success while its work may be stranded.
+    if data
+        .get("worktree_patch")
+        .and_then(|v| v.as_str())
+        .is_none()
+    {
+        let reason = wt.retained_reason.unwrap_or_else(|| {
+            format!(
+                "peer did not return a worktree patch (execution_dir: {:?}, branch: {:?})",
+                wt.execution_dir, wt.worktree_branch
+            )
+        });
+        fail_worktree_return(agent_res, peer, &agent.id, &reason, None);
+        return;
+    }
+    let response_for_apply = super::worktree_return::RemoteWorktreeResponse {
+        retained_reason: wt.retained_reason.clone(),
+        ..wt
+    };
+    let (local_wt, apply_err) = super::worktree_return::materialize_returned_worktree(
+        Path::new(cwd),
+        team_id,
+        &agent.id,
+        base_ref,
+        &response_for_apply,
+    )
+    .await;
+    if let Some(ref local) = local_wt {
+        // The executor's `apply_agent_outcome` commits these stamped paths and
+        // `merge_one_agent_worktree` merges/conflicts/cleans them up.
+        agent_res.metadata.insert(
+            "worktree_path".to_string(),
+            serde_json::json!(local.path.to_string_lossy()),
+        );
+        agent_res.metadata.insert(
+            "worktree_branch".to_string(),
+            serde_json::json!(local.branch),
+        );
+    }
+    if let Some(err) = apply_err {
+        fail_worktree_return(agent_res, peer, &agent.id, &err, local_wt.as_ref());
+    } else if let Some(reason) = wt.retained_reason {
+        // Work was returned, but the peer could not clean up its own worktree.
+        // Keep the success while surfacing the retained path loudly.
+        if let Some(ref mut text) = agent_res.text {
+            text.push_str(&format!("\n[remote worktree retained on peer] {reason}"));
+        }
+    }
+}
+
+fn fail_worktree_return(
+    agent_res: &mut AgentResult,
+    peer: &RemoteNodeCapability,
+    agent_id: &str,
+    reason: &str,
+    local_wt: Option<&super::worktree_return::ReturnedWorktree>,
+) {
+    if let Some(wt) = local_wt {
+        agent_res
+            .metadata
+            .insert("worktree_path".to_string(), serde_json::json!(wt.path));
+        agent_res
+            .metadata
+            .insert("worktree_branch".to_string(), serde_json::json!(wt.branch));
+    }
+    let msg = format!(
+        "Failed to harvest isolated remote worktree for agent '{agent_id}' from peer '{}' ({}): {reason}",
+        peer.alias, peer.node_urn
+    );
+    agent_res.success = false;
+    agent_res.text = None;
+    agent_res.error = Some(msg.clone());
+    emit_global(
+        FeedEvent::new(EventKind::DispatchRemote)
+            .node(peer.node_urn.as_str())
+            .agent(peer.alias.clone())
+            .extra("ok", serde_json::json!(false))
+            .extra("agent_id", serde_json::json!(agent_id))
+            .extra("reason", serde_json::json!(msg)),
+    );
+}
+
 #[cfg(test)]
 mod trust_scope_tests;
 
@@ -339,6 +537,8 @@ mod tests {
     use crate::mesh::ToolAttestationEnvelope;
     use crate::tools::builtins::remote_proxy::MetaToolRpcResponse;
     use crate::tools::trait_def::{ToolError, ToolResult};
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
 
     /// Like [`test_cap`], but the capability's URN names the signing identity:
     /// attestation verification binds `executing_node_urn` to the expected
@@ -359,7 +559,7 @@ mod tests {
         // key names as the executor's per-agent usage extras so the web
         // telemetry panel can render both kinds uniformly.
         let peer = test_cap();
-        let event = dispatch_remote_event(&peer, true, 120, 80, 0.5, 1_400);
+        let event = dispatch_remote_event(&peer, true, 120, 80, 0.5, 1_400, false);
         assert_eq!(event.kind, EventKind::DispatchRemote);
         let extras: serde_json::Value = event
             .extra
@@ -439,6 +639,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
@@ -522,6 +724,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: agent.deliverables.clone(),
             catalog: None,
@@ -559,6 +763,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
@@ -588,6 +794,7 @@ mod tests {
         let expected: std::collections::BTreeSet<&str> = [
             "agent_id",
             "allowed_tools",
+            "base_ref",
             "cwd",
             "deliverables",
             "denied_tools",
@@ -603,6 +810,7 @@ mod tests {
             "required_capabilities",
             "role",
             "session_id",
+            "target_branch",
             "team_id",
             "team_task",
             "timeout_secs",
@@ -676,6 +884,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: Some(&policy),
             deliverables: Vec::new(),
             catalog: None,
@@ -721,6 +931,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
@@ -759,6 +971,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
@@ -834,6 +1048,8 @@ mod tests {
             cwd: ".",
             project_slug: "proj",
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
@@ -857,5 +1073,474 @@ mod tests {
             "team dispatch must stamp the real originating URN (#1393)"
         );
         assert_ne!(captured.caller_node_urn, "urn:kervan:node:local");
+    }
+
+    // ── #1442: isolated remote worktree return contract ───────────────────
+
+    async fn git_ok(args: &[&str], cwd: &std::path::Path) -> String {
+        let out = crate::utils::command::run_command_async("git", args, Some(cwd))
+            .await
+            .expect("git available");
+        assert!(out.success(), "git {}: {}", args.join(" "), out.stderr);
+        out.stdout
+    }
+
+    async fn init_caller_repo(root: &std::path::Path) -> String {
+        git_ok(&["init", "-q", "-b", "main"], root).await;
+        std::fs::write(root.join("f.txt"), "base\n").unwrap();
+        git_ok(&["add", "-A"], root).await;
+        git_ok(
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@local",
+                "commit",
+                "-qm",
+                "init",
+            ],
+            root,
+        )
+        .await;
+        git_ok(&["rev-parse", "HEAD"], root)
+            .await
+            .trim()
+            .to_string()
+    }
+
+    /// Signed dispatcher that captures the request and echoes a fixed result.
+    struct WorktreeReturnDispatcher {
+        identity: NodeIdentity,
+        data: serde_json::Value,
+        captured: std::sync::Mutex<Option<serde_json::Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for WorktreeReturnDispatcher {
+        fn local_node_urn(&self) -> String {
+            "urn:kervan:node:dispatch-origin".to_string()
+        }
+
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            *self.captured.lock().expect("capture lock") = Some(request.input.clone());
+            let result = ToolResult {
+                data: self.data.clone(),
+                is_error: false,
+            };
+            let payload = serde_json::to_vec(&result).unwrap();
+            let attestation =
+                ToolAttestationEnvelope::sign(&request.call_id, &self.identity, &payload).unwrap();
+            Ok(MetaToolRpcResponse {
+                call_id: request.call_id,
+                result,
+                attestation,
+            })
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn isolated_dispatch<'a>(
+        dispatcher: &'a Arc<WorktreeReturnDispatcher>,
+        peer: &'a RemoteNodeCapability,
+        verifying_key: &'a VerifyingKey,
+        agent: &'a SubAgent,
+        cwd: &'a str,
+        base_ref: Option<&'a str>,
+        target_branch: Option<&'a str>,
+        abort_rx: watch::Receiver<bool>,
+    ) -> RemoteSubagentDispatch<'a> {
+        RemoteSubagentDispatch {
+            dispatcher: dispatcher.clone(),
+            peer,
+            verifying_key,
+            agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "team-iso",
+            model: "m",
+            cwd,
+            project_slug: "proj",
+            isolate_worktrees: true,
+            base_ref,
+            target_branch,
+            policy: None,
+            deliverables: Vec::new(),
+            catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            abort_rx,
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_forwards_base_ref_and_target_branch_on_wire() {
+        let identity = NodeIdentity::generate(Some("ref-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: serde_json::json!({ "output": "ok", "worktree_patch": "" }),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-ref", "wire refs");
+        let (_tx, abort_rx) = watch::channel(false);
+        execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            ".",
+            Some("feature/base"),
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+        let input = dispatcher.captured.lock().unwrap().clone().unwrap();
+        assert_eq!(input["base_ref"], "feature/base");
+        assert_eq!(input["target_branch"], "main");
+        assert_eq!(input["isolate_worktrees"], true);
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_harvests_patch_and_stamps_local_worktree() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        init_caller_repo(tmp.path()).await;
+        // Build a real peer patch: clone, edit, commit, diff.
+        let peer_clone = tempfile::TempDir::new().unwrap();
+        let clone_path = peer_clone.path().join("clone");
+        git_ok(
+            &[
+                "clone",
+                "-q",
+                &tmp.path().to_string_lossy(),
+                &clone_path.to_string_lossy(),
+            ],
+            tmp.path(),
+        )
+        .await;
+        std::fs::write(clone_path.join("peer.txt"), "peer edit\n").unwrap();
+        git_ok(&["add", "-A"], &clone_path).await;
+        git_ok(
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@local",
+                "commit",
+                "-qm",
+                "peer edit",
+            ],
+            &clone_path,
+        )
+        .await;
+        let patch = git_ok(&["diff", "--binary", "HEAD~1", "HEAD"], &clone_path).await;
+
+        let identity = NodeIdentity::generate(Some("harvest-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "remote agent done",
+                "execution_dir": "/peer/worktrees/remote-r1",
+                "worktree_branch": "kervan/worktree/peer-r1",
+                "worktree_patch": BASE64.encode(&patch),
+            }),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r1", "harvest");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            &tmp.path().to_string_lossy(),
+            Some("main"),
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+
+        assert!(result.success, "unexpected failure: {:?}", result.error);
+        assert_eq!(
+            result.metadata["remote_execution_dir"],
+            "/peer/worktrees/remote-r1"
+        );
+        assert_eq!(
+            result.metadata["remote_worktree_branch"],
+            "kervan/worktree/peer-r1"
+        );
+        let local_wt = std::path::PathBuf::from(
+            result.metadata["worktree_path"]
+                .as_str()
+                .expect("local worktree stamped"),
+        );
+        assert!(result.metadata["worktree_branch"].is_string());
+        assert_eq!(
+            std::fs::read_to_string(local_wt.join("peer.txt")).unwrap(),
+            "peer edit\n"
+        );
+    }
+
+    /// #1442 review M1: a diff whose content looks like a credential must
+    /// survive the peer-side, wire-level and caller-side DLP passes so
+    /// `git apply` can still reconstruct the peer's exact bytes.
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_patch_survives_dlp_scrubbing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        init_caller_repo(tmp.path()).await;
+        let peer_clone = tempfile::TempDir::new().unwrap();
+        let clone_path = peer_clone.path().join("clone");
+        git_ok(
+            &[
+                "clone",
+                "-q",
+                &tmp.path().to_string_lossy(),
+                &clone_path.to_string_lossy(),
+            ],
+            tmp.path(),
+        )
+        .await;
+        let secret_line = "password = 'hunter2-secret'\n";
+        std::fs::write(clone_path.join("config.txt"), secret_line).unwrap();
+        git_ok(&["add", "-A"], &clone_path).await;
+        git_ok(
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@local",
+                "commit",
+                "-qm",
+                "peer config",
+            ],
+            &clone_path,
+        )
+        .await;
+        let patch = git_ok(&["diff", "--binary", "HEAD~1", "HEAD"], &clone_path).await;
+        assert!(
+            patch.contains("hunter2-secret"),
+            "fixture must contain a credential-shaped line"
+        );
+
+        // Mirror mesh/worker.rs:324: the peer scrubs outbound result data
+        // before attestation; the wire scrubber then sees the serialized frame.
+        let mut peer_data = serde_json::json!({
+            "output": "remote agent done",
+            "execution_dir": "/peer/worktrees/remote-r1",
+            "worktree_branch": "kervan/worktree/peer-r1",
+            "worktree_patch": BASE64.encode(&patch),
+        });
+        peer_data = ExtractionGuard::new().scrub_value(&peer_data);
+        let wire_frame = serde_json::to_string(&peer_data).unwrap();
+        assert_eq!(
+            crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(&wire_frame),
+            wire_frame,
+            "wire DLP must not corrupt the signed patch"
+        );
+
+        let identity = NodeIdentity::generate(Some("dlp-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: peer_data,
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-dlp", "dlp patch");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            &tmp.path().to_string_lossy(),
+            Some("main"),
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+
+        assert!(result.success, "harvest failed: {:?}", result.error);
+        let local_wt = std::path::PathBuf::from(
+            result.metadata["worktree_path"]
+                .as_str()
+                .expect("local worktree stamped"),
+        );
+        assert_eq!(
+            std::fs::read_to_string(local_wt.join("config.txt")).unwrap(),
+            secret_line,
+            "DLP must not rewrite bytes inside the returned patch"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_invalid_base64_patch_fails_loudly() {
+        let identity = NodeIdentity::generate(Some("bad-b64-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "done",
+                "execution_dir": "/peer/wt",
+                "worktree_branch": "kervan/worktree/bad-b64",
+                "worktree_patch": "not-base64!!!",
+            }),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-b64", "bad base64");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            ".",
+            None,
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+        assert!(!result.success, "invalid patch encoding must fail loudly");
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("invalid base64 worktree_patch"));
+    }
+
+    #[tokio::test]
+    async fn apply_worktree_return_refuses_dlp_altered_patch() {
+        let identity = NodeIdentity::generate(Some("dlp-alter-node".to_string()));
+        let peer = cap_for(&identity);
+        let agent = SubAgent::new("r-alter", "dlp altered");
+        let mut result = AgentResult::success("r-alter", "done".to_string());
+        let raw = serde_json::json!({
+            "output": "done",
+            "execution_dir": "/peer/wt",
+            "worktree_branch": "kervan/worktree/alter",
+            "worktree_patch": "ZGlmZiAtLWRpciBhL2YudHh0IGIvZi50eHQ=",
+        });
+        let mut scrubbed = raw.clone();
+        scrubbed["worktree_patch"] = serde_json::json!("[REDACTED_SECRET]");
+        apply_worktree_return(
+            &agent,
+            ".",
+            "team-1",
+            None,
+            true,
+            &peer,
+            &scrubbed,
+            &raw,
+            &mut result,
+        )
+        .await;
+        assert!(!result.success);
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("DLP redacted the encoded worktree patch"));
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_isolated_missing_patch_fails_loudly() {
+        let identity = NodeIdentity::generate(Some("legacy-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher = Arc::new(WorktreeReturnDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "done",
+                "execution_dir": "/peer/wt",
+                "worktree_branch": "kervan/worktree/legacy",
+                "worktree_retained_reason": "patch generation failed; retained at /peer/wt",
+            }),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("r-legacy", "legacy peer");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(isolated_dispatch(
+            &dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            ".",
+            None,
+            Some("main"),
+            abort_rx,
+        ))
+        .await
+        .expect("signed round trip");
+        assert!(
+            !result.success,
+            "legacy peer must not report silent success"
+        );
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("retained at /peer/wt"));
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_non_isolated_exposes_empty_sandbox_notice() {
+        let identity = NodeIdentity::generate(Some("sandbox-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher: Arc<dyn RemoteToolDispatcher> = Arc::new(SignedUsageDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "ok",
+                "execution_dir": "/peer/sandbox/remote-a1",
+            }),
+        });
+        let agent = SubAgent::new("a1", "sandbox notice");
+        let (_tx, abort_rx) = watch::channel(false);
+        let result = execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher,
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
+            policy: None,
+            deliverables: Vec::new(),
+            catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            abort_rx,
+        })
+        .await
+        .expect("signed round trip");
+        assert!(result.success);
+        assert_eq!(result.metadata["remote_sandbox"], "empty_ephemeral");
+        assert!(result.metadata["remote_sandbox_notice"]
+            .as_str()
+            .unwrap()
+            .contains("no checkout"));
+        assert_eq!(
+            result.metadata["remote_execution_dir"],
+            "/peer/sandbox/remote-a1"
+        );
     }
 }

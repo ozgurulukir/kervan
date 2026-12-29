@@ -29,6 +29,10 @@ pub(crate) struct RemoteSubagentTask {
     pub cwd: String,
     pub project_slug: String,
     pub isolate_worktrees: bool,
+    /// Caller's worktree base ref and target branch, sent to the executing
+    /// node so its worktree starts from the intended base (#1442).
+    pub base_ref: Option<String>,
+    pub target_branch: Option<String>,
     pub policy: Option<AgentPolicy>,
     /// Caller-declared deliverable paths (relative), published into the
     /// peer's CAS store by the worker and returned as a manifest (issue #180).
@@ -61,6 +65,8 @@ pub(crate) async fn execute_remote_subagent_task(
         cwd,
         project_slug,
         isolate_worktrees,
+        base_ref,
+        target_branch,
         policy,
         deliverables,
         catalog,
@@ -124,6 +130,8 @@ pub(crate) async fn execute_remote_subagent_task(
         cwd: &cwd,
         project_slug: &project_slug,
         isolate_worktrees,
+        base_ref: base_ref.as_deref(),
+        target_branch: target_branch.as_deref(),
         policy: policy.as_ref(),
         deliverables,
         catalog,
@@ -178,6 +186,8 @@ mod tests {
             cwd: ".".into(),
             project_slug: "proj".into(),
             isolate_worktrees: false,
+            base_ref: None,
+            target_branch: None,
             policy: None,
             deliverables: Vec::new(),
             catalog: None,

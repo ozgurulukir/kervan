@@ -19,11 +19,15 @@ use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::projects::ProjectRegistry;
 use crate::engine::team::executor::{TeamError, TeamExecutor};
 use crate::engine::team::policy::{default_max_turns, AgentPolicy, AgentResult};
+use crate::engine::team::remote_dispatch::MAX_WORKTREE_PATCH_BYTES;
 use crate::engine::team::worktree::WorktreeManager;
 use crate::tools::trait_def::{
     ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
 };
+use crate::utils::command::run_command_async;
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -396,6 +400,108 @@ fn default_remote_timeout_secs() -> u64 {
     crate::engine::team::policy::default_timeout_secs()
 }
 
+/// Reads the isolated worktree's start commit, cleaning up the fresh worktree
+/// on failure so a `rev-parse` error never leaks a branch or directory (#1442
+/// review M2). If cleanup cannot remove the directory, its path and branch are
+/// named in the error for inspection.
+async fn read_isolated_worktree_base_sha(
+    repo_root: &std::path::Path,
+    exec_dir: &std::path::Path,
+    branch: &str,
+) -> Result<String, ToolError> {
+    let fail = |detail: String| async move {
+        let _ = WorktreeManager::cleanup_worktree_force(repo_root, exec_dir, branch).await;
+        let retained = exec_dir.exists().then(|| {
+            format!(
+                "; worktree retained at '{}' (branch '{branch}')",
+                exec_dir.display()
+            )
+        });
+        ToolError::ExecutionFailed(format!(
+            "Failed to read isolated worktree HEAD: {detail}{}",
+            retained.unwrap_or_default()
+        ))
+    };
+    let outcome = run_command_async("git", &["rev-parse", "HEAD"], Some(exec_dir)).await;
+    match outcome {
+        Ok(out) if out.success() && !out.stdout.trim().is_empty() => {
+            Ok(out.stdout.trim().to_string())
+        }
+        Ok(out) => Err(fail(out.stderr.trim().to_string()).await),
+        Err(e) => Err(fail(e.to_string()).await),
+    }
+}
+
+/// Validates a caller-supplied git ref before passing it to `git`. Rejects
+/// option-like strings, whitespace/control bytes, `..` traversal and `@{...}`
+/// expressions so a remote peer cannot turn a ref into a git flag or rev query.
+fn valid_git_ref(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.starts_with('-')
+        && !raw.contains("..")
+        && !raw.contains('@')
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
+/// Commits any uncommitted changes in the peer's isolated worktree, emits a
+/// bounded binary patch against its start commit, and cleans up the peer
+/// worktree after the patch is safely captured.
+///
+/// Any failure that could strand work returns an error naming the preserved
+/// worktree path and branch. A cleanup failure after patch capture is returned
+/// as an explicit retain reason (the work itself is still returned).
+async fn finalize_isolated_worktree(
+    repo_root: &std::path::Path,
+    exec_dir: &std::path::Path,
+    branch: &str,
+    base_sha: &str,
+    agent_id: &str,
+) -> Result<(String, Option<String>), ToolError> {
+    let preserve = |reason: &str| {
+        ToolError::ExecutionFailed(format!(
+            "{reason} Peer worktree preserved at '{}' (branch '{branch}'); no patch returned.",
+            exec_dir.display()
+        ))
+    };
+    let msg = format!("feat(team): remote agent {agent_id} completed");
+    if let Err(e) = WorktreeManager::commit_task(exec_dir, &msg, None).await {
+        return Err(preserve(&format!(
+            "Failed to commit remote worktree changes: {}",
+            e.message
+        )));
+    }
+    let diff = run_command_async(
+        "git",
+        &["diff", "--binary", base_sha, "HEAD"],
+        Some(exec_dir),
+    )
+    .await
+    .map_err(|e| preserve(&format!("Failed to run git diff for remote worktree: {e}")))?;
+    if !diff.success() {
+        return Err(preserve(&format!(
+            "Failed to diff remote worktree against '{base_sha}': {}",
+            diff.stderr.trim()
+        )));
+    }
+    if diff.stdout.len() > MAX_WORKTREE_PATCH_BYTES {
+        return Err(preserve(&format!(
+            "Remote worktree patch is {} bytes (cap {MAX_WORKTREE_PATCH_BYTES})",
+            diff.stdout.len()
+        )));
+    }
+    // Patch is captured; safe to remove the peer worktree and branch.
+    let _ = WorktreeManager::cleanup_worktree_force(repo_root, exec_dir, branch).await;
+    let retain_reason = exec_dir.exists().then(|| {
+        format!(
+            "Peer worktree cleanup did not remove '{}' (branch '{branch}'); retained for inspection.",
+            exec_dir.display()
+        )
+    });
+    Ok((diff.stdout, retain_reason))
+}
+
 #[async_trait]
 impl Tool for SubagentTaskTool {
     fn name(&self) -> &str {
@@ -458,6 +564,14 @@ impl Tool for SubagentTaskTool {
                 "isolate_worktrees": {
                     "type": "boolean",
                     "description": "When true, execution materializes a git worktree of this node's local clone of 'project_slug' instead of an ephemeral sandbox dir."
+                },
+                "base_ref": {
+                    "type": "string",
+                    "description": "Optional git ref to branch the isolated worktree from (defaults to this node's clone HEAD); returned work is diffed against that start commit."
+                },
+                "target_branch": {
+                    "type": "string",
+                    "description": "Caller's target branch for the harvest merge (informational on the executing node)."
                 },
                 "max_turns": {
                     "type": "integer",
@@ -594,6 +708,17 @@ impl Tool for SubagentTaskTool {
             .get("isolate_worktrees")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let base_ref = input
+            .get("base_ref")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+        if let Some(ref r) = base_ref {
+            if !valid_git_ref(r) {
+                return Err(ToolError::Refused(format!(
+                    "invalid 'base_ref' git ref '{r}'"
+                )));
+            }
+        }
 
         // 3. Resolve the ephemeral execution directory under the sandbox base.
         let unique = format!(
@@ -605,6 +730,8 @@ impl Tool for SubagentTaskTool {
                 .as_nanos()
         );
         let mut worktree_branch: Option<String> = None;
+        let mut isolated_repo_root: Option<PathBuf> = None;
+        let mut worktree_base_sha: Option<String> = None;
         let exec_dir = if isolate {
             if project_slug.is_empty() {
                 return Err(ToolError::ExecutionFailed(
@@ -612,10 +739,14 @@ impl Tool for SubagentTaskTool {
                 ));
             }
             let repo_root = self.resolve_local_repo_root(&project_slug).await?;
-            let wt = WorktreeManager::create_worktree(&repo_root, &unique, "remote", None)
+            let wt = WorktreeManager::create_worktree(&repo_root, &unique, "remote", base_ref)
                 .await
                 .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            let sha =
+                read_isolated_worktree_base_sha(&repo_root, &wt.path, &wt.branch_name).await?;
             worktree_branch = Some(wt.branch_name);
+            isolated_repo_root = Some(repo_root);
+            worktree_base_sha = Some(sha);
             wt.path
         } else {
             let dir = context.cwd.join(&unique);
@@ -671,7 +802,37 @@ impl Tool for SubagentTaskTool {
         };
 
         let abort_rx = (*context.abort_signal).clone();
-        let run = self.runner.run(spec, abort_rx).await;
+        let mut run = self.runner.run(spec, abort_rx).await;
+
+        // 4b. #1442: capture uncommitted work deterministically, return a
+        // caller-mergeable patch, and clean up the peer worktree. On any
+        // failure the peer worktree is preserved with an explicit reason.
+        let mut worktree_patch: Option<String> = None;
+        let mut retained_reason: Option<String> = None;
+        if isolate {
+            let branch = worktree_branch.as_deref().unwrap_or("unknown");
+            if matches!(&run, Ok(result) if result.success) {
+                let repo_root = isolated_repo_root.as_deref().unwrap_or(&exec_dir);
+                let base_sha = worktree_base_sha.as_deref().unwrap_or("HEAD");
+                match finalize_isolated_worktree(repo_root, &exec_dir, branch, base_sha, &agent_id)
+                    .await
+                {
+                    Ok((patch, reason)) => {
+                        worktree_patch = Some(patch);
+                        retained_reason = reason;
+                    }
+                    Err(e) => {
+                        retained_reason = Some(e.to_string());
+                        run = Ok(AgentResult::failure(&agent_id, e.to_string()));
+                    }
+                }
+            } else {
+                retained_reason = Some(format!(
+                    "Remote sub-agent run did not succeed; peer worktree preserved at '{}' (branch '{branch}') for inspection.",
+                    exec_dir.display()
+                ));
+            }
+        }
 
         // 5. Report honestly: real spend, real execution dir, real outcome.
         let mut data = serde_json::json!({
@@ -680,6 +841,20 @@ impl Tool for SubagentTaskTool {
         });
         if let Some(ref branch) = worktree_branch {
             data["worktree_branch"] = serde_json::json!(branch);
+        }
+        if isolate {
+            // Empty string = clean worktree with no code changes. Its presence
+            // is part of the wire contract so the caller fails loudly on a
+            // legacy peer that omits it instead of reporting silent success.
+            // Base64 framing keeps the binary diff byte-exact through the
+            // ExtractionGuard / WireScrubber passes (credential-shaped lines in
+            // ordinary code or fixtures would otherwise be redacted into
+            // `[REDACTED_SECRET]`, silently corrupting the applied work).
+            data["worktree_patch"] =
+                serde_json::json!(BASE64.encode(worktree_patch.unwrap_or_default()));
+        }
+        if let Some(reason) = retained_reason {
+            data["worktree_retained_reason"] = serde_json::json!(reason);
         }
         // Echo the caller's explicitly declared deliverable list so the
         // sandbox worker can publish those files into the node's CAS store

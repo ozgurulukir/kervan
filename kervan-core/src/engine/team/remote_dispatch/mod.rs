@@ -15,12 +15,7 @@
 //    forwards a cancellation frame to the executing peer over Stream 0x07, so the
 //    remote agent stops burning tokens instead of running to completion unseen.
 //
-// Submodule layout:
-// - `transport`   — 24E E1 session-riding resolution + probe-gated fallback dial
-// - `attestation` — pinned Ed25519 verifying-key resolution for a target peer
-// - `task`        — task-level pre-flight (dispatcher/gate/key) then delegation
-// - `dispatch`    — the Stream 0x05 round trip: request build, attested response
-// - `cas_return`  — 24E E2 materialization of advertised CAS deliverables
+// Submodules: `transport`, `attestation`, `task`, `dispatch`, `cas_return`, `worktree_return`.
 
 use super::executor::TeamError;
 use crate::engine::team::remote::RemoteNodeCapability;
@@ -39,8 +34,11 @@ mod cas_return_tests;
 mod dispatch;
 mod task;
 mod transport;
+mod worktree_return;
 
 pub use attestation::resolve_peer_verifying_key;
+#[cfg(test)]
+pub(crate) use dispatch::apply_worktree_return;
 pub use dispatch::{execute_remote_subagent, RemoteSubagentDispatch};
 pub(crate) use task::{execute_remote_subagent_task, RemoteSubagentTask};
 pub use transport::{
@@ -54,6 +52,9 @@ pub(crate) type RemoteDispatcherHandle = Arc<dyn RemoteToolDispatcher>;
 /// Prevents unbounded frame expansion over Fleet Mesh Stream 0x05; dispatches exceeding
 /// this threshold fail loudly pre-send rather than delivering a truncated instruction set.
 pub const MAX_REMOTE_PROMPT_BYTES: usize = 1024 * 1024;
+
+/// Shared ceiling for a returned isolated-worktree patch (#1442), below the 16 MiB frame cap.
+pub const MAX_WORKTREE_PATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// Emits the failure-path `dispatch.remote` feed event (24E E1). The 24A completion
 /// emit in [`execute_remote_subagent`] only fires once a response settles; dispatches

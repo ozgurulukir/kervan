@@ -4,6 +4,11 @@ use crate::tools::builtins::FileReadTool;
 use std::sync::Mutex as StdMutex;
 use tempfile::TempDir;
 
+fn decode_patch(data: &Value) -> String {
+    let encoded = data["worktree_patch"].as_str().expect("patch key");
+    String::from_utf8(BASE64.decode(encoded).expect("valid base64 patch")).expect("utf-8 patch")
+}
+
 struct StubRunner {
     seen: StdMutex<Option<SubagentRunSpec>>,
     result: AgentResult,
@@ -159,7 +164,13 @@ async fn test_worktree_isolated_run_uses_local_clone() {
     assert!(seen
         .cwd
         .starts_with(repo_root.join(".kervan").join("worktrees")));
-    assert!(seen.cwd.join(".git").exists(), "worktree is a git checkout");
+    // The worker captures a patch and cleans up the peer worktree after a
+    // successful run (#1442); clean runs return an empty patch contract key.
+    assert_eq!(out.data["worktree_patch"], "");
+    assert!(
+        !seen.cwd.exists(),
+        "peer worktree is cleaned up after successful patch capture"
+    );
 }
 
 #[tokio::test]
@@ -776,5 +787,348 @@ async fn test_remote_run_scopes_file_read_to_exec_dir_on_allow_path() {
     assert!(
         !bodies.contains("TOP-SECRET-OUTSIDE"),
         "outside secret must never reach the model in a scoped remote run"
+    );
+}
+
+// ── #1442: isolated remote worktree return contract ─────────────────────────
+
+/// Runner that performs a scripted filesystem edit inside its execution dir.
+struct EditingRunner {
+    seen: StdMutex<Option<SubagentRunSpec>>,
+    edit: Option<(String, String)>,
+    copy_from: Option<String>,
+    succeed: bool,
+}
+
+#[async_trait]
+impl SubagentRunner for EditingRunner {
+    async fn run(
+        &self,
+        spec: SubagentRunSpec,
+        _abort_rx: watch::Receiver<bool>,
+    ) -> Result<AgentResult, TeamError> {
+        *self.seen.lock().unwrap() = Some(spec.clone());
+        if let Some((ref name, ref body)) = self.edit {
+            std::fs::write(spec.cwd.join(name), body).expect("scripted edit");
+        }
+        if let Some(ref src) = self.copy_from {
+            let body =
+                std::fs::read_to_string(spec.cwd.join(src)).expect("source file in worktree");
+            std::fs::write(spec.cwd.join("copied-base.txt"), body).expect("scripted copy");
+        }
+        if self.succeed {
+            Ok(AgentResult::success(&spec.agent_id, "done".to_string()))
+        } else {
+            Ok(AgentResult::failure(
+                &spec.agent_id,
+                "run failed".to_string(),
+            ))
+        }
+    }
+}
+
+async fn init_slugged_repo(tmp: &TempDir, slug: &str) -> (PathBuf, Arc<ProjectRegistry>) {
+    let repo = tmp.path().join(slug);
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.email=t@local",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "init",
+        ],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .expect("git available");
+        assert!(
+            out.status.success(),
+            "{}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let registry = Arc::new(ProjectRegistry::new_with_path(
+        tmp.path().join("projects.json"),
+    ));
+    registry
+        .register(repo.to_string_lossy().to_string(), slug.to_string())
+        .await
+        .unwrap();
+    (repo, registry)
+}
+
+fn isolated_input(agent_id: &str, slug: &str, extra: Value) -> Value {
+    let mut input = serde_json::json!({
+        "agent_id": agent_id,
+        "prompt": "edit a file",
+        "model": "test-model",
+        "project_slug": slug,
+        "isolate_worktrees": true,
+        "base_ref": "HEAD",
+        "target_branch": "main",
+    });
+    if let Value::Object(map) = extra {
+        for (k, v) in map {
+            input[k] = v;
+        }
+    }
+    input
+}
+
+#[tokio::test]
+async fn isolated_remote_run_commits_uncommitted_work_and_returns_patch() {
+    let tmp = TempDir::new().unwrap();
+    let (repo, registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    let runner = Arc::new(EditingRunner {
+        seen: StdMutex::new(None),
+        edit: Some(("remote-change.txt".into(), "written on peer\n".into())),
+        copy_from: None,
+        succeed: true,
+    });
+    let tool = SubagentTaskTool::with_runner(runner.clone(), Some(registry));
+    let sandbox = TempDir::new().unwrap();
+    let ctx = ToolContext {
+        cwd: sandbox.path().to_path_buf(),
+        ..Default::default()
+    };
+    let out = tool
+        .call(
+            isolated_input("agent-iso", "project-alpha", Value::Null),
+            &ctx,
+            &NoopProgressSender,
+        )
+        .await
+        .unwrap();
+
+    assert!(!out.is_error, "unexpected error: {}", out.data);
+    let patch = decode_patch(&out.data);
+    assert!(patch.contains("remote-change.txt"), "patch: {patch}");
+    assert!(patch.contains("written on peer"), "patch: {patch}");
+    assert!(out.data.get("worktree_retained_reason").is_none());
+    let exec_dir = PathBuf::from(out.data["execution_dir"].as_str().unwrap());
+    assert!(
+        !exec_dir.exists(),
+        "peer worktree cleaned up after patch capture"
+    );
+
+    // The peer's registered clone must not have the agent's branch left behind.
+    let branches = std::process::Command::new("git")
+        .args(["branch", "--list", "kervan/worktree/*"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+}
+
+#[tokio::test]
+async fn isolated_remote_run_honors_base_ref_and_rejects_invalid_ref() {
+    let tmp = TempDir::new().unwrap();
+    let (repo, registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    // Create a dedicated base branch with a marker file.
+    let out = std::process::Command::new("git")
+        .args(["checkout", "-qb", "feature-base"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    std::fs::write(repo.join("base-marker.txt"), "from base\n").unwrap();
+    let out = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@local",
+            "commit",
+            "-qm",
+            "base",
+        ])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let runner = Arc::new(EditingRunner {
+        seen: StdMutex::new(None),
+        edit: None,
+        copy_from: Some("base-marker.txt".into()),
+        succeed: true,
+    });
+    let tool = SubagentTaskTool::with_runner(runner.clone(), Some(registry));
+    let sandbox = TempDir::new().unwrap();
+    let ctx = ToolContext {
+        cwd: sandbox.path().to_path_buf(),
+        ..Default::default()
+    };
+    let out = tool
+        .call(
+            isolated_input(
+                "agent-base",
+                "project-alpha",
+                serde_json::json!({"base_ref": "feature-base"}),
+            ),
+            &ctx,
+            &NoopProgressSender,
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "unexpected error: {}", out.data);
+    let patch = decode_patch(&out.data);
+    assert!(
+        patch.contains("from base"),
+        "worktree must branch from base_ref so base-marker.txt is present: {patch}"
+    );
+    let _ = runner;
+
+    let err = tool
+        .call(
+            isolated_input(
+                "agent-bad",
+                "project-alpha",
+                serde_json::json!({"base_ref": "--exec"}),
+            ),
+            &ctx,
+            &NoopProgressSender,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid 'base_ref'"));
+}
+
+#[tokio::test]
+async fn isolated_remote_run_with_stale_base_ref_fails_loudly() {
+    let tmp = TempDir::new().unwrap();
+    let (_repo, registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    let tool = SubagentTaskTool::with_runner(
+        Arc::new(EditingRunner {
+            seen: StdMutex::new(None),
+            edit: None,
+            copy_from: None,
+            succeed: true,
+        }),
+        Some(registry),
+    );
+    let sandbox = TempDir::new().unwrap();
+    let ctx = ToolContext {
+        cwd: sandbox.path().to_path_buf(),
+        ..Default::default()
+    };
+    let err = tool
+        .call(
+            isolated_input(
+                "agent-stale",
+                "project-alpha",
+                serde_json::json!({"base_ref": "missing-ref"}),
+            ),
+            &ctx,
+            &NoopProgressSender,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Failed to create worktree"));
+}
+
+#[tokio::test]
+async fn read_isolated_worktree_base_sha_cleans_up_on_failure() {
+    let tmp = TempDir::new().unwrap();
+    let (repo, _registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    let branch = "kervan/worktree/remote-head-probe";
+    let outside = tmp.path().join("outside-wt");
+    let add = std::process::Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            &outside.to_string_lossy(),
+        ])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    // Point the worktree's HEAD at a missing ref so `git rev-parse HEAD`
+    // fails while the worktree stays removable, exercising the #1442 review
+    // M2 cleanup path.
+    let wt_name = outside.file_name().unwrap().to_string_lossy();
+    std::fs::write(
+        repo.join(".git")
+            .join("worktrees")
+            .join(wt_name.as_ref())
+            .join("HEAD"),
+        "ref: refs/heads/no-such-branch\n",
+    )
+    .unwrap();
+    let err = read_isolated_worktree_base_sha(&repo, &outside, branch)
+        .await
+        .expect_err("rev-parse on detached worktree must fail");
+    assert!(err
+        .to_string()
+        .contains("Failed to read isolated worktree HEAD"));
+    let branches = std::process::Command::new("git")
+        .args(["branch", "--list", branch])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+        "worktree branch must be cleaned up on HEAD probe failure"
+    );
+    assert!(!outside.exists(), "worktree directory must be cleaned up");
+}
+
+#[tokio::test]
+async fn isolated_remote_run_failure_preserves_worktree_with_reason() {
+    let tmp = TempDir::new().unwrap();
+    let (_repo, registry) = init_slugged_repo(&tmp, "project-alpha").await;
+    let tool = SubagentTaskTool::with_runner(
+        Arc::new(EditingRunner {
+            seen: StdMutex::new(None),
+            edit: Some(("partial.txt".into(), "uncommitted work\n".into())),
+            copy_from: None,
+            succeed: false,
+        }),
+        Some(registry),
+    );
+    let sandbox = TempDir::new().unwrap();
+    let ctx = ToolContext {
+        cwd: sandbox.path().to_path_buf(),
+        ..Default::default()
+    };
+    let out = tool
+        .call(
+            isolated_input("agent-fail", "project-alpha", Value::Null),
+            &ctx,
+            &NoopProgressSender,
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error);
+    assert_eq!(out.data["worktree_patch"], "");
+    let reason = out.data["worktree_retained_reason"]
+        .as_str()
+        .expect("reason");
+    assert!(reason.contains("preserved"), "reason: {reason}");
+    let exec_dir = PathBuf::from(out.data["execution_dir"].as_str().unwrap());
+    assert!(
+        exec_dir.join("partial.txt").exists(),
+        "uncommitted work retained"
     );
 }
