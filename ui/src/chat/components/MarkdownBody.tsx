@@ -48,7 +48,12 @@ function StreamingMarkdownBody(props: { text: string; class?: string }) {
           prev.settled.length,
           prev.settled.length + rel,
         );
-        const nodes = htmlToNodes(renderMarkdown(delta, { plain: true }));
+        // Earlier definitions must win over redefinitions in this delta, as in
+        // a full-document parse.
+        const source = prev.definitions
+          ? prev.definitions + "\n\n" + delta
+          : delta;
+        const nodes = htmlToNodes(renderMarkdown(source, { plain: true }));
         const settled = prev.settled + delta;
         const defs = collectDefinitions(delta);
         const definitions = defs

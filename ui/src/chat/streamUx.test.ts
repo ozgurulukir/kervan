@@ -55,15 +55,20 @@ describe("streamUx", () => {
     );
   });
 
-  it("treats a same-line closed fence as inline code rather than an opener", () => {
+  it("treats a same-line closed backtick fence as inline code", () => {
     expect(findSettleIndex("```code```\n\nAfter")).toBe(
       "```code```\n\n".length,
     );
-    expect(findSettleIndex("~~~code~~~\n\nAfter")).toBe(
-      "~~~code~~~\n\n".length,
+    expect(findSettleIndex("````code````\n\nAfter")).toBe(
+      "````code````\n\n".length,
     );
     expect(findSettleIndex("```code```")).toBe(0);
     expect(findSettleIndex("```js\nx\n``` trailing\n\nafter")).toBe(0);
+    // Marked allows tildes in a tilde fence's info string, so these open fences.
+    expect(findSettleIndex("~~~code~~~\n\nAfter")).toBe(0);
+    expect(findSettleIndex("~~~~code~~~~\n\nAfter")).toBe(0);
+    const closed = "~~~~code~~~~\n\nAfter\n~~~~\n\nTail";
+    expect(findSettleIndex(closed)).toBe(closed.indexOf("Tail"));
   });
 
   it("holds back boundaries with unresolved reference definitions", () => {
@@ -87,6 +92,21 @@ describe("streamUx", () => {
         "[r]: https://e.com\n\n```\n[fake]: https://bad.com\n```\n\n[^1]: note",
       ),
     ).toBe("[r]: https://e.com\n[^1]: note");
+    expect(
+      collectDefinitions(
+        '[foo]: bar baz\n\n\t[r]: https://tab.com\n\n[r]: <https://e.com> "title"\n\n[r]: https://e.com trailing\n\n~~~~\n[fake]: https://bad.com\n~~~~',
+      ),
+    ).toBe('[r]: <https://e.com> "title"');
+  });
+
+  it("does not treat GFM task checkboxes as unresolved reference usages", () => {
+    const doc = "- [x] done\n\n- [ ] todo\n\nAfter";
+    expect(findSafeSettleIndex(doc)).toBe(
+      "- [x] done\n\n- [ ] todo\n\n".length,
+    );
+    expect(findSafeSettleIndex("1. [X] done\n\n2. [ ] todo\n\nAfter")).toBe(
+      "1. [X] done\n\n2. [ ] todo\n\n".length,
+    );
   });
 
   it("holds back blank lines inside loose lists and indented code", () => {

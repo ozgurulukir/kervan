@@ -330,6 +330,71 @@ describe("MarkdownBody incremental streaming", () => {
     }
   });
 
+  it("does not duplicate non-definition bracket lines in the tail", () => {
+    const cases = [
+      "[foo]: bar baz\n\nTail",
+      "\t[r]: https://e.com\n\nTail",
+      "[r]: https://e.com trailing\n\nTail",
+    ];
+    for (const doc of cases) {
+      const view = mountStreaming(doc);
+      try {
+        expect(view.host.querySelector(".msg-body")?.innerHTML).toBe(
+          markdown.renderMarkdown(doc, { plain: true }),
+        );
+      } finally {
+        view.cleanup();
+      }
+    }
+  });
+
+  it("keeps the first definition authoritative across settled chunks", () => {
+    const first = "[r]: https://first.com\n\nPara.\n\n";
+    const second = first + "[r]: https://second.com\n\nSee [x][r].\n\nAfter";
+    const view = mountStreaming(first);
+    try {
+      view.setText(second);
+      expect(view.host.querySelector("a")?.getAttribute("href")).toBe(
+        "https://first.com",
+      );
+      expect(view.host.innerHTML).toContain(
+        markdown.renderMarkdown(second, { plain: true }),
+      );
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("settles GFM task lists incrementally without disabling settling", () => {
+    const spy = vi.spyOn(markdown, "renderMarkdown");
+    const view = mountStreaming("- [x] done\n\n- [ ] todo\n\nAfter");
+    try {
+      expect(spy.mock.calls).toEqual([
+        ["- [x] done\n\n- [ ] todo\n\n", { plain: true }],
+        ["After", { plain: true }],
+      ]);
+      const container = view.host.querySelector(".msg-body");
+      expect(container?.querySelectorAll(":scope > ul")).toHaveLength(1);
+      expect(
+        container?.querySelectorAll('input[type="checkbox"]'),
+      ).toHaveLength(2);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps four-tilde same-line fences open like the full parse", () => {
+    const doc = "~~~~code~~~~\n\n[r]: https://bad.com\n\nAfter";
+    const view = mountStreaming(doc);
+    try {
+      expect(view.host.querySelector(".msg-body")?.innerHTML).toBe(
+        markdown.renderMarkdown(doc, { plain: true }),
+      );
+    } finally {
+      view.cleanup();
+    }
+  });
+
   it("keeps hostile HTML sanitized across settled chunks and tail", () => {
     const view = mountStreaming(
       '<img src=x onerror="window.__pwned=1">\n\n<script>window.__pwned=2</script>',

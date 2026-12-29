@@ -1,4 +1,6 @@
 /** Stream-UX pure helpers migrated from `stream-ux.js` (#1237). */
+import { marked } from "marked";
+
 export const STREAM_STICK_THRESHOLD_PX = 96;
 
 export interface ScrollMetrics {
@@ -76,21 +78,45 @@ interface SettleCandidate {
 const REF_DEFINITION = /^[ \t]{0,3}\[([^\]]+)\]:[ \t]*\S+/;
 const FULL_REF = /\[[^\]\n]*\]\[([^\]\n]*)\]/g;
 const SHORTCUT_REF = /\[([^\]\n]+)\]/g;
+const TASK_CHECKBOX =
+  /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[[ xX]\](?=[ \t]+\S)/;
+const FENCE_OPEN = /^(`{3,}|~{3,})([^\n]*)$/;
+const FENCE_CLOSE = /^([`~]+)[ \t\r]*$/;
 
 function normalizeLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-function fenceOpener(body: string): string | null {
-  const marker = body.startsWith("```")
-    ? "```"
-    : body.startsWith("~~~")
-      ? "~~~"
+/** Normalized label when `line` is a link reference definition per marked. */
+function referenceDefinitionLabel(line: string): string | null {
+  if (!REF_DEFINITION.test(line)) return null;
+  try {
+    const tokens = marked.lexer(line, { gfm: true });
+    const first = tokens[0];
+    return tokens.length === 1 && first?.type === "def"
+      ? normalizeLabel(first.tag ?? "")
       : null;
+  } catch {
+    return null;
+  }
+}
+
+function fenceOpener(body: string): string | null {
+  const match = body.match(FENCE_OPEN);
+  const marker = match?.[1];
   if (!marker) return null;
-  const rest = body.slice(3);
-  // A same-line closing marker means inline code, not a fence opener.
-  return rest.trim() !== "" && rest.includes(marker) ? null : marker;
+  // Backtick fences cannot contain backticks in the info string (same-line
+  // closing marker = inline code); tilde fences can, so they stay open.
+  return marker.startsWith("`") && (match?.[2] ?? "").includes("`")
+    ? null
+    : marker;
+}
+
+function closesFence(body: string, marker: string): boolean {
+  const run = body.match(FENCE_CLOSE)?.[1];
+  return (
+    run !== undefined && run[0] === marker[0] && run.length >= marker.length
+  );
 }
 
 function scanSettleCandidates(text: string): SettleCandidate[] {
@@ -130,11 +156,7 @@ function scanSettleCandidates(text: string): SettleCandidate[] {
         blankEnd = -1;
       }
       if (fence) {
-        if (
-          lead <= 3 &&
-          body.startsWith(fence) &&
-          body.slice(3).trim() === ""
-        ) {
+        if (lead <= 3 && closesFence(body, fence)) {
           fence = null;
         }
       } else if (
@@ -143,13 +165,15 @@ function scanSettleCandidates(text: string): SettleCandidate[] {
       ) {
         fence = fenceOpener(body);
       } else {
-        const def = line.match(REF_DEFINITION);
-        if (def) {
-          const key = normalizeLabel(def[1] ?? "");
+        const key = referenceDefinitionLabel(line);
+        if (key !== null) {
           defined.add(key);
           pending.delete(key);
         } else {
-          const clean = line.replace(/`[^`\n]*`/g, "");
+          // GFM task checkboxes are parsed as inputs, never as reference links.
+          const clean = line
+            .replace(/`[^`\n]*`/g, "")
+            .replace(TASK_CHECKBOX, "$1   ");
           const rest = clean.replace(FULL_REF, (match, refLabel: string) => {
             const label = refLabel || match.slice(1, match.indexOf("]"));
             registerUsage(normalizeLabel(label));
@@ -180,7 +204,7 @@ export function collectDefinitions(text: string): string {
     const lead = line.length - line.trimStart().length;
     const body = line.slice(lead);
     if (fence) {
-      if (lead <= 3 && body.startsWith(fence) && body.slice(3).trim() === "") {
+      if (lead <= 3 && closesFence(body, fence)) {
         fence = null;
       }
       continue;
@@ -189,7 +213,7 @@ export function collectDefinitions(text: string): string {
       fence = fenceOpener(body);
       continue;
     }
-    if (REF_DEFINITION.test(line)) lines.push(line);
+    if (referenceDefinitionLabel(line) !== null) lines.push(line);
   }
   return lines.join("\n");
 }
