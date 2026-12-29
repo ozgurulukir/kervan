@@ -75,8 +75,8 @@ export function lazyMermaid(loader: MermaidLoader): MermaidLoader {
 }
 
 /**
- * Default loader: vendored DOMPurify and mermaid via the CSP-safe
- * vendor loader. DOMPurify is loaded first so the fail-closed global
+ * Default loader: vendored DOMPurify and mermaid via the shared CSP-safe
+ * vendor loader. Both settle before rendering so the fail-closed global
  * sanitizer is present even when boot's critical load has not finished
  * (or failed) — no unsanitized SVG is ever injected.
  */

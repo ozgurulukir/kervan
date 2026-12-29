@@ -2,10 +2,12 @@ import { expect, test } from "@playwright/test";
 
 /**
  * Production-bundle regression (#1432): the real vendored mermaid and
- * DOMPurify scripts must load under `script-src 'self'` and render a
- * sanitized diagram for both Causal and Team DAG views. A fake
- * same-origin `/ws` socket stands in for the daemon so no live daemon
- * or real state store is touched.
+ * DOMPurify scripts from `dist/` must render a sanitized diagram for
+ * both Causal and Team DAG views. `vite preview` serves the static tree
+ * without CSP headers; same-origin `script-src 'self'` conformance is
+ * covered by `check-csp.mjs` and `kervan-web/src/security_headers.rs`.
+ * A fake same-origin `/ws` socket stands in for the daemon so no live
+ * daemon or real state store is touched.
  */
 test("Graph & DAG renders sanitized SVG from the built bundle", async ({
   page,

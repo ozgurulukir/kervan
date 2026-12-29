@@ -160,5 +160,11 @@ export function defaultVendorLoader(): VendorLoader {
 export function bootVendorBundles(
   loader: VendorLoader = defaultVendorLoader(),
 ): Promise<void> {
-  return loader.loadCritical().catch(() => undefined);
+  return loader.loadCritical().catch((error: unknown) => {
+    // The shell stays up; the graph path retries the failed bundle on demand.
+    console.warn(
+      "Critical vendor bundle load failed; retrying on demand.",
+      error,
+    );
+  });
 }
