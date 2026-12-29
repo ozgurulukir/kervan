@@ -93,7 +93,9 @@ pub async fn execute_remote_subagent(
 
     let start_time = std::time::Instant::now();
     let call_id = format!("subagent-{}-{}", agent.id, uuid::Uuid::new_v4());
-    let caller_urn = "urn:kervan:node:local".to_string();
+    // Stamp the dispatching node's real authenticated URN so the executing
+    // peer can corroborate it against its pinned Noise peer record (#1393).
+    let caller_urn = dispatcher.local_node_urn();
 
     let extraction_guard = ExtractionGuard::new();
     let scrubbed_prompt = extraction_guard.scrub_text(prompt);
@@ -373,6 +375,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RemoteToolDispatcher for SignedUsageDispatcher {
+        fn local_node_urn(&self) -> String {
+            "urn:kervan:node:dispatch-origin".to_string()
+        }
+
         async fn dispatch(
             &self,
             _target_node_urn: &str,
@@ -453,6 +459,10 @@ mod tests {
 
         #[async_trait::async_trait]
         impl RemoteToolDispatcher for CapturingDispatcher {
+            fn local_node_urn(&self) -> String {
+                "urn:kervan:node:dispatch-origin".to_string()
+            }
+
             async fn dispatch(
                 &self,
                 _target_node_urn: &str,
@@ -599,6 +609,10 @@ mod tests {
 
         #[async_trait::async_trait]
         impl RemoteToolDispatcher for CapturingDispatcher {
+            fn local_node_urn(&self) -> String {
+                "urn:kervan:node:dispatch-origin".to_string()
+            }
+
             async fn dispatch(
                 &self,
                 _target_node_urn: &str,
@@ -739,5 +753,92 @@ mod tests {
         .expect("dropped abort sender must not spuriously abort");
         assert!(res.success);
         assert_eq!(res.text.as_deref(), Some("healthy ok"));
+    }
+
+    /// Captures the full outbound request to assert the stamped origin URN.
+    struct OriginCapturingDispatcher {
+        worker_identity: NodeIdentity,
+        local_urn: String,
+        captured: std::sync::Mutex<Option<MetaToolRpcRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for OriginCapturingDispatcher {
+        fn local_node_urn(&self) -> String {
+            self.local_urn.clone()
+        }
+
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            *self.captured.lock().expect("capture lock") = Some(request.clone());
+            let result = ToolResult {
+                data: serde_json::json!({ "output": "ok" }),
+                is_error: false,
+            };
+            let payload = serde_json::to_vec(&result).unwrap();
+            let attestation =
+                ToolAttestationEnvelope::sign(&request.call_id, &self.worker_identity, &payload)
+                    .unwrap();
+            Ok(MetaToolRpcResponse {
+                call_id: request.call_id,
+                result,
+                attestation,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_stamps_dispatcher_origin_urn() {
+        let worker_identity = NodeIdentity::generate(Some("worker-node".to_string()));
+        let verifying_key = worker_identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&worker_identity);
+        let local_urn = NodeIdentity::generate(Some("dispatch-origin".to_string())).node_urn;
+        let dispatcher = Arc::new(OriginCapturingDispatcher {
+            worker_identity,
+            local_urn: local_urn.clone(),
+            captured: std::sync::Mutex::new(None),
+        });
+        let agent = SubAgent::new("a-origin", "origin stamp");
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+
+        let res = execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher: dispatcher.clone(),
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            deliverables: Vec::new(),
+            catalog: None,
+            abort_rx,
+        })
+        .await
+        .expect("dispatch succeeds");
+        assert!(res.success);
+        drop(abort_tx);
+
+        let captured = dispatcher
+            .captured
+            .lock()
+            .expect("capture lock")
+            .as_ref()
+            .expect("request captured")
+            .clone();
+        assert_eq!(
+            captured.caller_node_urn, local_urn,
+            "team dispatch must stamp the real originating URN (#1393)"
+        );
+        assert_ne!(captured.caller_node_urn, "urn:kervan:node:local");
     }
 }

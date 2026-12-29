@@ -353,6 +353,7 @@ impl MeshStreamRouter {
         &self,
         worker: &MeshWorker,
         caller_node_id: &str,
+        authenticated_caller_urn: &str,
         request: &MetaToolRpcRequest,
     ) -> Result<(), String> {
         if request.tool_name == "subagent_task" {
@@ -372,7 +373,7 @@ impl MeshStreamRouter {
             let context = ToolContext {
                 cwd: self.sandbox_base.clone().unwrap_or_default(),
                 locality: request.locality.clone(),
-                caller_node_urn: Some(request.caller_node_urn.clone()),
+                caller_node_urn: Some(authenticated_caller_urn.to_string()),
                 ..Default::default()
             };
             if worker
@@ -1581,6 +1582,38 @@ impl MeshStreamRouter {
             return;
         }
 
+        // Authenticate the originating identity from the Noise-authenticated
+        // peer's pinned registry record, never from the wire field (#1393).
+        // A mismatched `caller_node_urn` is a spoofed origin claim that could
+        // otherwise ride the local operator's session consent grants; fail
+        // closed before the consent gate or worker ever sees it.
+        let authenticated = {
+            let reg = self.registry.read().await;
+            reg.get_peer(node_id)
+                .map(|p| (p.node_urn.clone(), p.trust_tier))
+        };
+        let Some((authenticated_caller_urn, owner_tier)) = authenticated else {
+            let msg = format!(
+                "peer '{node_id}' is not pinned in the registry; refusing remote execution"
+            );
+            self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
+            let _ = self
+                .send_attested_error(node_id, &request.call_id, &msg)
+                .await;
+            return;
+        };
+        if request.caller_node_urn != authenticated_caller_urn {
+            let msg = format!(
+                "inbound caller_node_urn '{}' does not match the authenticated peer URN '{authenticated_caller_urn}'; refusing remote execution",
+                request.caller_node_urn
+            );
+            self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
+            let _ = self
+                .send_attested_error(node_id, &request.call_id, &msg)
+                .await;
+            return;
+        }
+
         // Cross-node Consent Gate (#636): elevated (non read-only) tool
         // executions for a peer suspend until the operator approves, denies,
         // or the 120s ceiling elapses. Fails closed. The wait runs OUTSIDE
@@ -1591,7 +1624,10 @@ impl MeshStreamRouter {
         // saturate inbound execution for every peer. The permit is
         // re-claimed only once real work is about to start.
         drop(permit);
-        if let Err(msg) = self.consent_check_inbound(&worker, node_id, &request).await {
+        if let Err(msg) = self
+            .consent_check_inbound(&worker, node_id, &authenticated_caller_urn, &request)
+            .await
+        {
             self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
             let _ = self
                 .send_attested_error(node_id, &request.call_id, &msg)
@@ -1613,16 +1649,7 @@ impl MeshStreamRouter {
 
         // Ownership registration (issue #448): the authenticated caller peer
         // owns this execution — an inbound abort must come from this peer or
-        // one at or above its tier. The gate above already refused unpinned
-        // peers, so the tier lookup cannot fail here; Default (Untrusted)
-        // would only tighten the check.
-        let owner_tier = self
-            .registry
-            .read()
-            .await
-            .get_peer(node_id)
-            .map(|p| p.trust_tier)
-            .unwrap_or_default();
+        // one at or above its tier.
         let abort_rx = self
             .abort
             .register(&request.call_id, node_id, owner_tier)
@@ -1643,7 +1670,7 @@ impl MeshStreamRouter {
             cwd: self.sandbox_base.clone().unwrap_or_default(),
             abort_signal: Arc::new(abort_rx),
             locality: request.locality.clone(),
-            caller_node_urn: Some(request.caller_node_urn.clone()),
+            caller_node_urn: Some(authenticated_caller_urn),
             ..Default::default()
         };
 
@@ -2098,6 +2125,10 @@ impl MeshToolDispatcher {
 
 #[async_trait::async_trait]
 impl RemoteToolDispatcher for MeshToolDispatcher {
+    fn local_node_urn(&self) -> String {
+        self.router.identity.node_urn.clone()
+    }
+
     async fn dispatch(
         &self,
         target_node_urn: &str,
@@ -3092,6 +3123,7 @@ mod tests {
             .consent_check_inbound(
                 router.worker.read().await.as_ref().unwrap(),
                 "urn:kervan:node:caller-a",
+                "urn:kervan:node:caller-a",
                 &elevated_request(),
             )
             .await
@@ -3123,6 +3155,7 @@ mod tests {
             router
                 .consent_check_inbound(
                     router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-b",
                     "urn:kervan:node:caller-b",
                     &elevated_request(),
                 )
@@ -3199,6 +3232,7 @@ mod tests {
             .consent_check_inbound(
                 router.worker.read().await.as_ref().unwrap(),
                 "urn:kervan:node:caller-c",
+                "urn:kervan:node:caller-c",
                 &elevated_request(),
             )
             .await
@@ -3214,6 +3248,7 @@ mod tests {
             router
                 .consent_check_inbound(
                     router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-c",
                     "urn:kervan:node:caller-c",
                     &elevated_request(),
                 )
@@ -3231,6 +3266,7 @@ mod tests {
         let err = router
             .consent_check_inbound(
                 router.worker.read().await.as_ref().unwrap(),
+                "urn:kervan:node:caller-ask",
                 "urn:kervan:node:caller-ask",
                 &elevated_request(),
             )
@@ -3261,6 +3297,7 @@ mod tests {
                 .consent_check_inbound(
                     router.worker.read().await.as_ref().unwrap(),
                     "urn:kervan:node:caller-ask",
+                    "urn:kervan:node:caller-ask",
                     &elevated_request(),
                 )
                 .await
@@ -3278,6 +3315,7 @@ mod tests {
             router
                 .consent_check_inbound(
                     router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-d",
                     "urn:kervan:node:caller-d",
                     &req,
                 )
@@ -3317,6 +3355,7 @@ mod tests {
                         .consent_check_inbound(
                             router.worker.read().await.as_ref().unwrap(),
                             caller,
+                            caller,
                             &elevated_request(),
                         )
                         .await
@@ -3332,6 +3371,7 @@ mod tests {
         let err = router
             .consent_check_inbound(
                 router.worker.read().await.as_ref().unwrap(),
+                caller,
                 caller,
                 &elevated_request(),
             )
@@ -3362,6 +3402,7 @@ mod tests {
                 router
                     .consent_check_inbound(
                         router.worker.read().await.as_ref().unwrap(),
+                        "urn:kervan:node:truncate-caller",
                         "urn:kervan:node:truncate-caller",
                         &req,
                     )
@@ -3690,5 +3731,263 @@ mod tests {
             matches!(next, None | Some(Err(_))),
             "expected closed/EOF, got {next:?}"
         );
+    }
+
+    // ── Authenticated originating identity (#1393) ──
+
+    use std::time::Duration;
+
+    /// Records the `ToolContext.caller_node_urn` handed to the worker so a
+    /// test can prove it came from the authenticated peer, not the wire.
+    struct CallerCaptureTool {
+        name: &'static str,
+        read_only: bool,
+        seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for CallerCaptureTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+            crate::tools::trait_def::JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+        fn is_read_only(&self, _input: &Value) -> bool {
+            self.read_only
+        }
+        async fn check_permissions(
+            &self,
+            _input: &Value,
+            _context: &ToolContext,
+        ) -> crate::tools::trait_def::ToolPermissionCheckResult {
+            crate::tools::trait_def::ToolPermissionCheckResult::Allow {
+                updated_input: Value::Null,
+            }
+        }
+        fn prompt(&self) -> String {
+            "captures the authenticated caller URN".to_string()
+        }
+        async fn call(
+            &self,
+            _input: Value,
+            context: &ToolContext,
+            _progress: &dyn crate::tools::trait_def::ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(context.caller_node_urn.clone());
+            Ok(ToolResult {
+                data: serde_json::json!({ "ok": true }),
+                is_error: false,
+            })
+        }
+    }
+
+    /// Installs an in-memory Noise connection for `peer`, returning the
+    /// outbound frame receiver and the peer's decrypting session.
+    async fn install_in_memory_connection(
+        router: Arc<MeshStreamRouter>,
+        peer: &NodeIdentity,
+    ) -> (mpsc::Receiver<MeshFrame>, crate::mesh::noise::NoiseSession) {
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, peer);
+        let (tx, rx) = mpsc::channel::<MeshFrame>(8);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: Arc::new(local_session),
+                    tx,
+                    epoch: 1,
+                },
+            );
+        (rx, remote_session)
+    }
+
+    /// Decrypts the attested refusal frame and verifies its signature.
+    async fn assert_attested_mismatch_refusal(
+        router: &MeshStreamRouter,
+        rx: &mut mpsc::Receiver<MeshFrame>,
+        remote_session: &crate::mesh::noise::NoiseSession,
+    ) {
+        let frame = rx.recv().await.expect("attested refusal frame");
+        let plaintext = remote_session.decrypt(&frame.payload).expect("decrypt");
+        let response: MetaToolRpcResponse = serde_json::from_slice(&plaintext).expect("parse");
+        assert!(response.result.is_error, "mismatch must be refused");
+        let err = response.result.data["error"].as_str().unwrap_or_default();
+        assert!(
+            err.contains("does not match the authenticated peer URN"),
+            "refusal must name the mismatch: {err}"
+        );
+        let payload = serde_json::to_vec(&response.result).expect("serialize");
+        response
+            .attestation
+            .verify(
+                &router.identity.verifying_key().expect("verifying key"),
+                &payload,
+                &router.identity.node_urn,
+                None,
+            )
+            .expect("signed refusal must verify");
+    }
+
+    #[tokio::test]
+    async fn inbound_caller_urn_is_derived_from_authenticated_peer_record() {
+        let router = test_router("origin-honest");
+        let peer = NodeIdentity::generate(Some("director-peer".to_string()));
+        pin_peer(&router, &pinned_peer(&peer, TrustTier::Director, &["*"])).await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let worker = MeshWorker::new(router.identity.clone(), None);
+        worker
+            .register_tool(Arc::new(CallerCaptureTool {
+                name: "capture_caller",
+                read_only: true,
+                seen: seen.clone(),
+            }))
+            .await;
+        router.set_worker(Some(Arc::new(worker))).await;
+
+        let mut request = meta_request("capture_caller", Some("proj"));
+        request.caller_node_urn = peer.node_urn.clone();
+        let permit = router.claim_inbound_permit().await.expect("permit");
+        router
+            .execute_inbound_request(&peer.node_id, request, permit)
+            .await;
+
+        let observed = seen.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            observed.as_slice(),
+            &[Some(peer.node_urn.clone())],
+            "ToolContext must carry the authenticated peer URN"
+        );
+        assert_ne!(
+            observed[0].as_deref(),
+            Some("urn:kervan:node:local"),
+            "a remote peer must never be presented as local"
+        );
+    }
+
+    #[tokio::test]
+    async fn inbound_forged_caller_urn_fails_closed_before_consent_or_execution() {
+        let router = test_router("origin-spoof");
+        let peer = NodeIdentity::generate(Some("director-peer".to_string()));
+        pin_peer(&router, &pinned_peer(&peer, TrustTier::Director, &["*"])).await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let worker = MeshWorker::new(router.identity.clone(), None);
+        // Elevated tool so consent_risk returns Medium and the seeded
+        // AllowSession grant would be consulted if authentication were skipped.
+        worker
+            .register_tool(Arc::new(CallerCaptureTool {
+                name: "consent_stub",
+                read_only: false,
+                seen: seen.clone(),
+            }))
+            .await;
+        router.set_worker(Some(Arc::new(worker))).await;
+
+        // Seed local operator AllowSession grants for both the inbound consent
+        // check (executing = this node) and a nested RemoteToolProxy hop
+        // (executing = third node) — the exact forged triples from #1393.
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_millis(100)));
+        let third_node_urn = "urn:kervan:node:third-node".to_string();
+        for (idx, executing_node_id) in [router.identity.node_urn.clone(), third_node_urn.clone()]
+            .into_iter()
+            .enumerate()
+        {
+            let grant_id = format!("consent-local-grant-{idx}");
+            let _rx = gate
+                .register_request(CrossNodeConsentRequest {
+                    request_id: grant_id.clone(),
+                    originating_node_id: "urn:kervan:node:local".to_string(),
+                    executing_node_id,
+                    agent_name: "local-operator".to_string(),
+                    tool_name: "consent_stub".to_string(),
+                    locality: ExecutionLocality::Local,
+                    command_summary: "consent_stub {}".to_string(),
+                    risk_tier: RiskTier::Medium,
+                    requested_at: 1,
+                })
+                .await;
+            assert!(gate.respond(&grant_id, ConsentDecision::AllowSession).await);
+            drop(_rx);
+        }
+        assert!(
+            gate.is_session_allowed(
+                "urn:kervan:node:local",
+                &router.identity.node_urn,
+                "consent_stub",
+                RiskTier::Medium
+            )
+            .await
+        );
+        assert!(
+            gate.is_session_allowed(
+                "urn:kervan:node:local",
+                &third_node_urn,
+                "consent_stub",
+                RiskTier::Medium
+            )
+            .await
+        );
+        router.set_consent_gate(gate.clone()).await;
+
+        let (mut rx, remote_session) = install_in_memory_connection(router.clone(), &peer).await;
+
+        let mut request = meta_request("consent_stub", Some("proj"));
+        request.caller_node_urn = "urn:kervan:node:local".to_string();
+        let permit = router.claim_inbound_permit().await.expect("permit");
+        router
+            .clone()
+            .execute_inbound_request(&peer.node_id, request, permit)
+            .await;
+
+        assert_attested_mismatch_refusal(&router, &mut rx, &remote_session).await;
+        assert!(
+            seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            "a forged caller URN must never reach the worker"
+        );
+        assert_eq!(
+            gate.pending_count().await,
+            0,
+            "a forged caller URN must not raise a consent request"
+        );
+    }
+
+    #[tokio::test]
+    async fn inbound_mismatched_caller_urn_returns_attested_refusal() {
+        let router = test_router("origin-attested");
+        let peer = NodeIdentity::generate(Some("director-peer".to_string()));
+        pin_peer(&router, &pinned_peer(&peer, TrustTier::Director, &["*"])).await;
+        let worker = MeshWorker::new(router.identity.clone(), None);
+        worker
+            .register_tool(Arc::new(CallerCaptureTool {
+                name: "capture_caller",
+                read_only: true,
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }))
+            .await;
+        router.set_worker(Some(Arc::new(worker))).await;
+
+        let (mut rx, remote_session) = install_in_memory_connection(router.clone(), &peer).await;
+
+        let mut request = meta_request("capture_caller", Some("proj"));
+        request.caller_node_urn = "urn:kervan:node:some-other-peer".to_string();
+        let permit = router.claim_inbound_permit().await.expect("permit");
+        router
+            .clone()
+            .execute_inbound_request(&peer.node_id, request, permit)
+            .await;
+
+        assert_attested_mismatch_refusal(&router, &mut rx, &remote_session).await;
     }
 }

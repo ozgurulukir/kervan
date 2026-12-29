@@ -41,6 +41,12 @@ pub struct MetaToolRpcResponse {
 /// Transport abstraction for dispatching meta-tool RPC requests to remote nodes.
 #[async_trait]
 pub trait RemoteToolDispatcher: Send + Sync {
+    /// URN of the node whose authenticated Noise session carries these
+    /// dispatches. Stamped as `caller_node_urn` on outbound requests so the
+    /// receiving node can corroborate it against its pinned peer record
+    /// (#1393); never a hardcoded "local" placeholder.
+    fn local_node_urn(&self) -> String;
+
     async fn dispatch(
         &self,
         target_node_urn: &str,
@@ -171,16 +177,19 @@ impl Tool for RemoteToolProxy {
         context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        // 1. Consent Gate check for cross-node actions (#523)
+        // 1. Consent Gate check for cross-node actions (#523). The originating
+        // identity is the authenticated caller from ToolContext (derived by the
+        // inbound router), or this node's own URN for locally started work —
+        // never an unauthenticated "local" placeholder (#1393).
         if let Some(ref gate) = self.consent_gate {
             let cmd_summary = format!("{}({})", self.tool_name, input);
             let calling_urn = context
                 .caller_node_urn
-                .as_deref()
-                .unwrap_or("urn:kervan:node:local");
+                .clone()
+                .unwrap_or_else(|| self.dispatcher.local_node_urn());
 
             gate.check_or_request_consent(
-                calling_urn,
+                &calling_urn,
                 &self.remote_node_urn,
                 "agent",
                 &self.tool_name,
@@ -214,14 +223,14 @@ impl Tool for RemoteToolProxy {
 
         // 3. Build RPC Request
         let call_id = format!("call-{}", uuid::Uuid::new_v4());
+        // The receiving node authenticates us by our Noise session, so the
+        // wire URN must be THIS node's identity — not an upstream caller's
+        // claimed identity (#1393).
         let request = MetaToolRpcRequest {
             call_id: call_id.clone(),
             tool_name: self.tool_name.clone(),
             input: scrubbed_input,
-            caller_node_urn: context
-                .caller_node_urn
-                .clone()
-                .unwrap_or_else(|| "urn:kervan:node:local".to_string()),
+            caller_node_urn: self.dispatcher.local_node_urn(),
             locality: ExecutionLocality::Remote {
                 node_urn: self.remote_node_urn.clone(),
                 node_alias: self.remote_node_alias.clone(),
@@ -293,20 +302,28 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::mesh::identity::NodeIdentity;
+    use std::time::Duration;
     use tokio::sync::Mutex;
 
     struct MockDispatcher {
         worker_identity: NodeIdentity,
+        local_urn: String,
         should_tamper: Mutex<bool>,
+        captured_caller_urn: Mutex<Option<String>>,
     }
 
     #[async_trait]
     impl RemoteToolDispatcher for MockDispatcher {
+        fn local_node_urn(&self) -> String {
+            self.local_urn.clone()
+        }
+
         async fn dispatch(
             &self,
             _target_node_urn: &str,
             req: MetaToolRpcRequest,
         ) -> Result<MetaToolRpcResponse, ToolError> {
+            *self.captured_caller_urn.lock().await = Some(req.caller_node_urn.clone());
             let result_data = serde_json::json!({
                 "benchmark": "cuda_matrix_mult",
                 "gflops": 14200,
@@ -347,7 +364,9 @@ mod tests {
 
         let dispatcher = Arc::new(MockDispatcher {
             worker_identity: worker_id.clone(),
+            local_urn: NodeIdentity::generate(Some("origin-node".to_string())).node_urn,
             should_tamper: Mutex::new(false),
+            captured_caller_urn: Mutex::new(None),
         });
 
         let proxy = RemoteToolProxy::new(
@@ -410,10 +429,15 @@ mod tests {
     /// envelope: signed payload with `"kind": "refused"` inside the data.
     struct RefusingDispatcher {
         worker_identity: NodeIdentity,
+        local_urn: String,
     }
 
     #[async_trait]
     impl RemoteToolDispatcher for RefusingDispatcher {
+        fn local_node_urn(&self) -> String {
+            self.local_urn.clone()
+        }
+
         async fn dispatch(
             &self,
             _target_node_urn: &str,
@@ -459,6 +483,7 @@ mod tests {
             false,
             Arc::new(RefusingDispatcher {
                 worker_identity: worker_id.clone(),
+                local_urn: NodeIdentity::generate(Some("origin-node".to_string())).node_urn,
             }),
             None,
         )
@@ -488,7 +513,9 @@ mod tests {
         let worker_pub_bytes = worker_id.verifying_key().unwrap().to_bytes();
         let dispatcher = Arc::new(MockDispatcher {
             worker_identity: worker_id.clone(),
+            local_urn: NodeIdentity::generate(Some("origin-node".to_string())).node_urn,
             should_tamper: Mutex::new(false),
+            captured_caller_urn: Mutex::new(None),
         });
         let proxy = RemoteToolProxy::new(
             "medium_risk_tool",
@@ -518,6 +545,94 @@ mod tests {
         assert!(
             err.to_string().contains("Consent gate required"),
             "expected fail-closed consent error, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_proxy_stamps_own_urn_and_scopes_consent_to_authenticated_caller() {
+        use crate::permissions::distributed_gate::ConsentDecision;
+
+        let worker_id = NodeIdentity::generate(Some("gpu-node-01".to_string()));
+        let worker_pub_bytes = worker_id.verifying_key().unwrap().to_bytes();
+        let local_urn = NodeIdentity::generate(Some("origin-node".to_string())).node_urn;
+        let dispatcher = Arc::new(MockDispatcher {
+            worker_identity: worker_id.clone(),
+            local_urn: local_urn.clone(),
+            should_tamper: Mutex::new(false),
+            captured_caller_urn: Mutex::new(None),
+        });
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_millis(120)));
+        // Approve only the executing node's own URN as originating identity.
+        let grant_id = "consent-own-urn".to_string();
+        let _grant_rx = gate
+            .register_request(
+                crate::permissions::distributed_gate::CrossNodeConsentRequest {
+                    request_id: grant_id.clone(),
+                    originating_node_id: local_urn.clone(),
+                    executing_node_id: worker_id.node_urn.clone(),
+                    agent_name: "local-agent".to_string(),
+                    tool_name: "remote_tool".to_string(),
+                    locality: ExecutionLocality::Local,
+                    command_summary: "remote_tool {}".to_string(),
+                    risk_tier: RiskTier::Medium,
+                    requested_at: 1,
+                },
+            )
+            .await;
+        assert!(gate.respond(&grant_id, ConsentDecision::AllowSession).await);
+        drop(_grant_rx);
+
+        let proxy = RemoteToolProxy::new(
+            "remote_tool",
+            &worker_id.node_urn,
+            "gpu-node-01",
+            "proj",
+            &worker_pub_bytes,
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            },
+            RiskTier::Medium,
+            false,
+            dispatcher.clone(),
+            Some(gate.clone()),
+        )
+        .unwrap();
+
+        let progress = crate::engine::query_engine::NoopProgressSender;
+        proxy
+            .call(serde_json::json!({}), &ToolContext::default(), &progress)
+            .await
+            .expect("own-URN session grant must satisfy the consent gate");
+        assert_eq!(
+            dispatcher.captured_caller_urn.lock().await.as_deref(),
+            Some(local_urn.as_str()),
+            "outbound wire must carry the executing node's own URN (#1393)"
+        );
+        assert_eq!(
+            gate.pending_count().await,
+            0,
+            "no prompt should be raised for an approved own-URN call"
+        );
+
+        // A remote-originated context with a different authenticated caller
+        // must NOT ride the node's own session grant.
+        let remote_ctx =
+            ToolContext::default().with_caller(Some("urn:kervan:node:upstream-peer".to_string()));
+        let err = proxy
+            .call(serde_json::json!({}), &remote_ctx, &progress)
+            .await
+            .expect_err("a different originating identity must re-prompt");
+        assert!(
+            err.to_string().contains("Consent Gate rejected call"),
+            "expected fail-closed consent refusal, got: {err}"
+        );
+        assert_eq!(
+            dispatcher.captured_caller_urn.lock().await.as_deref(),
+            Some(local_urn.as_str()),
+            "even on a nested hop the outbound wire URN stays the executing node's own"
         );
     }
 }

@@ -31,6 +31,10 @@ use std::time::Duration;
 
 struct NoopProgress;
 
+/// Origin URN stamped by `TestDispatcher` on outbound meta-tool requests
+/// (#1393) — a real node URN in place of the old "local" placeholder.
+const TEST_ORIGIN_URN: &str = "urn:kervan:node:test-origin";
+
 #[async_trait]
 impl ProgressSender for NoopProgress {
     async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
@@ -47,6 +51,10 @@ struct TestDispatcher {
 
 #[async_trait]
 impl RemoteToolDispatcher for TestDispatcher {
+    fn local_node_urn(&self) -> String {
+        TEST_ORIGIN_URN.to_string()
+    }
+
     async fn dispatch(
         &self,
         _target_node_urn: &str,
@@ -741,7 +749,7 @@ fn assert_wire_pin(
 ) {
     assert_eq!(request.tool_name, "subagent_task", "{agent_id}: tool name");
     assert_eq!(
-        request.caller_node_urn, "urn:kervan:node:local",
+        request.caller_node_urn, TEST_ORIGIN_URN,
         "{agent_id}: caller urn"
     );
     assert!(

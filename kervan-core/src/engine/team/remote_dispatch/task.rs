@@ -141,6 +141,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RemoteToolDispatcher for NoopDispatcher {
+        fn local_node_urn(&self) -> String {
+            "urn:kervan:node:dispatch-origin".to_string()
+        }
+
         async fn dispatch(
             &self,
             _target_node_urn: &str,
