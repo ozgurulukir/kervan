@@ -300,6 +300,7 @@ async fn two_node_publish_land_fleet_query_one_logical_artifact() {
         policy: None,
         deliverables: vec!["out/report.md".to_string()],
         catalog: Some(Arc::clone(&caller.catalog)),
+        trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
         abort_rx,
     })
     .await

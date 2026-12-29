@@ -173,6 +173,27 @@ impl TrustScopeStatus {
     pub fn enforces_read_only(&self) -> bool {
         matches!(self, TrustScopeStatus::Trusted(TrustScope::ReadOnly))
     }
+
+    /// Wire spelling for the `subagent_task` `trust_scope` field (#1394).
+    pub fn as_wire_str(&self) -> &'static str {
+        match self {
+            TrustScopeStatus::Unchecked => "unchecked",
+            TrustScopeStatus::Trusted(TrustScope::ReadOnly) => "read-only",
+            TrustScopeStatus::Trusted(TrustScope::Full) => "full",
+        }
+    }
+
+    /// Strict parser for the inbound `subagent_task` `trust_scope` wire field.
+    /// Unknown spellings return `None` so the worker fails closed instead of
+    /// coercing a malformed claim into `Unchecked`.
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "unchecked" => Some(TrustScopeStatus::Unchecked),
+            "read-only" => Some(TrustScopeStatus::Trusted(TrustScope::ReadOnly)),
+            "full" => Some(TrustScopeStatus::Trusted(TrustScope::Full)),
+            _ => None,
+        }
+    }
 }
 
 /// Map a gate outcome to the seed value carried on the permission bridge:

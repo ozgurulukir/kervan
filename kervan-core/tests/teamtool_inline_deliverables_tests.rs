@@ -464,6 +464,7 @@ async fn inline_teamtool_deliverables_publish_cas_manifest() {
         policy: None,
         deliverables: spec_agent.deliverables.clone(),
         catalog: Some(Arc::clone(&caller.catalog)),
+        trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
         abort_rx,
     })
     .await

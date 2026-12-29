@@ -53,6 +53,9 @@ pub struct SubagentRunSpec {
     pub denied_tools: HashSet<String>,
     pub locality: ExecutionLocality,
     pub caller_node_urn: Option<String>,
+    /// Validated originating workspace trust scope (#1394), stamped onto the
+    /// worker bridge kit for this run.
+    pub trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
 /// Execution seam so the wire path is testable without an LLM backend.
@@ -89,14 +92,20 @@ fn sandbox_scoped_cwd(cwd: &std::path::Path) -> Option<PathBuf> {
 /// Derive a sandbox-scoped `HeadlessEngineKit`: the bridge's read/write
 /// grant cells are replaced with fresh cells holding ONLY the validated
 /// execution `cwd` (empty when `cwd` is not a usable directory — fail
-/// closed), and `worktree_root` names that same root. Host-wide grants
-/// (`~/.kervan`, OS temp, `additional_write_dirs`) are stripped at the
+/// closed), and `worktree_root` names that same root. The validated
+/// originating `trust_scope` (#1394) is stamped on the clone so
+/// `Trusted(ReadOnly)` enforces read-only on the worker bridge. Host-wide
+/// grants (`~/.kervan`, OS temp, `additional_write_dirs`) are stripped at the
 /// bridge layer; the boundary tools additionally get fresh scoped cells
 /// via [`scoped_tools_for_cwd`], because they captured the host-wide
 /// `Arc`s at registry build and check them internally on every call —
 /// including the executor's permission-Allow fast path, which never
 /// consults bridge grants.
-fn sandbox_kit_for_cwd(kit: &HeadlessEngineKit, cwd: &std::path::Path) -> HeadlessEngineKit {
+fn sandbox_kit_for_cwd(
+    kit: &HeadlessEngineKit,
+    cwd: &std::path::Path,
+    trust_scope: crate::engine::trust::TrustScopeStatus,
+) -> HeadlessEngineKit {
     let mut scoped_kit = kit.clone();
     if let Some(ref bridge) = kit.permission {
         let scoped_cwd = sandbox_scoped_cwd(cwd);
@@ -109,6 +118,7 @@ fn sandbox_kit_for_cwd(kit: &HeadlessEngineKit, cwd: &std::path::Path) -> Headle
         ));
         scoped_bridge.worktree_root = scoped_cwd;
         scoped_bridge.interactive = false;
+        scoped_bridge.trust_scope = trust_scope;
         scoped_kit.permission = Some(scoped_bridge);
     }
     scoped_kit
@@ -210,6 +220,23 @@ fn agent_policy_for_spec(spec: &SubagentRunSpec) -> AgentPolicy {
     }
 }
 
+/// Parse the `trust_scope` field validated and canonicalized by the inbound
+/// mesh router (#1394). Absence clamps to `Trusted(ReadOnly)` so a direct or
+/// legacy caller never gets an implicit unchecked mutating grant; a malformed
+/// claim is refused rather than coerced.
+fn parse_trust_scope(input: &Value) -> Result<crate::engine::trust::TrustScopeStatus, ToolError> {
+    match input.get("trust_scope") {
+        None | Some(Value::Null) => Ok(crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        )),
+        Some(Value::String(raw)) => crate::engine::trust::TrustScopeStatus::from_wire_str(raw)
+            .ok_or_else(|| ToolError::Refused(format!("invalid 'trust_scope' value '{raw}'"))),
+        Some(other) => Err(ToolError::Refused(format!(
+            "invalid 'trust_scope' value {other}"
+        ))),
+    }
+}
+
 fn parse_tool_name_set(input: &Value, key: &str) -> HashSet<String> {
     input
         .get(key)
@@ -233,7 +260,7 @@ impl SubagentRunner for ExecutorSubagentRunner {
         abort_rx: watch::Receiver<bool>,
     ) -> Result<AgentResult, TeamError> {
         let policy = agent_policy_for_spec(&spec);
-        let scoped_kit = sandbox_kit_for_cwd(&self.kit, &spec.cwd);
+        let scoped_kit = sandbox_kit_for_cwd(&self.kit, &spec.cwd, spec.trust_scope);
         let scoped_tools = scoped_tools_for_cwd(&self.tools, &spec.cwd);
         TeamExecutor::execute_single_agent(
             self.api_client.clone(),
@@ -425,6 +452,11 @@ impl Tool for SubagentTaskTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Caller-declared deliverable paths RELATIVE to the execution dir. After the run, each existing file is published into this node's CAS store (worktree-contained, size-capped, sha-verified) and returned as a verified {path, urn, sha256} manifest riding the attested response. Missing or empty list = no publication."
+                },
+                "trust_scope": {
+                    "type": "string",
+                    "enum": ["unchecked", "read-only", "full"],
+                    "description": "Originating workspace trust scope (#1394), validated against the pinned peer's tier/project gates at the worker. A missing field clamps to 'read-only' on the worker bridge; never an implicit mutating grant."
                 }
             })),
             required: None,
@@ -547,6 +579,8 @@ impl Tool for SubagentTaskTool {
             dir
         };
 
+        let trust_scope = parse_trust_scope(&input)?;
+
         // 4. Execute the sub-agent with the context's abort signal (armed by
         //    the stream router from inbound Stream 0x07 abort frames).
         let spec = SubagentRunSpec {
@@ -587,6 +621,7 @@ impl Tool for SubagentTaskTool {
             denied_tools: parse_tool_name_set(&input, "denied_tools"),
             locality: context.locality.clone(),
             caller_node_urn: context.caller_node_urn.clone(),
+            trust_scope,
         };
 
         let abort_rx = (*context.abort_signal).clone();
@@ -1051,7 +1086,11 @@ mod tests {
             host_write.clone(),
         ));
 
-        let scoped = sandbox_kit_for_cwd(&kit, sandbox.path());
+        let scoped = sandbox_kit_for_cwd(
+            &kit,
+            sandbox.path(),
+            crate::engine::trust::TrustScopeStatus::Unchecked,
+        );
         let scoped_bridge = scoped.permission.expect("scoped bridge present");
         let expected_cwd = crate::platform::canonical::canonicalize_existing_prefix(sandbox.path());
 
@@ -1093,7 +1132,8 @@ mod tests {
             missing_path.as_path(),
             file_path.as_path(),
         ] {
-            let scoped = sandbox_kit_for_cwd(&kit, bad);
+            let scoped =
+                sandbox_kit_for_cwd(&kit, bad, crate::engine::trust::TrustScopeStatus::Unchecked);
             let bridge = scoped.permission.expect("scoped bridge present");
             assert!(
                 bridge.granted_dirs.read().unwrap().is_empty(),
@@ -1126,6 +1166,7 @@ mod tests {
             denied_tools: ["Shell".to_string()].into_iter().collect(),
             locality: ExecutionLocality::Local,
             caller_node_urn: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         };
         let policy = agent_policy_for_spec(&spec);
         assert!(policy.allowed_tools.contains("FileRead"));
@@ -1387,6 +1428,7 @@ mod tests {
                 owner_pubkey_hex: "cafe01".to_string(),
             },
             caller_node_urn: Some("urn:kervan:node:caller-1".to_string()),
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         };
         let (_abort_tx, abort_rx) = watch::channel(false);
         let result = tokio::time::timeout(
@@ -1409,3 +1451,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod trust_scope_tests;

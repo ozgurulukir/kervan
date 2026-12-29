@@ -7,13 +7,12 @@ use super::*;
 /// refuses the spawn with `workspace_untrusted`; enforced+trusted stamps the
 /// scope seed onto the team executor's sub-agent bridges.
 ///
-/// SCOPE BOUNDARY (honest limits): this gate covers the LOCAL IPC spawn and
-/// run surfaces (teamSpawn / teamSpawnAndRun / teamExecute). Mesh REMOTE
-/// dispatch is governed by the tenant boundary only in this phase
-/// (`RemoteNodeCapability::allows_project` + worktree containment); the
-/// inbound `subagent_task` path bypasses both the spawn gate and
-/// `execute_tool_with_permission`, so a trusted read-only scope is NOT
-/// enforced there yet — closing that consult is a Phase 3 roadmap item.
+/// SCOPE BOUNDARY: this gate covers the LOCAL IPC spawn and run surfaces
+/// (teamSpawn / teamSpawnAndRun / teamExecute). Mesh REMOTE dispatch carries
+/// the resulting `TrustScopeStatus` on the `subagent_task` wire payload; the
+/// executing node validates it against the pinned peer's tier/project gates
+/// and stamps it onto the worker bridge kit, so `Trusted(ReadOnly)` is
+/// enforced there too (#1394).
 pub(crate) fn gate_team_spawn_workspace(
     shared: &SharedState,
     target_cwd: &std::path::Path,
