@@ -5,11 +5,13 @@ pub mod gate;
 pub mod headless;
 pub mod manager;
 pub mod path_deny;
+mod persist;
 
 pub use distributed_gate::{
     ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,
     RiskTier, DEFAULT_CONSENT_TIMEOUT_SECS,
 };
+pub use persist::{persist_manager_context_to_config, persist_manager_context_to_config_at};
 
 use std::sync::Arc;
 
@@ -236,25 +238,12 @@ pub fn scope_bridge_to_worktree(
     Ok(canonical)
 }
 
-/// Write the current permission rules to ~/.kervan/config.json
-/// (`permissions`), preserving every other config field. Mirrors
-/// the idiom of the permission.* RPC handlers.
+/// Write the current permission rules to a specific config path.
 ///
 /// The load-modify-save cycle runs under the config mutex via
 /// `modify_config_file` (#1182): loading outside the lock and only locking
 /// the save let a concurrent writer's update be overwritten by this
 /// stale snapshot.
-pub fn persist_context_to_config(ctx: &manager::ToolPermissionContext) {
-    if let Err(e) = persist_context_to_config_at(&crate::config::config_path(), ctx) {
-        crate::log_lifecycle!(
-            warn,
-            "[permissions] WARN: could not persist allow-always rule to config: {}",
-            e
-        );
-    }
-}
-
-/// Write the current permission rules to a specific config path.
 pub fn persist_context_to_config_at(
     path: &std::path::Path,
     ctx: &manager::ToolPermissionContext,

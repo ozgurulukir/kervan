@@ -536,8 +536,8 @@
     "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361); memoryAdd topic_key passthrough (#1362)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 368,
-    "reason": "wave-1 permission-gate hardening: explicit send-failure handling at each permission IPC reply site (#1387)"
+    "max": 386,
+    "reason": "Serialized live-context permission persist helpers (#1395)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 369,

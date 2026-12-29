@@ -3,6 +3,34 @@ use kervan_core::ipc::protocol::{RequestId, JSONRPC_INVALID_PARAMS};
 
 use super::WriterRef;
 use crate::SharedState;
+use std::sync::Arc;
+
+/// Persist the live permission context at `config_path`, serialized against
+/// concurrent persisters (#1395). The manager lock is released before config
+/// I/O, and the context is re-cloned fresh under the persist mutex.
+pub(super) async fn persist_permission_context_at(
+    config_path: std::path::PathBuf,
+    manager: Arc<tokio::sync::RwLock<kervan_core::permissions::manager::PermissionManager>>,
+) {
+    if let Err(e) =
+        kervan_core::permissions::persist_manager_context_to_config_at(&config_path, &manager).await
+    {
+        kervan_core::log_lifecycle!(
+            warn,
+            "[permissions] WARN: could not persist permission context to config: {}",
+            e
+        );
+    }
+}
+
+/// Persist the daemon's live permission context at its configured path.
+pub(super) async fn persist_permission_context(shared: &SharedState) {
+    persist_permission_context_at(
+        shared.config_path.clone(),
+        Arc::clone(&shared.permission_manager),
+    )
+    .await;
+}
 
 /// Report live enforcement state from `PermissionManager` (#558).
 pub(super) async fn scm_permission_status(
@@ -81,7 +109,7 @@ pub(super) async fn scm_permission_grant(
             return;
         }
     };
-    let ctx_to_persist = {
+    {
         let mgr = shared.permission_manager.write().await;
         if let Err(e) = mgr.add_rule(category, "user", &tool, rule_content.clone()) {
             drop(mgr);
@@ -93,10 +121,9 @@ pub(super) async fn scm_permission_grant(
             );
             return;
         }
-        permanent.then(|| mgr.get_context())
-    };
-    if let Some(ctx) = ctx_to_persist {
-        crate::permissions::persist_context_to_config(&ctx);
+    }
+    if permanent {
+        persist_permission_context(shared).await;
     }
     let mut conn_guard = writer.lock().await;
     super::log_send(
@@ -127,14 +154,12 @@ pub(super) async fn scm_permission_revoke(
     } else {
         Some(target.as_str())
     };
-    let (removed, ctx_to_persist) = {
+    let removed = {
         let mgr = shared.permission_manager.write().await;
-        let count = mgr.remove_rule(None, &tool, rule_content).unwrap_or(0);
-        let ctx = (count > 0).then(|| mgr.get_context());
-        (count, ctx)
+        mgr.remove_rule(None, &tool, rule_content).unwrap_or(0)
     };
-    if let Some(ctx) = ctx_to_persist {
-        crate::permissions::persist_context_to_config(&ctx);
+    if removed > 0 {
+        persist_permission_context(shared).await;
     }
     let mut conn_guard = writer.lock().await;
     super::log_send(
@@ -171,7 +196,7 @@ pub(super) async fn scm_permissions_add_rule(
     tool_name: String,
     rule_content: Option<String>,
 ) {
-    let ctx = {
+    {
         let mgr = shared.permission_manager.write().await;
         if let Err(e) = mgr.add_rule(&category, "config", &tool_name, rule_content.clone()) {
             drop(mgr);
@@ -183,9 +208,8 @@ pub(super) async fn scm_permissions_add_rule(
             );
             return;
         }
-        mgr.get_context()
-    };
-    crate::permissions::persist_context_to_config(&ctx);
+    }
+    persist_permission_context(shared).await;
     let mut conn_guard = writer.lock().await;
     super::log_send(
         conn_guard
@@ -211,13 +235,10 @@ pub(super) async fn scm_permissions_remove_rule(
     tool_name: String,
     rule_content: Option<String>,
 ) {
-    let (removed, ctx_to_persist) = {
+    let removed = {
         let mgr = shared.permission_manager.write().await;
         match mgr.remove_rule(Some(&category), &tool_name, rule_content.as_deref()) {
-            Ok(count) => {
-                let ctx = (count > 0).then(|| mgr.get_context());
-                (count, ctx)
-            }
+            Ok(count) => count,
             Err(e) => {
                 drop(mgr);
                 let mut conn_guard = writer.lock().await;
@@ -230,8 +251,8 @@ pub(super) async fn scm_permissions_remove_rule(
             }
         }
     };
-    if let Some(ctx) = ctx_to_persist {
-        crate::permissions::persist_context_to_config(&ctx);
+    if removed > 0 {
+        persist_permission_context(shared).await;
     }
     let mut conn_guard = writer.lock().await;
     super::log_send(
@@ -260,14 +281,13 @@ pub(super) async fn scm_permissions_set_auto_allow(
     // Persisted knob for clients that answer their own
     // permission prompts (the surface toggle; see ToolPermissionContext::
     // auto_allow_channels). Enforcement is client-side.
-    let ctx = {
+    {
         let mgr = shared.permission_manager.write().await;
         mgr.update_context(|c| {
             c.auto_allow_channels.insert(channel.clone(), enabled);
         });
-        mgr.get_context()
-    };
-    crate::permissions::persist_context_to_config(&ctx);
+    }
+    persist_permission_context(shared).await;
     let mut conn_guard = writer.lock().await;
     super::log_send(
         conn_guard
@@ -298,12 +318,11 @@ pub(super) async fn scm_permissions_set_ask_timeout(
     // executor at every prompt. Reject out-of-range
     // values with an error instead of clamping.
     if (5..=3600).contains(&seconds) {
-        let ctx = {
+        {
             let mgr = shared.permission_manager.write().await;
             mgr.update_context(|c| c.ask_timeout_secs = seconds);
-            mgr.get_context()
-        };
-        crate::permissions::persist_context_to_config(&ctx);
+        }
+        persist_permission_context(shared).await;
         let mut conn_guard = writer.lock().await;
         super::log_send(
             conn_guard
@@ -343,12 +362,11 @@ pub(super) async fn scm_permissions_set_persist_grants(
     // Persisted knob: when false, allow-always grants
     // still allow the current tool but are not written
     // back to config.json.
-    let ctx = {
+    {
         let mgr = shared.permission_manager.write().await;
         mgr.update_context(|c| c.persist_grants = enabled);
-        mgr.get_context()
-    };
-    crate::permissions::persist_context_to_config(&ctx);
+    }
+    persist_permission_context(shared).await;
     let mut conn_guard = writer.lock().await;
     super::log_send(
         conn_guard
