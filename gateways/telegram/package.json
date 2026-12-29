@@ -11,7 +11,7 @@
   "dependencies": {
     "kervan-ipc": "*",
     "mammoth": "^1.13.1",
-    "node-telegram-bot-api": "^2.5.0",
+    "node-telegram-bot-api": "^2.5.1",
     "pdf-parse": "^2.4.5",
     "undici": "^8.14.1"
   },
