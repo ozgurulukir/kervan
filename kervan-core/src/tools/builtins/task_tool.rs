@@ -235,6 +235,7 @@ impl Tool for TaskTool {
                         cwd.clone(),
                         model,
                         on_completion,
+                        context.caller_node_urn.clone(),
                     )
                     .await;
 

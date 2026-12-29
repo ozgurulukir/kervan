@@ -280,8 +280,8 @@
     "reason": "log-and-continue per-line SSE ParseError, keep frame overflow fatal (#1314)"
   },
   "kervan-core/src/engine/task_manager.rs": {
-    "max": 532,
-    "reason": "background task feed lifecycle emits (#1104)"
+    "max": 550,
+    "reason": "canonical sub-agent tool exclusions and caller origin propagation (#1391)"
   },
   "kervan-core/src/engine/team/budget.rs": {
     "max": 742,
@@ -604,8 +604,8 @@
     "reason": "remote runner, trust scope, and sandbox grant scoping (#1399); inline tests extracted in #1398"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
-    "max": 358,
-    "reason": "fix-loop envelope teaching (#1101)"
+    "max": 359,
+    "reason": "forward caller_node_urn to background child engine (#1391)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
     "max": 1445,

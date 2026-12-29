@@ -91,10 +91,22 @@ pub struct TaskManager {
     wake: Option<Arc<crate::engine::wake::WakeManager>>,
 }
 
+/// Child toolbelt for one background-task run.
+///
+/// Background children run outside team budget, policy and abort control, so
+/// they get the same canonical exclusions as team sub-agents (#1391):
+/// orchestration tools (`TeamTool`, `AgentTool`, `ToolSearchTool`, `TaskTool`),
+/// mutating memory tools (`MemoryTool`, `Evolve`), and persistent-session
+/// schedulers (`CronTool`, `WakeTool`). Completion hooks still work: they run
+/// in a fresh wake session via [`TaskManager::notify_wake`], not in the child.
+fn background_child_tools(tools: &crate::tools::registry::ToolSource) -> Vec<Arc<dyn Tool>> {
+    tools.resolve_without(crate::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS)
+}
+
 /// Build the engine config for one background-task run.
 ///
-/// Extracted from the spawn closure so the attribution stamp (#382) is
-/// testable without running a query.
+/// Extracted from the spawn closure so the attribution stamp (#382) and
+/// caller-origin propagation (#1391) are testable without running a query.
 fn task_engine_config(
     task_id: &str,
     kit: &crate::engine::kit::HeadlessEngineKit,
@@ -102,6 +114,7 @@ fn task_engine_config(
     api_client: Arc<UnifiedClient>,
     model: String,
     cwd: std::path::PathBuf,
+    caller_node_urn: Option<String>,
 ) -> QueryEngineConfig {
     QueryEngineConfig {
         cwd,
@@ -143,7 +156,10 @@ fn task_engine_config(
         // background tasks exactly as they do to team sub-agents (#1087).
         // An Ask the rules cannot resolve still fails closed immediately —
         // a headless bridge never parks on an interactive prompt.
-        services: EngineServices::from_kit(kit),
+        services: EngineServices {
+            caller_node_urn,
+            ..EngineServices::from_kit(kit)
+        },
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }
@@ -206,12 +222,13 @@ impl TaskManager {
         cwd: std::path::PathBuf,
         model: String,
     ) -> String {
-        self.create_task_with_hook(description, prompt, cwd, model, None)
+        self.create_task_with_hook(description, prompt, cwd, model, None, None)
             .await
     }
 
     /// [`TaskManager::create_task`] with a completion hook — a wake
-    /// subscription name or an inline follow-up prompt.
+    /// subscription name or an inline follow-up prompt — and an optional
+    /// originating mesh caller URN stamped onto the child's tool context.
     pub async fn create_task_with_hook(
         &self,
         description: String,
@@ -219,6 +236,7 @@ impl TaskManager {
         cwd: std::path::PathBuf,
         model: String,
         on_completion: Option<String>,
+        caller_node_urn: Option<String>,
     ) -> String {
         let task_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
         let now = chrono::Utc::now().to_rfc3339();
@@ -259,8 +277,7 @@ impl TaskManager {
         let abort_handles = Arc::clone(&self.abort_handles);
         let api_client = Arc::clone(&self.api_client);
         let wake = self.wake.clone();
-        // Anti-forkbomb safety: exclude TaskTool from spawned background child engines
-        let tools = self.tools.resolve_without(&["TaskTool"]);
+        let tools = background_child_tools(&self.tools);
         let tid = task_id.clone();
         let mut kit = self.kit.clone();
         kit.task_manager = None;
@@ -269,7 +286,8 @@ impl TaskManager {
             // The inline completion hook runs its follow-up in the same
             // workspace as the task it shadows.
             let task_cwd = cwd.to_string_lossy().to_string();
-            let config = task_engine_config(&tid, &kit, tools, api_client, model, cwd);
+            let config =
+                task_engine_config(&tid, &kit, tools, api_client, model, cwd, caller_node_urn);
 
             let mut engine = QueryEngine::new(config);
             let mut rx = engine.submit_message(prompt).await;
