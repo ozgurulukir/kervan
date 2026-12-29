@@ -3740,13 +3740,15 @@ mod tests {
     /// Records the `ToolContext.caller_node_urn` handed to the worker so a
     /// test can prove it came from the authenticated peer, not the wire.
     struct CallerCaptureTool {
+        name: &'static str,
+        read_only: bool,
         seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
     }
 
     #[async_trait::async_trait]
     impl Tool for CallerCaptureTool {
         fn name(&self) -> &str {
-            "capture_caller"
+            self.name
         }
         fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
             crate::tools::trait_def::JsonSchema {
@@ -3757,7 +3759,7 @@ mod tests {
             }
         }
         fn is_read_only(&self, _input: &Value) -> bool {
-            true
+            self.read_only
         }
         async fn check_permissions(
             &self,
@@ -3788,6 +3790,57 @@ mod tests {
         }
     }
 
+    /// Installs an in-memory Noise connection for `peer`, returning the
+    /// outbound frame receiver and the peer's decrypting session.
+    async fn install_in_memory_connection(
+        router: Arc<MeshStreamRouter>,
+        peer: &NodeIdentity,
+    ) -> (mpsc::Receiver<MeshFrame>, crate::mesh::noise::NoiseSession) {
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, peer);
+        let (tx, rx) = mpsc::channel::<MeshFrame>(8);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: Arc::new(local_session),
+                    tx,
+                    epoch: 1,
+                },
+            );
+        (rx, remote_session)
+    }
+
+    /// Decrypts the attested refusal frame and verifies its signature.
+    async fn assert_attested_mismatch_refusal(
+        router: &MeshStreamRouter,
+        rx: &mut mpsc::Receiver<MeshFrame>,
+        remote_session: &crate::mesh::noise::NoiseSession,
+    ) {
+        let frame = rx.recv().await.expect("attested refusal frame");
+        let plaintext = remote_session.decrypt(&frame.payload).expect("decrypt");
+        let response: MetaToolRpcResponse = serde_json::from_slice(&plaintext).expect("parse");
+        assert!(response.result.is_error, "mismatch must be refused");
+        let err = response.result.data["error"].as_str().unwrap_or_default();
+        assert!(
+            err.contains("does not match the authenticated peer URN"),
+            "refusal must name the mismatch: {err}"
+        );
+        let payload = serde_json::to_vec(&response.result).expect("serialize");
+        response
+            .attestation
+            .verify(
+                &router.identity.verifying_key().expect("verifying key"),
+                &payload,
+                &router.identity.node_urn,
+                None,
+            )
+            .expect("signed refusal must verify");
+    }
+
     #[tokio::test]
     async fn inbound_caller_urn_is_derived_from_authenticated_peer_record() {
         let router = test_router("origin-honest");
@@ -3796,7 +3849,11 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = MeshWorker::new(router.identity.clone(), None);
         worker
-            .register_tool(Arc::new(CallerCaptureTool { seen: seen.clone() }))
+            .register_tool(Arc::new(CallerCaptureTool {
+                name: "capture_caller",
+                read_only: true,
+                seen: seen.clone(),
+            }))
             .await;
         router.set_worker(Some(Arc::new(worker))).await;
 
@@ -3827,30 +3884,43 @@ mod tests {
         pin_peer(&router, &pinned_peer(&peer, TrustTier::Director, &["*"])).await;
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = MeshWorker::new(router.identity.clone(), None);
+        // Elevated tool so consent_risk returns Medium and the seeded
+        // AllowSession grant would be consulted if authentication were skipped.
         worker
-            .register_tool(Arc::new(CallerCaptureTool { seen: seen.clone() }))
+            .register_tool(Arc::new(CallerCaptureTool {
+                name: "consent_stub",
+                read_only: false,
+                seen: seen.clone(),
+            }))
             .await;
         router.set_worker(Some(Arc::new(worker))).await;
 
-        // Seed a local operator AllowSession grant for the exact forged
-        // triple — the attack this fix closes (#1393).
+        // Seed local operator AllowSession grants for both the inbound consent
+        // check (executing = this node) and a nested RemoteToolProxy hop
+        // (executing = third node) — the exact forged triples from #1393.
         let gate = Arc::new(DistributedConsentGate::new(Duration::from_millis(100)));
-        let grant_id = "consent-local-grant".to_string();
-        let _rx = gate
-            .register_request(CrossNodeConsentRequest {
-                request_id: grant_id.clone(),
-                originating_node_id: "urn:kervan:node:local".to_string(),
-                executing_node_id: router.identity.node_urn.clone(),
-                agent_name: "local-operator".to_string(),
-                tool_name: "consent_stub".to_string(),
-                locality: ExecutionLocality::Local,
-                command_summary: "consent_stub {}".to_string(),
-                risk_tier: RiskTier::Medium,
-                requested_at: 1,
-            })
-            .await;
-        assert!(gate.respond(&grant_id, ConsentDecision::AllowSession).await);
-        drop(_rx);
+        let third_node_urn = "urn:kervan:node:third-node".to_string();
+        for (idx, executing_node_id) in [router.identity.node_urn.clone(), third_node_urn.clone()]
+            .into_iter()
+            .enumerate()
+        {
+            let grant_id = format!("consent-local-grant-{idx}");
+            let _rx = gate
+                .register_request(CrossNodeConsentRequest {
+                    request_id: grant_id.clone(),
+                    originating_node_id: "urn:kervan:node:local".to_string(),
+                    executing_node_id,
+                    agent_name: "local-operator".to_string(),
+                    tool_name: "consent_stub".to_string(),
+                    locality: ExecutionLocality::Local,
+                    command_summary: "consent_stub {}".to_string(),
+                    risk_tier: RiskTier::Medium,
+                    requested_at: 1,
+                })
+                .await;
+            assert!(gate.respond(&grant_id, ConsentDecision::AllowSession).await);
+            drop(_rx);
+        }
         assert!(
             gate.is_session_allowed(
                 "urn:kervan:node:local",
@@ -3860,15 +3930,28 @@ mod tests {
             )
             .await
         );
+        assert!(
+            gate.is_session_allowed(
+                "urn:kervan:node:local",
+                &third_node_urn,
+                "consent_stub",
+                RiskTier::Medium
+            )
+            .await
+        );
         router.set_consent_gate(gate.clone()).await;
+
+        let (mut rx, remote_session) = install_in_memory_connection(router.clone(), &peer).await;
 
         let mut request = meta_request("consent_stub", Some("proj"));
         request.caller_node_urn = "urn:kervan:node:local".to_string();
         let permit = router.claim_inbound_permit().await.expect("permit");
         router
+            .clone()
             .execute_inbound_request(&peer.node_id, request, permit)
             .await;
 
+        assert_attested_mismatch_refusal(&router, &mut rx, &remote_session).await;
         assert!(
             seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
             "a forged caller URN must never reach the worker"
@@ -3885,52 +3968,26 @@ mod tests {
         let router = test_router("origin-attested");
         let peer = NodeIdentity::generate(Some("director-peer".to_string()));
         pin_peer(&router, &pinned_peer(&peer, TrustTier::Director, &["*"])).await;
-        let self_urn = router.identity.node_urn.clone();
-        let self_vk = router.identity.verifying_key().expect("verifying key");
         let worker = MeshWorker::new(router.identity.clone(), None);
         worker
             .register_tool(Arc::new(CallerCaptureTool {
+                name: "capture_caller",
+                read_only: true,
                 seen: Arc::new(std::sync::Mutex::new(Vec::new())),
             }))
             .await;
         router.set_worker(Some(Arc::new(worker))).await;
 
-        let (local_session, remote_session) =
-            establish_in_memory_session_pair(&router.identity, &peer);
-        let (tx, mut rx) = mpsc::channel::<MeshFrame>(8);
-        router
-            .connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                peer.node_id.clone(),
-                PeerConnection {
-                    session: Arc::new(local_session),
-                    tx,
-                    epoch: 1,
-                },
-            );
+        let (mut rx, remote_session) = install_in_memory_connection(router.clone(), &peer).await;
 
         let mut request = meta_request("capture_caller", Some("proj"));
         request.caller_node_urn = "urn:kervan:node:some-other-peer".to_string();
         let permit = router.claim_inbound_permit().await.expect("permit");
         router
+            .clone()
             .execute_inbound_request(&peer.node_id, request, permit)
             .await;
 
-        let frame = rx.recv().await.expect("attested refusal frame");
-        let plaintext = remote_session.decrypt(&frame.payload).expect("decrypt");
-        let response: MetaToolRpcResponse = serde_json::from_slice(&plaintext).expect("parse");
-        assert!(response.result.is_error, "mismatch must be refused");
-        let err = response.result.data["error"].as_str().unwrap_or_default();
-        assert!(
-            err.contains("does not match the authenticated peer URN"),
-            "refusal must name the mismatch: {err}"
-        );
-        let payload = serde_json::to_vec(&response.result).expect("serialize");
-        response
-            .attestation
-            .verify(&self_vk, &payload, &self_urn, None)
-            .expect("signed refusal must verify");
+        assert_attested_mismatch_refusal(&router, &mut rx, &remote_session).await;
     }
 }
