@@ -170,6 +170,13 @@ fn interactive_channels(
     manager: PermissionManager,
 ) -> (PermissionChannels, tokio::sync::mpsc::Receiver<EngineEvent>) {
     let (event_tx, event_rx) = tokio::sync::mpsc::channel::<EngineEvent>(16);
+    (interactive_channels_from_tx(manager, event_tx), event_rx)
+}
+
+fn interactive_channels_from_tx(
+    manager: PermissionManager,
+    event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
+) -> PermissionChannels {
     let bridge = crate::permissions::PermissionBridge {
         manager: Arc::new(tokio::sync::RwLock::new(manager)),
         gate: PermissionGate::new(),
@@ -183,7 +190,13 @@ fn interactive_channels(
         auto_grant_worktree_root: false,
         worktree_root: None,
     };
-    (PermissionChannels::new(bridge, event_tx), event_rx)
+    PermissionChannels::new(bridge, event_tx)
+}
+
+fn manager_with_ask_timeout(tools: &[&str], ask_timeout_secs: u64) -> PermissionManager {
+    let manager = manager_with_ask_rules(tools);
+    manager.update_context(|ctx| ctx.ask_timeout_secs = ask_timeout_secs);
+    manager
 }
 
 fn request(id: &str, tool_name: &str, input: Value) -> ToolUseRequest {
@@ -355,4 +368,142 @@ async fn explicit_ask_rule_prompts_an_interactive_session() {
         result.output
     );
     assert_eq!(tool.calls(), 1);
+}
+
+// --- #1396: pending gate entry cleanup on future cancellation -----------------
+
+/// Cancellation while `event_tx.send().await` is parked on a full bounded
+/// channel must retire the pending entry registered before the send.
+#[tokio::test]
+async fn cancelled_while_sending_permission_request_cleans_up_pending_gate_entry() {
+    let tool = CountedReadOnlyTool::new("WebFetch");
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel::<EngineEvent>(1);
+    // Pre-fill the only slot so the PermissionRequest send parks.
+    event_tx
+        .send(EngineEvent::Progress {
+            tool_use_id: "filler".to_string(),
+            data: json!({}),
+        })
+        .await
+        .unwrap();
+    let channels =
+        interactive_channels_from_tx(manager_with_ask_timeout(&["WebFetch"], 30), event_tx);
+    let gate = channels.bridge.gate.clone();
+
+    let handle = tokio::spawn(async move {
+        execute_tool_with_permission(
+            &tool,
+            &request(
+                "req-1396-send",
+                "WebFetch",
+                json!({"url": "https://example.com"}),
+            ),
+            &tool_context(),
+            &channels,
+            &NoopProgress,
+        )
+        .await
+    });
+
+    for _ in 0..100 {
+        if gate.pending_count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        gate.pending_count(),
+        1,
+        "prompt must be registered before send"
+    );
+
+    handle.abort();
+    let _ = handle.await;
+    assert_eq!(
+        gate.pending_count(),
+        0,
+        "cancelled send must not orphan the pending gate entry"
+    );
+}
+
+/// Cancellation while awaiting the operator decision must also retire the
+/// pending entry (the pre-#1387 leak during the timeout await).
+#[tokio::test]
+async fn cancelled_while_awaiting_decision_cleans_up_pending_gate_entry() {
+    let tool = CountedReadOnlyTool::new("WebFetch");
+    let (channels, mut events) = interactive_channels(manager_with_ask_timeout(&["WebFetch"], 30));
+    let gate = channels.bridge.gate.clone();
+
+    let handle = tokio::spawn(async move {
+        execute_tool_with_permission(
+            &tool,
+            &request(
+                "req-1396-await",
+                "WebFetch",
+                json!({"url": "https://example.com"}),
+            ),
+            &tool_context(),
+            &channels,
+            &NoopProgress,
+        )
+        .await
+    });
+
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .expect("no PermissionRequest raised")
+        .expect("event channel closed");
+    assert!(matches!(event, EngineEvent::PermissionRequest { .. }));
+    assert_eq!(gate.pending_count(), 1);
+
+    handle.abort();
+    let _ = handle.await;
+    assert_eq!(
+        gate.pending_count(),
+        0,
+        "cancelled decision await must not orphan the pending gate entry"
+    );
+}
+
+/// A resolved prompt disarms the guard so its drop cannot retire a newer
+/// pending entry that reuses the same `(session_id, tool_use_id)` key.
+#[tokio::test]
+async fn approved_prompt_does_not_cancel_a_later_prompt_with_same_key() {
+    let tool = CountedReadOnlyTool::new("WebFetch");
+    let (channels, mut events) = interactive_channels(manager_with_ask_timeout(&["WebFetch"], 30));
+    let gate = channels.bridge.gate.clone();
+    let responder_gate = gate.clone();
+    let responder = tokio::spawn(async move {
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("no PermissionRequest raised")
+            .expect("event channel closed");
+        match event {
+            EngineEvent::PermissionRequest { tool_use_id, .. } => {
+                assert!(responder_gate.respond("", &tool_use_id, PermissionDecision::Allow));
+                let _later = responder_gate.request("", &tool_use_id);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    });
+
+    let result = execute_tool_with_permission(
+        &tool,
+        &request(
+            "req-1396-shared",
+            "WebFetch",
+            json!({"url": "https://example.com"}),
+        ),
+        &tool_context(),
+        &channels,
+        &NoopProgress,
+    )
+    .await;
+    responder.await.expect("responder task failed");
+    assert!(!result.is_error, "unexpected error: {:?}", result.output);
+    assert_eq!(
+        gate.pending_count(),
+        1,
+        "disarmed guard must leave the later prompt intact"
+    );
 }

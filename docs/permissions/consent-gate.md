@@ -62,6 +62,9 @@ slot.
 The shipped operator surface approves **once** (`AllowOnce`). The gate also
 supports session-scoped approval (`AllowSession`, cached per
 `(originating_node_id, executing_node_id, tool_name)`), which the interactive
-path does not expose yet.
+path does not expose yet. Cached grants expire 15 minutes after approval
+(`DEFAULT_SESSION_ALLOWLIST_TTL`) and are revoked when the originating peer
+disconnects, so a long-lived daemon never carries stale session approvals
+(#1396).
 
 Previous: [Configuration: Permissions & Teams](configuration-teams.md) | [Index](./README.md) | Next: [Gateway Prompt Behavior](gateway-prompts.md)

@@ -461,6 +461,86 @@ async fn test_distributed_consent_gate_workflows() {
     );
 }
 
+/// #1396: session approvals are revoked when the originating peer disconnects
+/// through the stream router's cleanup path (`disconnect_peer` /
+/// `handle_disconnect`).
+#[tokio::test]
+async fn peer_disconnect_revokes_that_peers_session_consent_grants() {
+    let temp_dir = tempfile::tempdir().expect("create hermetic temp dir");
+    let identity = NodeIdentity::generate(Some("local-node".to_string()));
+    let registry = Arc::new(tokio::sync::RwLock::new(
+        kervan_core::mesh::PeerRegistry::load_or_create(temp_dir.path().join("mesh_peers.json"))
+            .expect("create fixture registry"),
+    ));
+    let router = kervan_core::mesh::MeshStreamRouter::new(identity, registry, None, None);
+    let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(5)));
+    router.set_consent_gate(gate.clone()).await;
+
+    for (origin, tool) in [
+        ("peer-a", "bash"),
+        ("urn:kervan:node:peer-a", "remote_bash"),
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
+        let responder = gate.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let pending = responder.list_pending().await;
+            responder
+                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
+                .await;
+        });
+        let res = gate
+            .check_or_request_consent(
+                origin,
+                "urn:kervan:node:local-node",
+                "remote-peer",
+                tool,
+                ExecutionLocality::Local,
+                "bash('cargo build')",
+                RiskTier::High,
+            )
+            .await;
+        assert!(res.is_ok(), "session approval for {origin} must succeed");
+    }
+    for (origin, tool) in [
+        ("peer-a", "bash"),
+        ("urn:kervan:node:peer-a", "remote_bash"),
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
+        assert!(
+            gate.is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await
+        );
+    }
+
+    router.disconnect_peer("peer-a").await;
+    for tool in ["bash", "remote_bash"] {
+        let origin = if tool == "bash" {
+            "peer-a"
+        } else {
+            "urn:kervan:node:peer-a"
+        };
+        assert!(
+            !gate
+                .is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await,
+            "disconnect must revoke the peer's cached session grant ({tool})"
+        );
+    }
+    for (origin, tool) in [
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
+        assert!(
+            gate.is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await,
+            "other peers' grants must survive"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test 6: ExtractionGuard Secret Scrubbing & Worktree Containment
 // ---------------------------------------------------------------------------

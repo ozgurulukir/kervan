@@ -727,6 +727,10 @@ impl MeshStreamRouter {
     }
 
     async fn cleanup_peer_state(&self, node_id: &str) {
+        // Session approvals granted to a peer die with its connection (#1396).
+        if let Some(gate) = self.consent_gate().await {
+            gate.clear_session_allowlist_for_origin(node_id).await;
+        }
         // Keep the per-peer dial lock for the daemon's lifetime. Removing it
         // here lets an in-flight dial on the old Arc race a fresh dial under a
         // new lock, producing duplicate connections for one node (#521).

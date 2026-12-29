@@ -1,7 +1,7 @@
 //! Interactive Ask resolution: prompt the gate and act on the operator decision.
 
 use crate::engine::query_engine::EngineEvent;
-use crate::permissions::gate::PermissionDecision;
+use crate::permissions::gate::{PermissionDecision, PermissionGate};
 use crate::tools::allow_always::derive as derive_allow_always_grant;
 use crate::tools::execution_result::ToolExecutionResult;
 use crate::tools::skill_script_policy::emit_skill_script_allowed;
@@ -11,6 +11,40 @@ use super::grants::{record_allow_always_grant, OneShotGrantGuard};
 use super::permission::{resolve_ask_boundary, AskCause, AskResolution};
 use super::result::{call_tool_and_wrap, tool_refused_result};
 use super::{PermissionChannels, ToolUseRequest};
+
+/// Cancel-on-drop guard for a pending interactive permission prompt (#1396).
+/// Mirrors `PendingCleanupGuard` in `distributed_gate.rs`: if the executor
+/// future is dropped while sending the prompt or awaiting the decision, the
+/// orphaned sender must not stay in `gate.pending` forever.
+pub(super) struct PendingAskGuard {
+    gate: PermissionGate,
+    session_id: String,
+    tool_use_id: String,
+    armed: bool,
+}
+
+impl PendingAskGuard {
+    fn new(gate: &PermissionGate, session_id: &str, tool_use_id: &str) -> Self {
+        Self {
+            gate: gate.clone(),
+            session_id: session_id.to_string(),
+            tool_use_id: tool_use_id.to_string(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingAskGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.gate.cancel(&self.session_id, &self.tool_use_id);
+        }
+    }
+}
 
 pub(super) async fn prompt_and_resolve_ask(
     tool: &dyn Tool,
@@ -77,7 +111,14 @@ pub(super) async fn prompt_and_resolve_ask(
         .bridge
         .gate
         .request(&permission.bridge.session_id, &tool_use_id);
+    let mut pending_guard = PendingAskGuard::new(
+        &permission.bridge.gate,
+        &permission.bridge.session_id,
+        &tool_use_id,
+    );
 
+    // The guard retires the pending entry if this future is cancelled while
+    // the bounded event channel is full (#1396).
     if permission
         .event_tx
         .send(EngineEvent::PermissionRequest {
@@ -90,29 +131,26 @@ pub(super) async fn prompt_and_resolve_ask(
         .await
         .is_err()
     {
-        permission
-            .bridge
-            .gate
-            .cancel(&permission.bridge.session_id, &tool_use_id);
         return tool_refused_result(
             tool_use_id,
             tool_name,
             "Permission denied: permission prompt channel closed".to_string(),
         );
     }
-    let (decision, timed_out) = match tokio::time::timeout(ask_timeout, rx).await {
-        Ok(Ok(decision)) => (decision, false),
-        // Denied either by the ask timeout or by a closed channel; retire
-        // the pending prompt either way so the gate does not leak entries
-        // and a late operator answer has nowhere stale to land (#636).
-        Ok(Err(_)) | Err(_) => (PermissionDecision::Deny, true),
+    let decision = match tokio::time::timeout(ask_timeout, rx).await {
+        Ok(Ok(decision)) => {
+            // `respond` already removed the entry; disarm so a late drop
+            // cannot retire an unrelated prompt reusing the same key.
+            pending_guard.disarm();
+            decision
+        }
+        // Denied either by the ask timeout or by a closed channel; dropping
+        // the guard retires the pending prompt so a late operator answer has
+        // nowhere stale to land (#636), even when this future is cancelled
+        // mid-await (#1396).
+        Ok(Err(_)) | Err(_) => PermissionDecision::Deny,
     };
-    if timed_out {
-        permission
-            .bridge
-            .gate
-            .cancel(&permission.bridge.session_id, &tool_use_id);
-    }
+    drop(pending_guard);
 
     match &decision {
         PermissionDecision::Allow => {

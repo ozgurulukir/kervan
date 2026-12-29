@@ -480,8 +480,8 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 4019,
-    "reason": "inbound trust-scope validation against pinned peer tier/project gates (#1394)"
+    "max": 4023,
+    "reason": "revoke originating peer's session consent grants on disconnect (#1396)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -516,7 +516,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/permissions/distributed_gate.rs": {
-    "max": 577,
+    "max": 327,
     "reason": "wave-1 permission-gate hardening: consent-gate registration, cleanup guard and session-scoped allow tests (#1387)"
   },
   "kervan-core/src/permissions/manager.rs": {
