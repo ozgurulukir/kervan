@@ -88,7 +88,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/federation/mod.rs": {
-    "max": 618,
+    "max": 607,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/freshness.rs": {
@@ -228,7 +228,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 540,
+    "max": 427,
     "reason": "quarantine a corrupt projects.json on load instead of silently resetting the registry (#1434)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
@@ -564,7 +564,7 @@
     "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400); signal-killed child counts as a tool failure (#1400)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
-    "max": 535,
+    "max": 534,
     "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
@@ -600,16 +600,16 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 1508,
-    "reason": "boundary-target probe and camelCase path matching for sandbox grant scoping (#1399)"
+    "max": 725,
+    "reason": "remote runner, trust scope, and sandbox grant scoping (#1399); inline tests extracted in #1398"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 358,
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 3005,
-    "reason": "RemoteToolDispatcher origin URN seam in test mocks (#1393)"
+    "max": 1445,
+    "reason": "team dispatch and remote origin URN seam (#1393); inline tests extracted in #1398"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 417,
@@ -688,7 +688,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 443,
+    "max": 437,
     "reason": "projects prune surface and shared list ordering (#869); ctx.sessionId follows project switches so /rate scopes to the current session (#1052)"
   },
   "ts-ipc/cli/commands/team.ts": {
