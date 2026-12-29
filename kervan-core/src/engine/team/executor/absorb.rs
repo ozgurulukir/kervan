@@ -221,6 +221,7 @@ impl TeamExecutor {
                             policy: Some(p.policy),
                             deliverables: p.deliverables,
                             catalog: p.catalog,
+                            trust_scope: p.trust_scope,
                         },
                         p.abort_rx,
                     )

@@ -63,6 +63,10 @@ pub struct RemoteSubagentDispatch<'a> {
     /// Node-local catalog sink for the CAS return leg's land-time
     /// registration (ADR #180 Phase 1). `None` skips registration.
     pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    /// Originating workspace trust scope resolved by the caller's per-spawn
+    /// gate (#1394); carried on the wire so the executing node enforces the
+    /// same read-only boundary on its worker bridge.
+    pub trust_scope: crate::engine::trust::TrustScopeStatus,
     pub abort_rx: watch::Receiver<bool>,
 }
 
@@ -88,6 +92,7 @@ pub async fn execute_remote_subagent(
         policy,
         deliverables,
         catalog,
+        trust_scope,
         mut abort_rx,
     } = params;
 
@@ -140,6 +145,7 @@ pub async fn execute_remote_subagent(
             "node_affinity": agent.node_affinity,
             "required_capabilities": agent.required_capabilities,
             "deliverables": deliverables,
+            "trust_scope": trust_scope.as_wire_str(),
         }),
         caller_node_urn: caller_urn,
         locality: ExecutionLocality::Remote {
@@ -323,6 +329,9 @@ pub async fn execute_remote_subagent(
 }
 
 #[cfg(test)]
+mod trust_scope_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::test_cap;
     use super::*;
@@ -433,6 +442,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -515,6 +525,7 @@ mod tests {
             policy: None,
             deliverables: agent.deliverables.clone(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -551,6 +562,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -594,6 +606,7 @@ mod tests {
             "team_id",
             "team_task",
             "timeout_secs",
+            "trust_scope",
         ]
         .into_iter()
         .collect();
@@ -666,6 +679,7 @@ mod tests {
             policy: Some(&policy),
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -710,6 +724,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -747,6 +762,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await
@@ -821,6 +837,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
             abort_rx,
         })
         .await

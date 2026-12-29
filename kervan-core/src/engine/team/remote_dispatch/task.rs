@@ -36,6 +36,9 @@ pub(crate) struct RemoteSubagentTask {
     /// Node-local catalog sink for the CAS return leg's land-time
     /// registration (ADR #180 Phase 1). `None` skips registration.
     pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    /// Originating workspace trust scope (#1394), validated against the
+    /// pinned peer's tier/project gates on the executing node.
+    pub trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
 /// Resolves the dispatcher and pinned verifying key, then dispatches one sub-agent remotely.
@@ -61,6 +64,7 @@ pub(crate) async fn execute_remote_subagent_task(
         policy,
         deliverables,
         catalog,
+        trust_scope,
     } = task;
 
     let dispatcher = dispatcher_opt.ok_or_else(|| {
@@ -123,6 +127,7 @@ pub(crate) async fn execute_remote_subagent_task(
         policy: policy.as_ref(),
         deliverables,
         catalog,
+        trust_scope,
         abort_rx,
     })
     .await
@@ -176,6 +181,7 @@ mod tests {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         };
         let (tx, rx) = tokio::sync::watch::channel(false);
         let _tx = tx;

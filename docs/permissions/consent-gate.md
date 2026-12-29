@@ -39,7 +39,11 @@ meta-tool calls) cross a node boundary and get their own approval gate:
   floor, tenant boundary, worktree containment, prompt sanitization, headless
   fail-closed permissions), and interactive gating would strand unattended
   cross-host team runs. Its `check_permissions` is still consulted, so a
-  future `Deny` override on that tool is enforced.
+  future `Deny` override on that tool is enforced. The originating workspace
+  trust scope rides the `subagent_task` payload (`unchecked` / `read-only` /
+  `full`), is validated against the pinned peer's authenticated tier and
+  project authorization, and is stamped onto the worker bridge kit — a
+  missing claim clamps to `read-only`, a malformed claim is refused (#1394).
 
 ### Operator surface
 

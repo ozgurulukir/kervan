@@ -44,6 +44,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
 use tracing::{debug, info, warn};
 pub(super) mod legs;
+mod trust_scope;
 
 /// Default wall-clock ceiling for one cross-host meta-tool call (sub-agent
 /// runs are long; the caller-side abort frame is the early-exit path).
@@ -1555,7 +1556,7 @@ impl MeshStreamRouter {
     async fn execute_inbound_request(
         self: Arc<Self>,
         node_id: &str,
-        request: MetaToolRpcRequest,
+        mut request: MetaToolRpcRequest,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let worker = self.worker.read().await.clone();
@@ -1589,10 +1590,9 @@ impl MeshStreamRouter {
         // closed before the consent gate or worker ever sees it.
         let authenticated = {
             let reg = self.registry.read().await;
-            reg.get_peer(node_id)
-                .map(|p| (p.node_urn.clone(), p.trust_tier))
+            reg.get_peer(node_id).cloned()
         };
-        let Some((authenticated_caller_urn, owner_tier)) = authenticated else {
+        let Some(peer) = authenticated else {
             let msg = format!(
                 "peer '{node_id}' is not pinned in the registry; refusing remote execution"
             );
@@ -1602,6 +1602,8 @@ impl MeshStreamRouter {
                 .await;
             return;
         };
+        let authenticated_caller_urn = peer.node_urn.clone();
+        let owner_tier = peer.trust_tier;
         if request.caller_node_urn != authenticated_caller_urn {
             let msg = format!(
                 "inbound caller_node_urn '{}' does not match the authenticated peer URN '{authenticated_caller_urn}'; refusing remote execution",
@@ -1612,6 +1614,30 @@ impl MeshStreamRouter {
                 .send_attested_error(node_id, &request.call_id, &msg)
                 .await;
             return;
+        }
+
+        // Originating workspace trust scope (#1394): validate the wire claim
+        // against the pinned peer's tier/project authorization before consent
+        // or the worker bridge sees it. A missing field clamps to read-only,
+        // never to `Unchecked`, so an older or hostile dispatcher cannot
+        // silently grant mutating tools on the executing node.
+        if request.tool_name == "subagent_task" {
+            match trust_scope::resolve_inbound_trust_scope(&request.input, &peer) {
+                Ok(scope) => {
+                    // Replace the wire claim with the validated canonical
+                    // spelling so the worker consumes only the authenticated
+                    // decision (same inbound-rewrite pattern as prompt
+                    // sanitization in `MeshWorker::execute_request`).
+                    request.input["trust_scope"] = serde_json::json!(scope.as_wire_str());
+                }
+                Err(msg) => {
+                    self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
+                    let _ = self
+                        .send_attested_error(node_id, &request.call_id, &msg)
+                        .await;
+                    return;
+                }
+            }
         }
 
         // Cross-node Consent Gate (#636): elevated (non read-only) tool

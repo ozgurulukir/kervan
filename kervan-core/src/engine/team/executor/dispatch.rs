@@ -55,6 +55,9 @@ pub(super) struct SpawnDispatch {
     pub(super) kit: crate::engine::kit::HeadlessEngineKit,
     pub(super) event_tx: Option<broadcast::Sender<crate::engine::team::events::TeamEvent>>,
     pub(super) budget: TeamBudgetGuard,
+    /// Originating workspace trust scope (#1394), stamped on the wire for
+    /// remote sub-agents so the executing node enforces the same scope.
+    pub(super) trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
 // ── dispatch_agent (pre-flight + assembly) ───────────────────────────────
@@ -284,6 +287,7 @@ impl TeamExecutor {
             kit,
             event_tx: self.event_tx.clone(),
             budget: budget.clone(),
+            trust_scope: self.trust_scope,
         })
     }
 }

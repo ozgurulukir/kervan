@@ -30,6 +30,16 @@ use tokio::sync::{watch, Notify, RwLock};
 /// Builds the caller-side dispatch over the production mesh dispatcher.
 macro_rules! make_dispatch {
     ($caller:expr, $peer:expr, $vk:expr, $agent:expr, $abort_rx:expr) => {
+        make_dispatch!(
+            $caller,
+            $peer,
+            $vk,
+            $agent,
+            $abort_rx,
+            kervan_core::engine::trust::TrustScopeStatus::Unchecked
+        )
+    };
+    ($caller:expr, $peer:expr, $vk:expr, $agent:expr, $abort_rx:expr, $scope:expr) => {
         RemoteSubagentDispatch {
             dispatcher: Arc::new(
                 MeshToolDispatcher::new(Arc::clone(&$caller.router))
@@ -50,6 +60,7 @@ macro_rules! make_dispatch {
             policy: None,
             deliverables: Vec::new(),
             catalog: None,
+            trust_scope: $scope,
             abort_rx: $abort_rx,
         }
     };
@@ -443,6 +454,7 @@ async fn test_remote_dispatch_preserves_prompt_verbatim_and_task_headline() {
         policy: None,
         deliverables: Vec::new(),
         catalog: None,
+        trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
         abort_rx,
     };
 
@@ -493,6 +505,7 @@ async fn test_remote_dispatch_prompt_exceeding_size_cap_fails_loudly_pre_send() 
         policy: None,
         deliverables: Vec::new(),
         catalog: None,
+        trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
         abort_rx,
     };
 
@@ -502,4 +515,157 @@ async fn test_remote_dispatch_prompt_exceeding_size_cap_fails_loudly_pre_send() 
 
     assert_eq!(err.code, "prompt_too_large");
     assert!(err.message.contains("exceeds maximum allowable size"));
+}
+
+#[tokio::test]
+async fn test_cross_host_dispatch_carries_originating_trust_scope() {
+    use kervan_core::engine::trust::{TrustScope, TrustScopeStatus};
+
+    let runner = Arc::new(WireRunner {
+        started: Arc::new(Notify::new()),
+        abort_observed: Arc::new(AtomicBool::new(false)),
+        hold_until_abort: false,
+        seen_spec: StdMutex::new(None),
+    });
+    let (caller, executor) = setup_pair(
+        Some(runner.clone() as Arc<dyn SubagentRunner>),
+        vec!["*".to_string()],
+    )
+    .await;
+
+    let (abort_tx, abort_rx) = watch::channel(false);
+    let agent = SubAgent::new("agent-scope", "read-only remote work");
+    let peer = capability_for(&executor);
+    let result = execute_remote_subagent(make_dispatch!(
+        caller,
+        peer,
+        &executor.identity.verifying_key().unwrap(),
+        agent,
+        abort_rx,
+        TrustScopeStatus::Trusted(TrustScope::ReadOnly)
+    ))
+    .await
+    .expect("cross-host dispatch succeeds");
+    assert!(result.success);
+
+    let seen = runner
+        .seen_spec
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("remote runner executed");
+    assert_eq!(
+        seen.trust_scope,
+        TrustScopeStatus::Trusted(TrustScope::ReadOnly),
+        "originating read-only scope must reach the executing node"
+    );
+    abort_tx.send(true).ok();
+}
+
+#[tokio::test]
+async fn test_inbound_malformed_trust_scope_is_refused_before_runner() {
+    use kervan_core::tools::builtins::remote_proxy::{MetaToolRpcRequest, RemoteToolDispatcher};
+
+    let runner = Arc::new(WireRunner {
+        started: Arc::new(Notify::new()),
+        abort_observed: Arc::new(AtomicBool::new(false)),
+        hold_until_abort: false,
+        seen_spec: StdMutex::new(None),
+    });
+    let (caller, executor) = setup_pair(
+        Some(runner.clone() as Arc<dyn SubagentRunner>),
+        vec!["*".to_string()],
+    )
+    .await;
+
+    let dispatcher =
+        MeshToolDispatcher::new(Arc::clone(&caller.router)).with_timeout(Duration::from_secs(30));
+    let request = MetaToolRpcRequest {
+        call_id: "forged-scope-1".to_string(),
+        tool_name: "subagent_task".to_string(),
+        input: serde_json::json!({
+            "agent_id": "agent-forged",
+            "prompt": "do work",
+            "project_slug": "project-alpha",
+            "trust_scope": "admin",
+        }),
+        caller_node_urn: caller.identity.node_urn.clone(),
+        locality: kervan_core::tools::trait_def::ExecutionLocality::Remote {
+            node_urn: executor.identity.node_urn.clone(),
+            node_alias: executor.identity.alias.clone(),
+            owner_pubkey_hex: executor.identity.node_id.clone(),
+        },
+        timestamp: kervan_core::utils::time::now_secs(),
+    };
+    let response = dispatcher
+        .dispatch(&executor.identity.node_urn, request)
+        .await
+        .expect("attested refusal arrives");
+    assert!(response.result.is_error, "malformed scope must be refused");
+    let err = response.result.data["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("invalid 'trust_scope'"),
+        "refusal must name the bad claim: {err}"
+    );
+    assert!(
+        runner.seen_spec.lock().unwrap().is_none(),
+        "runner must never be invoked for a malformed trust scope"
+    );
+}
+
+#[tokio::test]
+async fn test_inbound_missing_trust_scope_clamps_to_read_only() {
+    use kervan_core::engine::trust::{TrustScope, TrustScopeStatus};
+    use kervan_core::tools::builtins::remote_proxy::{MetaToolRpcRequest, RemoteToolDispatcher};
+
+    let runner = Arc::new(WireRunner {
+        started: Arc::new(Notify::new()),
+        abort_observed: Arc::new(AtomicBool::new(false)),
+        hold_until_abort: false,
+        seen_spec: StdMutex::new(None),
+    });
+    let (caller, executor) = setup_pair(
+        Some(runner.clone() as Arc<dyn SubagentRunner>),
+        vec!["*".to_string()],
+    )
+    .await;
+
+    let dispatcher =
+        MeshToolDispatcher::new(Arc::clone(&caller.router)).with_timeout(Duration::from_secs(30));
+    let request = MetaToolRpcRequest {
+        call_id: "legacy-scope-1".to_string(),
+        tool_name: "subagent_task".to_string(),
+        // Legacy dispatcher omits trust_scope entirely.
+        input: serde_json::json!({
+            "agent_id": "agent-legacy",
+            "prompt": "do work",
+            "project_slug": "project-alpha",
+        }),
+        caller_node_urn: caller.identity.node_urn.clone(),
+        locality: kervan_core::tools::trait_def::ExecutionLocality::Remote {
+            node_urn: executor.identity.node_urn.clone(),
+            node_alias: executor.identity.alias.clone(),
+            owner_pubkey_hex: executor.identity.node_id.clone(),
+        },
+        timestamp: kervan_core::utils::time::now_secs(),
+    };
+    let response = dispatcher
+        .dispatch(&executor.identity.node_urn, request)
+        .await
+        .expect("attested response arrives");
+    assert!(
+        !response.result.is_error,
+        "legacy omission must clamp, not fail"
+    );
+    let seen = runner
+        .seen_spec
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("remote runner executed");
+    assert_eq!(
+        seen.trust_scope,
+        TrustScopeStatus::Trusted(TrustScope::ReadOnly),
+        "missing trust_scope must never silently grant mutating execution"
+    );
 }
