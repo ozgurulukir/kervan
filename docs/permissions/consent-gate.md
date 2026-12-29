@@ -13,7 +13,8 @@ meta-tool calls) cross a node boundary and get their own approval gate:
 
 ### Policy
 
-- **Read-only** inbound tools run without prompting.
+- **Read-only** inbound tools run without prompting unless their own
+  `Tool::check_permissions` returns `Ask`, which elevates them into the gate.
 - **Mutating or destructive** inbound tools (everything else, classified per
   registered tool via `MeshWorker::consent_risk`) suspend and raise an
   operator consent request. Fails closed: rejection or the **120 s** ceiling
@@ -24,7 +25,8 @@ meta-tool calls) cross a node boundary and get their own approval gate:
   `ToolError::Refused`, signed as `"kind": "refused"` for caller health
   accounting) that operator consent cannot override; `updated_input`
   substitutions are re-validated and re-sanitized before `call`. An `Ask`
-  without substitution is left to the router's consent check below.
+  without substitution is decided by the router's consent check below, which
+  also elevates read-only tools whose `check_permissions` asks.
 - The sanctioned `subagent_task` dispatch channel is **exempt** from the
   interactive gate: it already carries its own guard stack (Director-tier
   floor, tenant boundary, worktree containment, prompt sanitization, headless

@@ -91,6 +91,29 @@ impl MeshWorker {
         })
     }
 
+    /// Whether a registered tool's own `check_permissions` asks for operator
+    /// consent (#1392). The router uses this to elevate read-only tools whose
+    /// permission check returns `Ask` into the consent gate, so `is_read_only`
+    /// alone cannot bypass a tool-level `Ask`.
+    pub async fn asks_permission(
+        &self,
+        tool_name: &str,
+        input: &serde_json::Value,
+        context: &ToolContext,
+    ) -> bool {
+        let tool = {
+            let tools_guard = self.tools.read().await;
+            tools_guard.get(tool_name).cloned()
+        };
+        let Some(tool) = tool else {
+            return false;
+        };
+        matches!(
+            tool.check_permissions(input, context).await,
+            ToolPermissionCheckResult::Ask { .. }
+        )
+    }
+
     /// Binds the local CAS store so caller-requested deliverables produced by
     /// inbound executions are published into it (issue #160 item 5). Unbound
     /// (the default), no manifest is ever produced.
@@ -179,7 +202,9 @@ impl MeshWorker {
                 continue;
             }
             let clean = self.extraction_guard.sanitize_prompt(raw).map_err(|e| {
-                ToolError::ExecutionFailed(format!("Inbound sub-agent {field} rejected: {e}"))
+                // A policy refusal, not a tool malfunction (#1400): keep the
+                // same typed Refused shape on both inbound and substituted input.
+                ToolError::Refused(format!("Inbound sub-agent {field} rejected: {e}"))
             })?;
             input[field] = serde_json::Value::String(clean);
         }
@@ -1199,7 +1224,7 @@ mod tests {
         let identity = NodeIdentity::generate(Some("worker-node".to_string()));
         let worker = MeshWorker::new(identity.clone(), None);
 
-        // Valid substitution reaches `call`, and CAS publication sees it too.
+        // Valid substitution reaches `call`.
         let (tool, called, seen) = permission_tool(
             "rewriting_tool",
             ToolPermissionCheckResult::Allow {
@@ -1307,6 +1332,10 @@ mod tests {
             )
             .await
             .expect_err("substituted instruction text must be re-guarded");
+        assert!(
+            matches!(err, ToolError::Refused(_)),
+            "injection guard refusal must be typed Refused for #1400 accounting, got: {err:?}"
+        );
         assert!(
             err.to_string().contains("rejected"),
             "expected injection guard refusal, got: {err}"
