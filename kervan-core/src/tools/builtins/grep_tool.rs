@@ -125,6 +125,16 @@ impl Tool for GrepTool {
         out_of_cwd_target(path, cwd, BoundaryAccess::Read).map(|t| (BoundaryAccess::Read, t))
     }
 
+    fn with_scoped_grants(
+        &self,
+        read_grants: crate::permissions::GrantedSearchDirs,
+        _write_grants: crate::permissions::GrantedWriteDirs,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(GrepTool::with_granted_dirs(
+            read_grants,
+        )))
+    }
+
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
         true
     }
