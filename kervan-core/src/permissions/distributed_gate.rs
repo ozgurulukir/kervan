@@ -4,6 +4,7 @@
 // require operator approval. Execution suspends and presents an interactive prompt
 // to the operator. Fails closed upon rejection or timeout (120s).
 
+use crate::brand::NODE_URN_PREFIX;
 use crate::tools::trait_def::ExecutionLocality;
 use crate::utils::time::now_secs;
 use serde::{Deserialize, Serialize};
@@ -177,19 +178,14 @@ impl DistributedConsentGate {
         );
         let mut allowlist = self.session_allowlist.write().await;
         let now = std::time::Instant::now();
-        match allowlist.get(&key) {
-            Some(entry)
-                if risk_tier <= entry.approved_tier
-                    && now.duration_since(entry.granted_at) < self.session_allowlist_ttl =>
-            {
-                true
-            }
-            Some(_) => {
-                allowlist.remove(&key);
-                false
-            }
-            None => false,
+        let Some(entry) = allowlist.get(&key) else {
+            return false;
+        };
+        if now.saturating_duration_since(entry.granted_at) >= self.session_allowlist_ttl {
+            allowlist.remove(&key);
+            return false;
         }
+        risk_tier <= entry.approved_tier
     }
 
     /// Registers a consent request and returns a receiver to await the operator's decision.
@@ -312,13 +308,17 @@ impl DistributedConsentGate {
         self.pending.read().await.len()
     }
 
-    /// Revokes all session approvals granted to an originating peer, called
-    /// when that peer disconnects (#1396).
+    /// Revokes a peer's session approvals on disconnect (#1396), accepting bare node ids and URNs.
     pub async fn clear_session_allowlist_for_origin(&self, originating_node_id: &str) {
+        let bare = originating_node_id
+            .strip_prefix(NODE_URN_PREFIX)
+            .unwrap_or(originating_node_id);
         self.session_allowlist
             .write()
             .await
-            .retain(|(origin, _, _), _| origin != originating_node_id);
+            .retain(|(origin, _, _), _| {
+                origin.strip_prefix(NODE_URN_PREFIX).unwrap_or(origin) != bare
+            });
     }
 }
 

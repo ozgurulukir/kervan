@@ -141,7 +141,7 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
    - The human operator is prompted for interactive confirmation with a 120-second timeout ceiling.
    - Available decisions:
      - **`AllowOnce`**: Permits the single in-flight tool invocation.
-     - **`AllowSession`**: Caches approval in an in-memory session allowlist for repeated invocations within the same daemon lifecycle.
+     - **`AllowSession`**: Caches approval in an in-memory session allowlist for repeated invocations for 15 minutes (`DEFAULT_SESSION_ALLOWLIST_TTL`) or until the originating peer disconnects (#1396).
      - **`Deny`**: Aborts execution fail-closed.
 4. **Anti-Exfiltration & Ephemeral Worktree DLP (`ExtractionGuard`)**:
    - Fast regex scanning scrubs sensitive tokens (Bearer, `sk-*`, `xox*`, `kervan-*`, and private key blocks) with `[REDACTED_SECRET]`.

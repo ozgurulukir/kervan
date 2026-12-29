@@ -350,6 +350,45 @@ async fn session_allowlist_expires_after_ttl() {
 }
 
 #[tokio::test]
+async fn higher_tier_check_does_not_revoke_valid_lower_tier_grant() {
+    let gate = DistributedConsentGate::new(Duration::from_secs(5));
+
+    let gate_clone = gate.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let pending = gate_clone.list_pending().await;
+        gate_clone
+            .respond(&pending[0].request_id, ConsentDecision::AllowSession)
+            .await;
+    });
+    let first = gate
+        .check_or_request_consent(
+            "node-a",
+            "node-b",
+            "builder",
+            "bash",
+            ExecutionLocality::Local,
+            "medium op",
+            RiskTier::Medium,
+        )
+        .await;
+    assert!(first.is_ok());
+
+    // A higher-tier check must fail closed without deleting the unexpired Medium grant.
+    assert!(
+        !gate
+            .is_session_allowed("node-a", "node-b", "bash", RiskTier::High)
+            .await
+    );
+    assert_eq!(gate.session_allowlist.read().await.len(), 1);
+    assert!(
+        gate.is_session_allowed("node-a", "node-b", "bash", RiskTier::Medium)
+            .await,
+        "an unexpired lower-tier grant must survive a higher-tier check"
+    );
+}
+
+#[tokio::test]
 async fn clearing_session_allowlist_for_origin_revokes_only_that_peer() {
     let gate = DistributedConsentGate::new(Duration::from_secs(5));
 
@@ -386,5 +425,67 @@ async fn clearing_session_allowlist_for_origin_revokes_only_that_peer() {
         gate.is_session_allowed("node-b", "node-self", "bash", RiskTier::Medium)
             .await,
         "another peer's grant must survive"
+    );
+}
+
+#[tokio::test]
+async fn clearing_session_allowlist_for_origin_revokes_urn_keyed_grants() {
+    let gate = DistributedConsentGate::new(Duration::from_secs(5));
+
+    // `RemoteToolProxy` keys grants by canonical caller URN, while the router's
+    // disconnect path passes the bare hex node id (#1396).
+    for (origin, tool) in [
+        ("node-a", "bash"),
+        ("urn:kervan:node:node-a", "remote_bash"),
+        ("urn:kervan:node:node-b", "remote_bash"),
+    ] {
+        let gate_clone = gate.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let pending = gate_clone.list_pending().await;
+            gate_clone
+                .respond(&pending[0].request_id, ConsentDecision::AllowSession)
+                .await;
+        });
+        let res = gate
+            .check_or_request_consent(
+                origin,
+                "node-self",
+                "builder",
+                tool,
+                ExecutionLocality::Local,
+                "op",
+                RiskTier::Medium,
+            )
+            .await;
+        assert!(res.is_ok());
+    }
+
+    gate.clear_session_allowlist_for_origin("node-a").await;
+    assert!(
+        !gate
+            .is_session_allowed("node-a", "node-self", "bash", RiskTier::Medium)
+            .await
+    );
+    assert!(
+        !gate
+            .is_session_allowed(
+                "urn:kervan:node:node-a",
+                "node-self",
+                "remote_bash",
+                RiskTier::Medium
+            )
+            .await,
+        "URN-keyed grants from the disconnecting peer must be revoked"
+    );
+    assert!(
+        gate.is_session_allowed(
+            "urn:kervan:node:node-b",
+            "node-self",
+            "remote_bash",
+            RiskTier::Medium
+        )
+        .await,
+        "another peer's URN-keyed grant must survive"
     );
 }

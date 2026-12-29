@@ -476,7 +476,12 @@ async fn peer_disconnect_revokes_that_peers_session_consent_grants() {
     let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(5)));
     router.set_consent_gate(gate.clone()).await;
 
-    for origin in ["peer-a", "peer-b"] {
+    for (origin, tool) in [
+        ("peer-a", "bash"),
+        ("urn:kervan:node:peer-a", "remote_bash"),
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
         let responder = gate.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -490,7 +495,7 @@ async fn peer_disconnect_revokes_that_peers_session_consent_grants() {
                 origin,
                 "urn:kervan:node:local-node",
                 "remote-peer",
-                "bash",
+                tool,
                 ExecutionLocality::Local,
                 "bash('cargo build')",
                 RiskTier::High,
@@ -498,47 +503,42 @@ async fn peer_disconnect_revokes_that_peers_session_consent_grants() {
             .await;
         assert!(res.is_ok(), "session approval for {origin} must succeed");
     }
-    assert!(
-        gate.is_session_allowed(
-            "peer-a",
-            "urn:kervan:node:local-node",
-            "bash",
-            RiskTier::High
-        )
-        .await
-    );
-    assert!(
-        gate.is_session_allowed(
-            "peer-b",
-            "urn:kervan:node:local-node",
-            "bash",
-            RiskTier::High
-        )
-        .await
-    );
+    for (origin, tool) in [
+        ("peer-a", "bash"),
+        ("urn:kervan:node:peer-a", "remote_bash"),
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
+        assert!(
+            gate.is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await
+        );
+    }
 
     router.disconnect_peer("peer-a").await;
-    assert!(
-        !gate
-            .is_session_allowed(
-                "peer-a",
-                "urn:kervan:node:local-node",
-                "bash",
-                RiskTier::High
-            )
-            .await,
-        "disconnect must revoke the peer's cached session grant"
-    );
-    assert!(
-        gate.is_session_allowed(
-            "peer-b",
-            "urn:kervan:node:local-node",
-            "bash",
-            RiskTier::High
-        )
-        .await,
-        "other peers' grants must survive"
-    );
+    for tool in ["bash", "remote_bash"] {
+        let origin = if tool == "bash" {
+            "peer-a"
+        } else {
+            "urn:kervan:node:peer-a"
+        };
+        assert!(
+            !gate
+                .is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await,
+            "disconnect must revoke the peer's cached session grant ({tool})"
+        );
+    }
+    for (origin, tool) in [
+        ("peer-b", "bash"),
+        ("urn:kervan:node:peer-b", "remote_bash"),
+    ] {
+        assert!(
+            gate.is_session_allowed(origin, "urn:kervan:node:local-node", tool, RiskTier::High)
+                .await,
+            "other peers' grants must survive"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
