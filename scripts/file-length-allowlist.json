@@ -496,8 +496,8 @@
     "reason": "record_pending_consent factored method on MeshServerState, inbound + outbound recording (#1300 review B1)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 1029,
-    "reason": "inbound is_enabled and validate_input seam parity (#1389); typed Refused validation refusals and attested refused envelope (#1400)"
+    "max": 1341,
+    "reason": "tool-level check_permissions gate, sanitizer extraction, and hermetic permission refusal tests on the inbound mesh worker (#1392)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 1060,
