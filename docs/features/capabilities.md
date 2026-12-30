@@ -65,7 +65,7 @@ A closed learning loop:
 
 - **Upload files** — PDF, DOCX, images, and text files (`.md`, `.txt`, `.json`, `.csv`, logs, source code) via web chat, desktop picker, or CLI (`@file.pdf`, `@notes.md`)
 - **Route A** — client-side text extraction (mammoth for DOCX, pdf-parse for PDF)
-- **Route B** — native API document blocks (PDF sent directly to Claude/OpenAI)
+- **Route B** — native API document blocks (PDF sent directly to Claude/OpenAI; OpenAI-compatible providers inline DOCX and text documents as capped, provenance-framed text)
 - **Daemon-side DOCX** — gateway attachment parsing runs a hardened internal extractor (single fixed part, 32 MiB decompression cap, fail-closed on malformed archives); see [INTERNALS](../internals/README.md)
 - **Image understanding** — photos analyzed via multimodal API (both Anthropic and OpenAI compatible)
 - **Tab completion** — `@` triggers file path completion in CLI
