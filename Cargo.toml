@@ -19,9 +19,15 @@ strip = "symbols"
 # silently diverge from what the tests exercised.
 overflow-checks = true
 
-# Unified lint policy. Clippy runs with `-D warnings` in CI and in
-# `npm run lint`; these entries make the same policy apply to plain
-# `cargo check` / `cargo clippy` in every member.
+# Unified lint policy: declared once here and inherited by every member through
+# `[lints] workspace = true`, so the same levels hold whichever crate a
+# contributor is building, without anyone having to repeat the flags clippy
+# runs with in CI and in `npm run lint`. Under a plain `cargo clippy` these
+# levels warn rather than error — only an explicit `deny` (see
+# `await_holding_lock` below) fails the run. Plain `cargo check` and
+# `cargo test` enforce the `rustc` lints here but not the clippy ones: cargo
+# passes `--warn=clippy::…`/`--deny=clippy::…` through to rustc, which ignores
+# tool lints like `clippy::*` — only `cargo clippy` applies them.
 # `unsafe` is used legitimately in the sandbox (libc uid/gid, kill), so it is
 # deliberately not forbidden here.
 [workspace.lints.rust]
@@ -29,4 +35,19 @@ unsafe_op_in_unsafe_fn = "warn"
 unused_must_use = "warn"
 
 [workspace.lints.clippy]
-all = "warn"
+# `all` sits at priority -1 so the explicit entry below outranks it. With both
+# at the default priority 0, clippy's `lint_groups_priority` warns ("lint group
+# `all` has the same priority (0) as a lint") and rustc keeps the group's
+# level, silently downgrading the deny to the warn it already implied — plus
+# the gates' `-D warnings` turns that warning into a build error.
+all = { level = "warn", priority = -1 }
+# A `std::sync::Mutex`/`RwLock` guard held across an `.await` is not
+# async-aware: it stays locked for the whole await, so every other task that
+# wants that lock is blocked for that long — and because a task waiting on the
+# lock can be the one whose progress the await needs, it can deadlock rather
+# than merely stall. (`tokio::sync`'s own locks are async-aware and are not
+# what this lint reports.) `clippy::all` already reports this one, so the
+# `-D warnings` pass failed on it before; denying it here makes the plain
+# `cargo clippy` a contributor runs fail too, at the point they can still see
+# what they just wrote.
+await_holding_lock = "deny"
