@@ -20,10 +20,15 @@ main(): discover_mcp_servers(cwd)            — mcp.json × 5 locations, first-
       → manager.boot_and_register()          — one bridge bucket per slot with a catalog
       → registry.install_tail(...)           — AgentTool (registry view) + ToolSearchTool
 
-config.reload: discover_scoped_servers(cwd, cfg)   — same discovery + boot scope filter (#1333)
+config.reload / config.set mcp_*:
+      → discover_scoped_servers(cwd, cfg)          — same discovery + boot scope filter (#1333, #1375)
       → ConnectionManager::reconcile(servers, cfg) — start / restart / stop / unchanged / skipped
       → registry.remove_server_tools(name)         — withdraw a stopped server's bucket
 ```
+
+`config.set` on any `mcp_*` key runs the same discovery + reconcile path before
+broadcasting `config/reloaded`, and reports non-reloadable specs in its
+`non_reloadable_ignored` response field (#1375).
 
 ### Constraints and mechanisms
 

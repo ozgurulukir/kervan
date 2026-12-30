@@ -196,8 +196,19 @@ export const configCommand: CliCommand = {
           ? "[REDACTED]"
           : maskSecretValues(res.value);
         console.log(
-          `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(displayValue)}\n`,
+          `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(displayValue)}`,
         );
+        if (
+          Array.isArray(res.non_reloadable_ignored) &&
+          res.non_reloadable_ignored.length > 0
+        ) {
+          for (const item of res.non_reloadable_ignored) {
+            console.log(
+              `  ${FG_ORANGE}⚠ Ignored (requires daemon restart):${RESET} ${DIM}${item}${RESET}`,
+            );
+          }
+        }
+        console.log();
       } catch (err: any) {
         console.error(
           `\n${FG_RED}Failed to set config: ${err.message || err}${RESET}\n`,

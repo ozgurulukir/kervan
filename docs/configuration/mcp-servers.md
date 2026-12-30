@@ -12,16 +12,17 @@ spawning `stdio` processes and reaching `http` (Streamable HTTP) / `sse`
 (legacy HTTP+SSE) endpoints — and registers their tools as
 `mcp__<server>__<tool>` in a live catalog: `notifications/tools/list_changed`
 and `/mcp refresh [server]` re-fetch catalogs and republish without a
-restart. **`kervan config reload` also reconciles the server set itself
-(#1333):** newly added servers start, edited ones (or a changed launch knob
+restart. **`kervan config reload` — and `config.set` on any `mcp_*` key —
+also reconciles the server set itself (#1333, #1375):** newly added servers start, edited ones (or a changed launch knob
 such as `mcp_startup_timeout_secs` / `mcp_deferred_tools`) are rebuilt,
 removed or disabled ones are stopped with their tool bucket withdrawn, and an
 `mcp_enabled` flip applies live (`false` stops every server). A spec that
 cannot be applied live (unsupported transport, missing command or http(s)
 url) is kept visible as `skipped` in `listMcpServers` and named in the
-reload response's `non_reloadable_ignored` on the reload that introduces or
-changes it — a reload never reports a silent clean success for a newly
-invalid spec (a later reload with the spec unchanged reports it `unchanged`).
+reload or `config.set` response's `non_reloadable_ignored` on the call that
+introduces or changes it — neither ever reports a silent clean success for a
+newly invalid spec (a later reconcile with the spec unchanged reports it
+`unchanged`).
 No daemon restart is needed.
 
 ```json

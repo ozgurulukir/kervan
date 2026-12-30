@@ -829,6 +829,7 @@ export interface ConfigSetResult {
   success: boolean;
   key: string;
   value: unknown;
+  non_reloadable_ignored?: string[];
 }
 
 // ── Evolution: trajectory attribution (#382) ──

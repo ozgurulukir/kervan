@@ -9,6 +9,13 @@ use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 /// could otherwise each clone the same pre-mutation config and persist a
 /// stale snapshot, leaving disk and live state diverged (TOCTOU lost update).
 pub(super) static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Serializes `config.set` end to end (mutation + live reconciliation + reply)
+/// so two concurrent MCP key mutations cannot reconcile in the reverse order of
+/// their disk writes and leave the live runtime out of sync (#1375). Tokio's
+/// mutex is used because the guard spans awaits; the std mutex above stays
+/// scoped to the synchronous read-modify-save cycle shared with telemetry.
+static CONFIG_SET_SERIAL_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
     let mut conn_guard = writer.lock().await;
@@ -350,6 +357,7 @@ pub(super) async fn scm_config_set(
     value: serde_json::Value,
     confirm: bool,
 ) {
+    let _serial_guard = CONFIG_SET_SERIAL_LOCK.lock().await;
     let (mutation_result, updated_cfg) = match mutate_config_at_path(
         &shared.config_path,
         std::path::Path::new(&shared.workspace_cwd),
@@ -367,6 +375,7 @@ pub(super) async fn scm_config_set(
 
     match mutation_result {
         Ok(ret_val) => {
+            let mut non_reloadable_ignored = Vec::new();
             if let Some(new_cfg) = updated_cfg {
                 shared
                     .memory_stores
@@ -386,6 +395,12 @@ pub(super) async fn scm_config_set(
                 if key.starts_with("trust_gate.") {
                     crate::startup::reseed_skill_catalog(shared, &new_cfg.trust_gate).await;
                 }
+                // #1375: `config/reloaded` must mean the live MCP runtime
+                // actually reconciled, not just that the file changed (#1355).
+                if super::mcp::is_mcp_config_key(&key) {
+                    non_reloadable_ignored =
+                        super::mcp::reload_mcp_reconcile(shared, &new_cfg, Vec::new()).await;
+                }
             }
             let mut val_for_resp = ret_val;
             mask_secret_values(&mut val_for_resp);
@@ -394,6 +409,10 @@ pub(super) async fn scm_config_set(
                 "key": key,
                 "value": val_for_resp,
             });
+            if !non_reloadable_ignored.is_empty() {
+                resp_json["non_reloadable_ignored"] =
+                    serde_json::to_value(&non_reloadable_ignored).unwrap();
+            }
             if key == "openai_base_url" || key == "api_type" || key == "wake.webhook_bind" {
                 let warn = format!(
                     "Setting '{key}' requires a daemon restart to take effect on the running daemon/API client."
