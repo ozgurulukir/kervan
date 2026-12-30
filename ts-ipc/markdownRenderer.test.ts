@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { renderMarkdownWithSmartui } from "./markdownSmartui.js";
 import { renderMarkdown } from "./markdownRenderer.js";
+import { sanitizeTerminalText } from "./sanitize.js";
 
 describe("CLI smartui degradation (#889)", () => {
   it("degrades a smartui fence to readable text, not a JSON code block", () => {
@@ -21,6 +22,32 @@ describe("CLI smartui degradation (#889)", () => {
       "fallback note present",
     );
     assert.ok(!out.includes("{ not json }"), "raw body not leaked");
+  });
+
+  it("strips JSON-escaped terminal sequences the smartui conversion reintroduces (#1502)", () => {
+    // The fence body carries literal \u001b / \u0007 JSON escapes, which
+    // caller-side sanitization cannot see as escapes; JSON.parse in the
+    // smartui conversion decodes them back into raw control bytes.
+    const input =
+      '```smartui\n{"type":"text","text":"\\u001b[2J\\u001b]52;c;cGF5bG9hZA==\\u0007after"}\n```';
+    const hostile = ["\x1b[2J", "\x1b]52;c;cGF5bG9hZA==\x07", "\x07"];
+    // Mirrors both CLI call sites, which sanitize before this call.
+    const out = renderMarkdownWithSmartui(sanitizeTerminalText(input));
+    for (const seq of hostile) {
+      assert.ok(
+        !out.includes(seq),
+        `raw sequence survived conversion: ${JSON.stringify(seq)}`,
+      );
+    }
+    assert.ok(!out.includes("\x1b]"), "no OSC sequence survives conversion");
+    assert.ok(out.includes("after"), "benign smartui text still renders");
+    // The renderer's own SGR codes are added after sanitization, so
+    // legitimate markdown styling is unaffected.
+    assert.match(renderMarkdownWithSmartui("**bold**"), /\x1b\[[0-9;]*m/);
+    // Defense in depth: the helper is safe even without a sanitizing caller.
+    const direct = renderMarkdownWithSmartui(input);
+    assert.ok(!direct.includes("\x1b[2J"), "screen clear survives direct call");
+    assert.ok(!direct.includes("\x1b]"), "OSC survives direct call");
   });
 
   it("base renderMarkdown still renders a plain js fence as a code block", () => {
