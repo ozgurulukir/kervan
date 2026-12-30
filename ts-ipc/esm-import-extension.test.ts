@@ -183,6 +183,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli/pasteInput.ts": ["readline"],
   "cli/voiceRecorder.ts": ["node:child_process"],
   "cli/types.ts": ["readline"],
+  "cli/atFileAttachments.ts": ["fs", "path"],
 };
 
 /**

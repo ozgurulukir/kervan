@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { IconClose, IconFileText, IconPaperclip } from "../../components/Icons";
 import { createAttachmentStore, formatFileSize } from "../attachments";
+import { DOCUMENT_ACCEPT } from "../textAttachments";
 import {
   canUseNativePicker,
   pickAttachmentsNative,
@@ -79,7 +80,7 @@ export function AttachmentButtons(props: AttachmentBarProps) {
         ref={docInput}
         id="docInput"
         type="file"
-        accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept={DOCUMENT_ACCEPT}
         multiple
         hidden
         aria-label="Document files"
@@ -90,11 +91,23 @@ export function AttachmentButtons(props: AttachmentBarProps) {
 }
 
 export function AttachmentBar(props: AttachmentBarProps) {
+  const pendingDocs = () => [
+    ...props.store.documents().map((doc, index) => ({
+      file: doc.file,
+      mediaType: doc.mediaType,
+      remove: () => props.store.removeDocument(index),
+    })),
+    ...props.store.texts().map((text, index) => ({
+      file: text.file,
+      mediaType: text.mediaType,
+      remove: () => props.store.removeText(index),
+    })),
+  ];
   return (
     <Show
       when={
         props.store.images().length > 0 ||
-        props.store.documents().length > 0 ||
+        pendingDocs().length > 0 ||
         props.store.notice()
       }
     >
@@ -128,14 +141,14 @@ export function AttachmentBar(props: AttachmentBarProps) {
             </For>
           </div>
         </Show>
-        <Show when={props.store.documents().length > 0}>
+        <Show when={pendingDocs().length > 0}>
           <div
             id="docPreview"
             class="preview-strip"
             aria-label="Pending documents"
           >
-            <For each={props.store.documents()}>
-              {(doc, index) => (
+            <For each={pendingDocs()}>
+              {(doc) => (
                 <div class="preview-doc-wrap">
                   <span class="preview-doc-icon" aria-hidden="true">
                     <IconFileText
@@ -155,7 +168,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
                     class="preview-thumb-del"
                     aria-label={"Remove " + doc.file.name}
                     title="Remove attachment"
-                    onClick={() => props.store.removeDocument(index())}
+                    onClick={doc.remove}
                   >
                     <IconClose size={12} />
                   </button>

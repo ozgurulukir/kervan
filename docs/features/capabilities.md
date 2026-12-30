@@ -63,7 +63,7 @@ A closed learning loop:
 
 ### 📄 Document Q&A
 
-- **Upload files** — PDF, DOCX, and images via Telegram or CLI (`@file.pdf`)
+- **Upload files** — PDF, DOCX, images, and text files (`.md`, `.txt`, `.json`, `.csv`, logs, source code) via web chat, desktop picker, or CLI (`@file.pdf`, `@notes.md`)
 - **Route A** — client-side text extraction (mammoth for DOCX, pdf-parse for PDF)
 - **Route B** — native API document blocks (PDF sent directly to Claude/OpenAI)
 - **Daemon-side DOCX** — gateway attachment parsing runs a hardened internal extractor (single fixed part, 32 MiB decompression cap, fail-closed on malformed archives); see [INTERNALS](../internals/README.md)

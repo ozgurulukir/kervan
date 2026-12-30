@@ -53,7 +53,7 @@
 | `/voice`                  | Voice input (requires whisper.cpp)                                |
 | `/telegram`               | Manage Telegram gateway: start, stop, status                      |
 | `/telemetry`              | Telemetry: status, on/off, stats, trends                          |
-| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)                           |
+| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images, text files)               |
 | `/abort`                  | Cancel current request (or press Ctrl+C)                          |
 | `/clear`                  | Clear screen                                                      |
 | `/help`                   | Show all commands                                                 |
