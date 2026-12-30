@@ -544,8 +544,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 733,
-    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
+    "max": 744,
+    "reason": "reconcile the live MCP runtime when config.set mutates an mcp_* key before broadcasting config/reloaded (#1375)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 320,
