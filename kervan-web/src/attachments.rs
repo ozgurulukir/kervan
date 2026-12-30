@@ -12,6 +12,9 @@ pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_ATTACHMENT_DATA_CHARS: usize = 10 * 1024 * 1024;
 /// Aggregate base64 character cap (~15 MB decoded).
 pub const MAX_TOTAL_ATTACHMENT_DATA_CHARS: usize = 2 * MAX_ATTACHMENT_DATA_CHARS;
+/// UTF-8 byte cap for a `text` block before the truncation trailer (#1475).
+/// Matches `DOCX_TEXT_CAP_BYTES` in `kervan-core/src/doc_upload.rs`.
+pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 400_000;
 
 const ALLOWED_DOCUMENT_MEDIA_TYPES: &[&str] = &[
     "application/pdf",
@@ -23,11 +26,15 @@ const ALLOWED_DOCUMENT_MEDIA_TYPES: &[&str] = &[
 ];
 
 /// The sanitized shape sent on to the daemon — only permitted keys survive.
+/// `base64` blocks carry `source`; `text` blocks carry the framed text directly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SanitizedAttachment {
     #[serde(rename = "type")]
     pub kind: &'static str,
-    pub source: SanitizedSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SanitizedSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -69,6 +76,59 @@ fn is_base64(data: &str) -> bool {
     idx == bytes.len()
 }
 
+/// Sanitize one `image`/`document` base64 source into its wire shape.
+fn sanitize_base64_source(
+    attachment_kind: &str,
+    source: &serde_json::Map<String, Value>,
+    total: &mut usize,
+) -> Option<SanitizedSource> {
+    if source.get("type").and_then(Value::as_str) != Some("base64") {
+        return None;
+    }
+    let media_type = source.get("media_type").and_then(Value::as_str)?;
+    let media_ok = if attachment_kind == "image" {
+        is_allowed_image_media_type(media_type)
+    } else {
+        ALLOWED_DOCUMENT_MEDIA_TYPES.contains(&media_type)
+    };
+    if !media_ok {
+        return None;
+    }
+    let data = source.get("data").and_then(Value::as_str)?;
+    if data.is_empty()
+        || data.len() > MAX_ATTACHMENT_DATA_CHARS
+        || total.saturating_add(data.len()) > MAX_TOTAL_ATTACHMENT_DATA_CHARS
+        || !is_base64(data)
+    {
+        return None;
+    }
+    *total += data.len();
+    Some(SanitizedSource {
+        kind: "base64",
+        media_type: media_type.to_owned(),
+        data: data.to_owned(),
+    })
+}
+
+/// Sanitize one `text` block, clamping UTF-8 bytes with a truncation trailer.
+fn sanitize_text_block(raw_text: &str, total: &mut usize) -> Option<String> {
+    if raw_text.is_empty() || raw_text.len() > MAX_ATTACHMENT_DATA_CHARS {
+        return None;
+    }
+    let mut text = raw_text.to_owned();
+    if text.len() > MAX_TEXT_ATTACHMENT_BYTES {
+        kervan_core::text_util::truncate_utf8_bytes(&mut text, MAX_TEXT_ATTACHMENT_BYTES);
+        text.push_str(&format!(
+            "\n[document truncated at {MAX_TEXT_ATTACHMENT_BYTES} bytes]"
+        ));
+    }
+    if total.saturating_add(text.len()) > MAX_TOTAL_ATTACHMENT_DATA_CHARS {
+        return None;
+    }
+    *total += text.len();
+    Some(text)
+}
+
 /// Returns `None` for empty/invalid input; otherwise the rebuilt attachments.
 pub fn sanitize_attachments(raw: &Value) -> Option<Vec<SanitizedAttachment>> {
     let items = raw.as_array()?;
@@ -81,47 +141,41 @@ pub fn sanitize_attachments(raw: &Value) -> Option<Vec<SanitizedAttachment>> {
         let Some(item) = item.as_object() else {
             continue;
         };
-        let attachment_kind: &'static str = match item.get("type").and_then(Value::as_str) {
-            Some("image") => "image",
-            Some("document") => "document",
+        match item.get("type").and_then(Value::as_str) {
+            Some("image" | "document") => {
+                let attachment_kind: &'static str = if item["type"] == "image" {
+                    "image"
+                } else {
+                    "document"
+                };
+                let Some(source) = item.get("source").and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(source) = sanitize_base64_source(attachment_kind, source, &mut total)
+                else {
+                    continue;
+                };
+                sanitized.push(SanitizedAttachment {
+                    kind: attachment_kind,
+                    source: Some(source),
+                    text: None,
+                });
+            }
+            Some("text") => {
+                let Some(raw_text) = item.get("text").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(text) = sanitize_text_block(raw_text, &mut total) else {
+                    continue;
+                };
+                sanitized.push(SanitizedAttachment {
+                    kind: "text",
+                    source: None,
+                    text: Some(text),
+                });
+            }
             _ => continue,
-        };
-        let Some(source) = item.get("source").and_then(Value::as_object) else {
-            continue;
-        };
-        if source.get("type").and_then(Value::as_str) != Some("base64") {
-            continue;
         }
-        let Some(media_type) = source.get("media_type").and_then(Value::as_str) else {
-            continue;
-        };
-        let media_ok = if attachment_kind == "image" {
-            is_allowed_image_media_type(media_type)
-        } else {
-            ALLOWED_DOCUMENT_MEDIA_TYPES.contains(&media_type)
-        };
-        if !media_ok {
-            continue;
-        }
-        let Some(data) = source.get("data").and_then(Value::as_str) else {
-            continue;
-        };
-        if data.is_empty()
-            || data.len() > MAX_ATTACHMENT_DATA_CHARS
-            || total + data.len() > MAX_TOTAL_ATTACHMENT_DATA_CHARS
-            || !is_base64(data)
-        {
-            continue;
-        }
-        total += data.len();
-        sanitized.push(SanitizedAttachment {
-            kind: attachment_kind,
-            source: SanitizedSource {
-                kind: "base64",
-                media_type: media_type.to_owned(),
-                data: data.to_owned(),
-            },
-        });
     }
     (!sanitized.is_empty()).then_some(sanitized)
 }

@@ -68,15 +68,11 @@ import { runCompletionCommand } from "./cli/completion.js";
 import { buildCommandTable } from "./cli/commandTable.js";
 import { oneShotHelpText, wantsHelp } from "./cli/oneShotCommands.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
+import { resolveAtFileReferences } from "./cli/atFileAttachments.js";
 import * as fs from "fs";
 import { loadConfig, resolveApiKey } from "./config.js";
 import { runOnboard } from "./onboard.js";
 import { requireCoreBinary, selectCoreBinary } from "./coreBinary.js";
-// pdf-parse and mammoth are loaded dynamically for CJS compat; both
-// resolved lazily below, so this is not a static-import suppression point.
-let pdf: any;
-let mammoth: any;
-
 // ═══════════════════════════════════════════════════════════════
 // Spinner
 // ═══════════════════════════════════════════════════════════════
@@ -768,117 +764,19 @@ async function main() {
 
     // Check for @file references and convert to attachments
     let submitPayload: Record<string, unknown> = { prompt: input };
-    const atFileRegex = /@(\S+\.(png|jpg|jpeg|gif|webp|pdf|docx|doc))/gi;
-    const atMatches = input.match(atFileRegex);
-    if (atMatches) {
-      const attachments: Array<Record<string, unknown>> = [];
-      let textPart = input;
-      for (const match of atMatches) {
-        const filePath = match.slice(1); // remove @
-        const absPath = path.resolve(process.cwd(), filePath);
-        const ext = path.extname(filePath).toLowerCase().slice(1);
-        try {
-          const fileData = fs.readFileSync(absPath);
-          if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) {
-            // Image attachment
-            const mediaType = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-            attachments.push({
-              type: "image",
-              source: {
-                type: "base64",
-                media_type: mediaType,
-                data: fileData.toString("base64"),
-              },
-            });
-          } else if (ext === "pdf") {
-            // PDF — Route A: extract text for prompt; Route B: also send as document block
-            try {
-              if (!pdf) {
-                const pdfModule = await import("pdf-parse");
-                pdf =
-                  (pdfModule as { default?: typeof pdfModule }).default ??
-                  pdfModule;
-              }
-              const pdfData = await pdf(fileData);
-              const pdfText = pdfData.text || "";
-              if (pdfText.trim()) {
-                const maxChars = 100_000;
-                const truncated =
-                  pdfText.length > maxChars
-                    ? pdfText.slice(0, maxChars) +
-                      `\n\n[... document truncated, ${pdfText.length} chars total]`
-                    : pdfText;
-                // Prepend extracted text to the prompt
-                textPart = `[File: ${filePath} (${pdfData.numpages} pages)]\n\n${truncated}\n\n---\n${textPart}`;
-              } else {
-                // Text extraction failed, fall back to document block
-                attachments.push({
-                  type: "document",
-                  source: {
-                    type: "base64",
-                    media_type: "application/pdf",
-                    data: fileData.toString("base64"),
-                  },
-                });
-              }
-            } catch {
-              // pdf-parse failed, fall back to document block
-              attachments.push({
-                type: "document",
-                source: {
-                  type: "base64",
-                  media_type: "application/pdf",
-                  data: fileData.toString("base64"),
-                },
-              });
-            }
-          } else if (ext === "docx") {
-            // DOCX — Route A: extract text via mammoth
-            try {
-              if (!mammoth) {
-                mammoth = (await import("mammoth")).default;
-              }
-              const result = await mammoth.extractRawText({ buffer: fileData });
-              const docText = result.value || "";
-              if (docText.trim()) {
-                const maxChars = 100_000;
-                const truncated =
-                  docText.length > maxChars
-                    ? docText.slice(0, maxChars) +
-                      `\n\n[... document truncated, ${docText.length} chars total]`
-                    : docText;
-                textPart = `[File: ${filePath}]\n\n${truncated}\n\n---\n${textPart}`;
-              } else {
-                console.log(
-                  `${FG_YELLOW}Warning: DOCX file is empty or text extraction failed${RESET}`,
-                );
-              }
-            } catch (e: any) {
-              console.log(
-                `${FG_YELLOW}Warning: Failed to extract DOCX text: ${e.message}${RESET}`,
-              );
-            }
-          } else if (ext === "doc") {
-            console.log(
-              `${FG_YELLOW}Warning: .doc format not supported, please convert to .docx${RESET}`,
-            );
-          }
-          textPart = textPart.replace(match, "").trim();
-        } catch {
-          console.log(
-            `${FG_YELLOW}Warning: Could not read ${filePath}${RESET}`,
-          );
-        }
-      }
-      if (attachments.length > 0) {
-        submitPayload = {
-          prompt: textPart || "Please analyze this file",
-          attachments,
-        };
-        console.log(`${DIM}  📎 ${attachments.length} attachment(s)${RESET}`);
-      } else if (textPart !== input) {
-        // Text was extracted from documents and prepended to prompt
-        submitPayload = { prompt: textPart };
+    const atResult = await resolveAtFileReferences(
+      input,
+      process.cwd(),
+      (msg) => console.log(`${FG_YELLOW}${msg}${RESET}`),
+    );
+    if (atResult) {
+      submitPayload = { prompt: atResult.prompt };
+      if (atResult.attachments.length > 0) {
+        submitPayload.attachments = atResult.attachments;
+        console.log(
+          `${DIM}  📎 ${atResult.attachments.length} attachment(s)${RESET}`,
+        );
+      } else {
         console.log(`${DIM}  📄 Document text extracted${RESET}`);
       }
     }

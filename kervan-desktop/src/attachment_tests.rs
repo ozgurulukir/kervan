@@ -17,10 +17,14 @@ fn dialog_filters_match_the_web_accept_lists() {
         AttachmentKind::Image.dialog_filter(),
         ("Images", &["png", "jpg", "jpeg", "gif", "webp"][..])
     );
-    assert_eq!(
-        AttachmentKind::Document.dialog_filter(),
-        ("Documents", &["pdf", "docx"][..])
-    );
+    let (name, extensions) = AttachmentKind::Document.dialog_filter();
+    assert_eq!(name, "Documents");
+    assert!(extensions.contains(&"pdf"));
+    assert!(extensions.contains(&"docx"));
+    assert!(extensions.contains(&"md"));
+    assert!(extensions.contains(&"txt"));
+    assert!(extensions.contains(&"json"));
+    assert!(!extensions.contains(&"zip"));
 }
 
 #[test]
@@ -34,7 +38,12 @@ fn media_type_derives_from_extension_case_insensitively() {
         media_type_for(Path::new("a.docx")),
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     );
-    assert_eq!(media_type_for(Path::new("a.txt")), "");
+    assert_eq!(media_type_for(Path::new("a.MD")), "text/markdown");
+    assert_eq!(media_type_for(Path::new("notes.txt")), "text/plain");
+    assert_eq!(media_type_for(Path::new("main.rs")), "text/plain");
+    assert_eq!(media_type_for(Path::new("data.json")), "application/json");
+    assert_eq!(media_type_for(Path::new("table.csv")), "text/csv");
+    assert_eq!(media_type_for(Path::new("a.zip")), "");
     assert_eq!(media_type_for(Path::new("noext")), "");
 }
 
@@ -54,6 +63,19 @@ async fn read_attachment_file_returns_base64_payload() {
 
     let all = read_picked_attachments(&[path]).await.expect("read batch");
     assert_eq!(all, vec![picked]);
+}
+
+#[tokio::test]
+async fn read_attachment_file_maps_text_extensions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("notes.md");
+    tokio::fs::write(&path, b"# Notes").await.expect("write");
+
+    let picked = read_attachment_file(&path).await.expect("read picked file");
+    assert_eq!(picked.name, "notes.md");
+    assert_eq!(picked.media_type, "text/markdown");
+    assert_eq!(picked.size, 7);
+    assert_eq!(picked.base64, STANDARD.encode(b"# Notes"));
 }
 
 #[tokio::test]

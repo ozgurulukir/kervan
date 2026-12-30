@@ -59,7 +59,8 @@ export function Composer(props: ComposerProps) {
   };
   const hasStaged = () =>
     props.attachments.images().length > 0 ||
-    props.attachments.documents().length > 0;
+    props.attachments.documents().length > 0 ||
+    props.attachments.texts().length > 0;
   const canSend = () => !busy() && (draft().trim().length > 0 || hasStaged());
 
   const resizeTextarea = () => {
@@ -87,7 +88,10 @@ export function Composer(props: ComposerProps) {
     const current = tab();
     if (!current || current.isBusy) return;
     const images = props.attachments.images();
-    const docs = props.attachments.documents();
+    const docs = [
+      ...props.attachments.documents(),
+      ...props.attachments.texts(),
+    ];
     const accepted = props.controller.submitPrompt(current.draft ?? "", {
       attachments: props.attachments.buildAttachments(),
       images: images.map((image) => image.dataUrl),

@@ -44,7 +44,14 @@ impl AttachmentKind {
     pub fn dialog_filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Image => ("Images", &["png", "jpg", "jpeg", "gif", "webp"]),
-            Self::Document => ("Documents", &["pdf", "docx"]),
+            Self::Document => (
+                "Documents",
+                &[
+                    "pdf", "docx", "md", "markdown", "txt", "json", "csv", "log", "yaml", "yml",
+                    "toml", "ini", "xml", "rs", "ts", "tsx", "js", "mjs", "cjs", "py", "sh", "sql",
+                    "css",
+                ],
+            ),
         }
     }
 }
@@ -76,6 +83,11 @@ pub fn media_type_for(path: &Path) -> &'static str {
         "webp" => "image/webp",
         "pdf" => "application/pdf",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "txt" | "log" | "yaml" | "yml" | "toml" | "ini" | "xml" | "rs" | "ts" | "tsx" | "js"
+        | "mjs" | "cjs" | "py" | "sh" | "sql" | "css" => "text/plain",
         _ => "",
     }
 }
