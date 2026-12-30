@@ -544,8 +544,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 744,
-    "reason": "reconcile the live MCP runtime when config.set mutates an mcp_* key before broadcasting config/reloaded (#1375)"
+    "max": 752,
+    "reason": "serialize config.set mutation and live MCP reconcile in disk order (#1375)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 320,
@@ -732,8 +732,8 @@
     "reason": "typed memoryProposals and decision method entries (#1369)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1099,
-    "reason": "ConsolidationProposal and proposal IPC result shapes (#1369)"
+    "max": 1100,
+    "reason": "type non_reloadable_ignored on ConfigSetResult (#1375)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,
