@@ -23,6 +23,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordGreenRun } from "./verify-receipt.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const MAX_PARALLEL = 4;
@@ -245,12 +246,20 @@ async function runWave(gates, parallel, spawnGate, platform, concurrency) {
   return failure;
 }
 
-/** Returns 0 when every gate passes, else the first failing gate's exit code. */
+/**
+ * Returns 0 when every gate passes, else the first failing gate's exit code.
+ *
+ * A green run records a receipt for the tree it verified (#1553), which is what
+ * lets `.husky/pre-push` skip re-running the same gates on the same bytes. Only
+ * the real spawner writes one: a test that injects its own `spawnGate` runs no
+ * gate at all, and its receipt would claim coverage for a tree nothing verified.
+ */
 export async function runAll({
   platform = process.platform,
   spawnGate = defaultSpawnGate,
   concurrency = MAX_PARALLEL,
   report = console.error,
+  recordReceipt = spawnGate === defaultSpawnGate ? recordGreenRun : null,
 } = {}) {
   for (const wave of plan(platform)) {
     const failure = await runWave(
@@ -269,6 +278,9 @@ export async function runAll({
         ? 128 + (os.constants.signals[failure.result.signal] ?? 15)
         : failure.result.code || 1;
     }
+  }
+  if (recordReceipt) {
+    recordReceipt({ gates: STATIC_GATES.length + TEST_GATES.length, report });
   }
   return 0;
 }

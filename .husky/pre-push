@@ -65,10 +65,13 @@ trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
 ZERO="0000000000000000000000000000000000000000"
 files=""
 unknown=0
+pushed_trees=""
 
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   [ "$local_sha" = "$ZERO" ] && continue
+  # The tree this commit carries: what the verify-all receipt is keyed by.
+  pushed_trees="$pushed_trees $(git rev-parse "$local_sha^{tree}" 2>/dev/null || echo unknown)"
   if [ "$remote_sha" = "$ZERO" ]; then
     # New remote branch: measure everything this branch adds.
     base=$(git merge-base "$local_sha" origin/HEAD 2>/dev/null || true)
@@ -119,6 +122,36 @@ echo "pre-push: changed → rust=$rust_changed ts=$ts_changed scripts=$scripts_c
 
 echo "pre-push: checking file-length ratchet…"
 node scripts/check-file-length.mjs || exit 1
+
+# Duplicate-run guard (#1553): `npm run verify-all` — the gate AGENTS.md §2 makes
+# the last step before a push — records the tree it verified in
+# `.kervan/verify-receipt`. When that receipt is green, unexpired, and names the
+# tree of every commit in this push, the suites below have already run on these
+# exact bytes, and running them again is what cost a chain step minutes of
+# re-proving the same tree. Anything else — no receipt, another tree, an expired
+# one — leaves the full gate exactly as it was.
+#
+# The ratchet above stays unconditional on purpose: it is a second of work and
+# it is the gate that decides whether a push may grow the tree.
+RECEIPT=.kervan/verify-receipt
+if [ -n "$pushed_trees" ] && [ -f "$RECEIPT" ]; then
+  r_ok=$(awk '$1 == "ok" { print $2; exit }' "$RECEIPT" 2>/dev/null)
+  r_tree=$(awk '$1 == "tree" { print $2; exit }' "$RECEIPT" 2>/dev/null)
+  r_expires=$(awk '$1 == "expires" { print $2; exit }' "$RECEIPT" 2>/dev/null)
+  case "${r_expires:-}" in '' | *[!0-9]*) r_expires=0 ;; esac
+  now=$(date +%s 2>/dev/null || echo 0)
+  case "${now:-}" in '' | *[!0-9]*) now=0 ;; esac
+  if [ "$r_ok" = "1" ] && [ -n "$r_tree" ] && [ "$r_expires" -gt 0 ] && [ "$now" -gt 0 ] && [ "$now" -lt "$r_expires" ]; then
+    covered=1
+    for tree in $pushed_trees; do
+      [ "$tree" = "$r_tree" ] || covered=0
+    done
+    if [ "$covered" = "1" ]; then
+      echo "pre-push: verify-all receipt covers tree $r_tree — the suites already ran on these bytes, skipping"
+      exit 0
+    fi
+  fi
+fi
 
 if [ "$scripts_changed" = "1" ]; then
   echo "pre-push: tooling changed → running the scripts/*.test.mjs self-tests…"

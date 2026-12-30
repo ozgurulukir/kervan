@@ -495,3 +495,38 @@ describe("signal forwarding", () => {
     },
   );
 });
+
+describe("verify-all receipt (#1553)", () => {
+  test("a green run records one receipt carrying the gate count", async () => {
+    const fake = fakeSpawn({});
+    const recorded = [];
+    const code = await runAll({
+      platform: "linux",
+      spawnGate: fake.spawnGate,
+      report: () => {},
+      recordReceipt: (args) => {
+        recorded.push(args);
+        return { tree: "a".repeat(40), expires: 1 };
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].gates, STATIC_GATES.length + TEST_GATES.length);
+  });
+
+  test("a failing run records nothing", async () => {
+    const fake = fakeSpawn({ "cargo test": 101 });
+    let calls = 0;
+    const code = await runAll({
+      platform: "linux",
+      spawnGate: fake.spawnGate,
+      report: () => {},
+      recordReceipt: () => {
+        calls += 1;
+        return null;
+      },
+    });
+    assert.equal(code, 101);
+    assert.equal(calls, 0);
+  });
+});

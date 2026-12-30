@@ -88,6 +88,7 @@ const NEEDED_TOOLS = [
   "sh",
   "bash",
   "git",
+  "date",
   "mktemp",
   "tr",
   "grep",
@@ -258,6 +259,24 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
         pinned,
       );
       return git(dir, ["rev-parse", "HEAD"], pinned);
+    },
+    /**
+     * Writes a `verify-all` receipt for `tree` into the fixture's checkout, as
+     * `npm run verify-all` does (#1553). `ok: null` omits the `ok` line, which is
+     * what a hand-edited or half-written file looks like.
+     */
+    receipt({
+      tree,
+      expires = Math.floor(Date.now() / 1000) + 3600,
+      ok = 1,
+      gates = 14,
+    }) {
+      const file = path.join(dir, ".kervan/verify-receipt");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        `tree ${tree}\nexpires ${expires}\n${ok === null ? "" : `ok ${ok}\n`}gates ${gates}\n`,
+      );
     },
     probes: () => lines().filter((line) => line.startsWith("probe ")),
     invocations: () => lines().filter((line) => !line.startsWith("probe ")),
@@ -699,4 +718,85 @@ hookTest("a TMPDIR containing a quote does not break the shim fixture", () => {
     assert.equal(status, 0, stdout);
     assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
   });
+});
+
+hookTest(
+  "a verify-all receipt for the pushed tree skips the duplicate suites",
+  () => {
+    // #1553: `npm run verify-all` ran every gate in this hook on these exact bytes
+    // before the push. Re-running the same suites is what cost a chain step
+    // minutes; the ratchet stays because it is a second of work and it is the gate
+    // that decides whether a push may grow the tree.
+    const { repo, base } = repoWithBase();
+    const tip = repo.commit("rust change", {
+      "kervan-core/src/thing.rs": "fn f() {}\n",
+    });
+    repo.receipt({ tree: repo.git(["rev-parse", `${tip}^{tree}`]) });
+    const { status, stdout, invocations } = repo.push(tip, base);
+    assert.equal(status, 0, stdout);
+    assert.deepEqual(invocations, [RATCHET]);
+    assert.match(stdout, /verify-all receipt covers tree [0-9a-f]{40}/);
+  },
+);
+
+hookTest("a receipt for another tree leaves the full gate running", () => {
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  // The receipt names the base commit's tree: a green run on other bytes.
+  repo.receipt({ tree: repo.git(["rev-parse", `${base}^{tree}`]) });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+  assert.doesNotMatch(stdout, /receipt covers/);
+});
+
+hookTest("an expired receipt leaves the full gate running", () => {
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({
+    tree: repo.git(["rev-parse", `${tip}^{tree}`]),
+    expires: Math.floor(Date.now() / 1000) - 60,
+  });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+});
+
+hookTest(
+  "a receipt without ok does not skip, and a multi-commit push is covered by its tip",
+  () => {
+    const { repo, base } = repoWithBase();
+    const mid = repo.commit("first", { "kervan-core/src/a.rs": "fn a() {}\n" });
+    const tip = repo.commit("second", {
+      "kervan-core/src/b.rs": "fn b() {}\n",
+    });
+    const tipTree = repo.git(["rev-parse", `${tip}^{tree}`]);
+    // `ok` is what a green run writes; without it the file proves nothing.
+    repo.receipt({ tree: tipTree, ok: null });
+    let run = repo.push(tip, base);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(run.invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+    // A multi-commit push is verified by its tip's content: the suites run against
+    // the checkout the push ends at, which is the tree the receipt names.
+    repo.receipt({ tree: tipTree });
+    run = repo.push(tip, mid);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(run.invocations, [RATCHET]);
+  },
+);
+
+hookTest("the receipt never short-circuits a failing ratchet", () => {
+  const repo = fixture({ fail: [["node", "scripts/check-file-length.mjs"]] });
+  const base = repo.commit("base", { "docs/base.md": "base\n" });
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({ tree: repo.git(["rev-parse", `${tip}^{tree}`]) });
+  const { status, invocations } = repo.push(tip, base);
+  assert.notEqual(status, 0);
+  assert.deepEqual(invocations, [RATCHET]);
 });

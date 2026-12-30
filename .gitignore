@@ -57,6 +57,8 @@ docs/plans/
 .kervan/catalog.jsonl
 .kervan/memory.jsonl
 .kervan/worktrees/
+# verify-all receipt (#1553): machine-local proof of a green run, never tracked.
+.kervan/verify-receipt
 pr_review_*_result.md
 
 # Throwaway smoke-test scripts
