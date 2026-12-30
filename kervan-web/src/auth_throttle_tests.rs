@@ -154,3 +154,73 @@ fn record_success_keeps_records_and_lru_in_sync() {
     assert!(throttle.admit(Some("a"), Some(5)).allowed);
     assert_state_in_sync(&throttle);
 }
+
+#[test]
+fn zero_capacity_evicts_every_record_and_fails_open() {
+    let mut opts = options();
+    opts.capacity = 0;
+    let throttle = AuthThrottle::with_clock(opts, Arc::new(|| 0));
+
+    throttle.record_failure(Some("a"), Some(0));
+    throttle.record_failure(Some("a"), Some(0));
+    throttle.record_failure(Some("b"), Some(1));
+    assert_eq!(throttle.size(), 0);
+    assert_state_in_sync(&throttle);
+    assert!(throttle.admit(Some("a"), Some(1)).allowed);
+    assert!(throttle.admit(Some("b"), Some(1)).allowed);
+    assert!(throttle.admit(None, Some(1)).allowed);
+
+    throttle.record_success(Some("a"));
+    assert_eq!(throttle.size(), 0);
+    assert_state_in_sync(&throttle);
+}
+
+#[test]
+fn same_key_same_timestamp_increments_failures_without_duplicate_lru() {
+    let mut opts = options();
+    opts.capacity = 3;
+    let throttle = AuthThrottle::with_clock(opts, Arc::new(|| 0));
+
+    throttle.record_failure(Some("ip"), Some(10));
+    throttle.record_failure(Some("ip"), Some(10)); // failures=2, delay=2000
+    assert_eq!(throttle.size(), 1);
+    assert_state_in_sync(&throttle);
+    let blocked = throttle.admit(Some("ip"), Some(11));
+    assert!(!blocked.allowed);
+    assert_eq!(blocked.retry_after_ms, 1_999);
+    assert!(throttle.admit(Some("ip"), Some(12_000)).allowed);
+
+    // Third failure at the same timestamp hits the long lockout.
+    throttle.record_failure(Some("ip"), Some(10));
+    assert_eq!(throttle.size(), 1);
+    assert_state_in_sync(&throttle);
+    assert_eq!(
+        throttle.admit(Some("ip"), Some(12_000)).retry_after_ms,
+        48_010
+    );
+}
+
+#[test]
+fn concurrent_failure_flood_preserves_capacity_and_lru_sync() {
+    use std::sync::Barrier;
+
+    let mut opts = options();
+    opts.capacity = 16;
+    let throttle = Arc::new(AuthThrottle::with_clock(opts, Arc::new(|| 0)));
+    let barrier = &Barrier::new(8);
+
+    std::thread::scope(|scope| {
+        for worker in 0..8u64 {
+            let (throttle, barrier) = (throttle.clone(), barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                for i in 0..20u64 {
+                    let key = format!("w{worker}-{i}");
+                    throttle.record_failure(Some(&key), Some(worker * 20 + i));
+                }
+            });
+        }
+    });
+    assert_eq!(throttle.size(), 16);
+    assert_state_in_sync(&throttle);
+}

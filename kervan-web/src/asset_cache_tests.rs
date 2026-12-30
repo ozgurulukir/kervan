@@ -216,3 +216,47 @@ async fn gzip_completion_triggers_eviction_when_over_budget() {
     assert!(!state.entries.contains_key(&a));
     assert!(state.entries.contains_key(&b));
 }
+
+#[tokio::test]
+async fn zero_max_bytes_keeps_only_the_newest_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = write_file(dir.path(), "a.js", &vec![b'a'; 400]);
+    let b = write_file(dir.path(), "b.js", &vec![b'b'; 300]);
+    let cache = AssetCache::with_max_bytes(0);
+
+    // A single oversized entry stays servable despite the zero budget.
+    let asset_a = cache.resolve(&a).await.expect("resolve").expect("asset");
+    assert_eq!(cache.size(), 400);
+    assert_accounting_invariants(&cache);
+    {
+        let state = cache.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.entries.contains_key(&a));
+    }
+
+    // Adding a second entry evicts the first; the newest is retained.
+    let asset_b = cache.resolve(&b).await.expect("resolve").expect("asset");
+    assert_eq!(cache.size(), 300);
+    assert_accounting_invariants(&cache);
+    {
+        let state = cache.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.entries.contains_key(&b));
+        assert!(!state.entries.contains_key(&a));
+    }
+
+    // Gzip bytes on the sole remaining entry survive the `len() > 1` trim guard.
+    let gz = cache.compress(&b, &asset_b).await.expect("gzip");
+    assert_eq!(cache.size(), 300 + gz.len());
+    assert_accounting_invariants(&cache);
+    let _ = cache.compress(&a, &asset_a).await.expect("stale gzip");
+    assert_eq!(cache.size(), 300 + gz.len());
+    assert_accounting_invariants(&cache);
+
+    cache.drop(&b);
+    assert_eq!(cache.size(), 0);
+    assert_accounting_invariants(&cache);
+}
+
+#[path = "asset_cache_concurrency_tests.rs"]
+mod concurrency_tests;
