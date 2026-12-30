@@ -45,6 +45,18 @@ if [ "${SKIP_HOOKS:-0}" = "1" ]; then
   exit 0
 fi
 
+# Git hands a hook its repository context, and in a linked worktree GIT_DIR is an
+# absolute path into the shared gitdir (`git push` from `.git/worktrees/<name>`
+# exports it; a push from the main checkout does not). The Rust suite this gate
+# runs creates throwaway repos with `git init`, and with GIT_DIR inherited those
+# inits land in the shared gitdir and set `core.bare = true` on the real checkout
+# — that killed a chain step 0.02 s in, twice (#1552). Git chdirs to the worktree
+# root before running a hook, so dropping the context variables lets every git
+# call here and in the suites re-derive its repository from cwd, exactly as CI
+# does.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+
 # Every file the `scripts/*.test.mjs` suites assert on. A change to one of them has
 # to run those suites, exactly as the old unconditional run did. Four of them are
 # whole-tree scanners, which is why the pattern reaches beyond the named roots:

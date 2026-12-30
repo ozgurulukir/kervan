@@ -137,7 +137,11 @@ function sanitizedEnv(extra = {}) {
  * could drop the directory holding `git`/`sh`, which broke the fixture with
  * ENOENT (#1356 review).
  */
-function fixture({ nextest = "absent", fail = [] } = {}) {
+function fixture({
+  nextest = "absent",
+  fail = [],
+  gitInitOnCargo = false,
+} = {}) {
   // `fail` is a list of `[tool, argvSubstring]` pairs — see the shim below.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-hook-"));
   fixtures.push(dir);
@@ -171,6 +175,12 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
         // `$HOME/.cargo/bin` fallback really extends PATH.
         name === "cargo"
           ? `if command -v cargo-nextest >/dev/null 2>&1; then printf '%s\\n' "${REACHABLE}" >> ${quote(log)}; else printf '%s\\n' "${ABSENT}" >> ${quote(log)}; fi`
+          : null,
+        // #1552: the Rust suite's fixtures create throwaway repos with `git init`.
+        // With a git context inherited from the hook those inits land in the
+        // shared gitdir instead and flip `core.bare` on the real checkout.
+        gitInitOnCargo && name === "cargo"
+          ? `d=$(mktemp -d) && git init -q "$d" >/dev/null 2>&1 || true`
           : null,
         `printf '%s\\n' "${name} $*" >> ${quote(log)}`,
         ...guards,
@@ -278,21 +288,31 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
         `tree ${tree}\nexpires ${expires}\n${ok === null ? "" : `ok ${ok}\n`}gates ${gates}\n`,
       );
     },
+    /** The fixture's sanitized environment, for git calls the test makes itself. */
+    env: () => env(),
     probes: () => lines().filter((line) => line.startsWith("probe ")),
     invocations: () => lines().filter((line) => !line.startsWith("probe ")),
     nextestReachable: () => lines().includes(REACHABLE),
-    /** Feeds one ref update to the hook, as git does, and reports what it did. */
-    push(localSha, remoteSha, { skip = false } = {}) {
+    /**
+     * Feeds one ref update to the hook, as git does, and reports what it did.
+     * `cwd`/`env` reproduce the context git hands a hook from a linked worktree
+     * (`GIT_DIR` pointing into the shared gitdir, #1552).
+     */
+    push(
+      localSha,
+      remoteSha,
+      { skip = false, cwd = dir, env: extra = {} } = {},
+    ) {
       const before = lines().length;
       // Husky runs a hook as `sh -e "$hook"` (see the generated `.husky/_/h`), so
       // the fixture runs it the same way rather than through the bash that
       // posix-shell.mjs probes for the `*.sh` gates: a construct that only works
       // in bash has to fail here (#1356 review).
       const result = spawnSync("sh", ["-e", HOOK], {
-        cwd: dir,
+        cwd,
         encoding: "utf8",
         input: `refs/heads/main ${localSha} refs/heads/main ${remoteSha}\n`,
-        env: { ...env(), SKIP_HOOKS: skip ? "1" : "0" },
+        env: { ...env(), ...extra, SKIP_HOOKS: skip ? "1" : "0" },
       });
       return {
         status: result.status,
@@ -800,3 +820,56 @@ hookTest("the receipt never short-circuits a failing ratchet", () => {
   assert.notEqual(status, 0);
   assert.deepEqual(invocations, [RATCHET]);
 });
+
+hookTest(
+  "a push from a linked worktree cannot flip core.bare on the shared checkout",
+  () => {
+    // #1552: git exports an absolute GIT_DIR into the hook from a linked
+    // worktree, and the Rust suite's `git init` fixtures then write into the
+    // shared gitdir and set `core.bare = true` on the real checkout — which left
+    // the next chain step dead 0.02 s in. The hook drops the context variables,
+    // so the fixtures init in their own temp dir and the gate still classifies
+    // the push.
+    const { repo } = repoWithBase({ gitInitOnCargo: true });
+    const wt = `${repo.dir}-wt`;
+    fixtures.push(wt);
+    repo.git(["worktree", "add", "--quiet", wt, "-b", "wt-branch"]);
+    fs.mkdirSync(path.join(wt, "kervan-core", "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wt, "kervan-core", "src", "thing.rs"),
+      "fn f() {}\n",
+    );
+    const env = repo.env();
+    git(wt, ["add", "-A"], env);
+    git(
+      wt,
+      [
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "rust change",
+      ],
+      env,
+    );
+    const tip = git(wt, ["rev-parse", "HEAD"], env);
+    const base = git(wt, ["rev-parse", "HEAD~1"], env);
+    const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"], env);
+    const { status, stdout, invocations } = repo.push(tip, base, {
+      cwd: wt,
+      env: { GIT_DIR: gitDir },
+    });
+    assert.equal(status, 0, stdout);
+    assert.ok(invocations.includes(CARGO_TEST), JSON.stringify(invocations));
+    assert.equal(
+      repo.git(["config", "--get", "core.bare"]).trim() || "false",
+      "false",
+      "the inherited GIT_DIR wrote through into the shared git config",
+    );
+  },
+);
