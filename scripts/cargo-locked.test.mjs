@@ -64,8 +64,10 @@ export function manifestFiles() {
  */
 function hasUnlockedInvocation(command) {
   return command.split(/\s*(?:&&|\|\||;|\|)\s*/).some((segment) => {
+    // Flags after `--` belong to the built binary, not cargo.
+    const cargoArgs = segment.split(/\s+--(?:\s|$)/)[0];
     CARGO_SUBCOMMAND.lastIndex = 0;
-    return CARGO_SUBCOMMAND.test(segment) && !segment.includes("--locked");
+    return CARGO_SUBCOMMAND.test(cargoArgs) && !cargoArgs.includes("--locked");
   });
 }
 
@@ -240,6 +242,15 @@ describe("cargo entry points refuse lockfile drift", () => {
         manifest({ chain: "cargo check --locked && cargo build --release" }),
       ),
       ["chain: cargo check --locked && cargo build --release"],
+    );
+    // `--locked` after `--` goes to the built binary, not to cargo.
+    assert.deepEqual(
+      unlockedScripts(manifest({ run: "cargo run -p foo -- --locked" })),
+      ["run: cargo run -p foo -- --locked"],
+    );
+    assert.deepEqual(
+      unlockedScripts(manifest({ run: "cargo run -p foo --locked -- --flag" })),
+      [],
     );
   });
 
