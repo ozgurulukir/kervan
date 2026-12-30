@@ -47,7 +47,7 @@ struct FreshnessWork {
 /// Run fleet-wide checks with a single global bound of `FLEET_IO_CONCURRENCY`
 /// in-flight futures, preserving input order so downstream aggregation stays
 /// deterministic.
-pub async fn bounded_fleet_checks<T, R, F, Fut>(work: Vec<T>, check: F) -> Vec<R>
+async fn bounded_fleet_checks<T, R, F, Fut>(work: Vec<T>, check: F) -> Vec<R>
 where
     F: Fn(T) -> Fut,
     Fut: Future<Output = R>,
