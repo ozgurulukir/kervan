@@ -54,8 +54,10 @@ async fn compress_racing_drop_keeps_byte_accounting_exact() {
         assert_accounting_invariants(&cache);
         let state = cache.state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(state.entries.is_empty());
-        // Drop leaves bounded tombstones until compaction; they carry no bytes.
-        assert!(state.order.len() <= 64);
+        // Drop leaves bounded tombstones until compaction: one push per
+        // resolve, all for this path, none carrying bytes.
+        assert!(state.order.len() <= ROUNDS + 1);
+        assert!(state.order.iter().all(|(_, path)| path == &a));
     }
 }
 
