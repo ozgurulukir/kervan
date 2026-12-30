@@ -144,19 +144,23 @@ export function formatError(err: unknown): string {
 /** Telegram-flavored /status: bot identity and session resume are local. */
 export function formatStatus(
   daemonInfo: { pid: number; session_id: string; cwd: string },
-  botUsername: string,
+  botUsername: string | undefined,
   sessionState: SessionState,
   metrics?: { reconnectCount: number; lastConnectAt: Date | null },
 ): string {
   const sessionLine = sessionState.resumed
     ? `🔄 Resumed session (${sessionState.messageCount} messages)`
     : "🆕 New session";
+  // getMe() may omit username; never render a fabricated @handle (#1373).
+  const botLine = botUsername
+    ? `Bot      @${botUsername}`
+    : "Bot      (username unavailable)";
   return (
     `⛵ Kervan Status\n\n` +
     `Daemon   pid=${daemonInfo.pid}\n` +
     `Session  ${daemonInfo.session_id}\n` +
     `CWD      ${daemonInfo.cwd}\n` +
-    `Bot      @${botUsername}\n\n` +
+    `${botLine}\n\n` +
     `Reconnects ${metrics?.reconnectCount ?? 0}\n` +
     `Last connect ${metrics?.lastConnectAt?.toISOString() ?? "never"}\n\n` +
     sessionLine

@@ -960,7 +960,7 @@ async function main() {
     ipcClient,
     control,
     daemonInfo,
-    botUsername: botInfo.username!,
+    botUsername: botInfo.username,
     sessionState,
     daemonConnector,
     sendDocument,

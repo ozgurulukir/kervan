@@ -22,7 +22,10 @@ function mockIpcClient(respond: (method: string) => unknown) {
   };
 }
 
-function buildHandlers(ipc: ReturnType<typeof mockIpcClient>) {
+function buildHandlers(
+  ipc: ReturnType<typeof mockIpcClient>,
+  botUsername: string | undefined,
+) {
   return createCommandHandlers({
     ipcClient: ipc as never,
     control: ipc as never,
@@ -33,7 +36,7 @@ function buildHandlers(ipc: ReturnType<typeof mockIpcClient>) {
       socket: "/tmp/kervan.sock",
       started_at: new Date().toISOString(),
     },
-    botUsername: "testbot",
+    botUsername,
     sessionState: { resumed: false, messageCount: 0, sessionId: "s" },
     daemonConnector: { reconnectCount: 0, lastConnectAt: null } as never,
     sendDocument: async () => {},
@@ -79,7 +82,10 @@ describe("Telegram registry parity with the canonical gateway SDK", () => {
   });
 
   it("wires a handler for every registered command (no silent drops)", () => {
-    const handlers = buildHandlers(mockIpcClient(() => ({})));
+    const handlers = buildHandlers(
+      mockIpcClient(() => ({})),
+      "testbot",
+    );
     for (const cmd of Object.keys(COMMAND_REGISTRY)) {
       assert.equal(typeof handlers[cmd], "function", `${cmd} has no handler`);
     }
@@ -88,7 +94,10 @@ describe("Telegram registry parity with the canonical gateway SDK", () => {
 
 describe("Telegram shared commands delegate to the bridge", () => {
   it("/help renders the canonical command set as Telegram HTML", async () => {
-    const handlers = buildHandlers(mockIpcClient(() => ({})));
+    const handlers = buildHandlers(
+      mockIpcClient(() => ({})),
+      "testbot",
+    );
     const out = await handlers["/help"]("", 1);
     assert.match(out, /<b>Available Commands<\/b>/);
     for (const cmd of [
@@ -106,7 +115,7 @@ describe("Telegram shared commands delegate to the bridge", () => {
 
   it("/rate still records the rating via evolution.rateTrajectory", async () => {
     const ipc = mockIpcClient(() => ({}));
-    const out = await buildHandlers(ipc)["/rate"]("Good", 1);
+    const out = await buildHandlers(ipc, "testbot")["/rate"]("Good", 1);
     assert.equal(ipc.calls[0].method, "evolution.rateTrajectory");
     assert.deepEqual(ipc.calls[0].params, { rating: "good" });
     assert.match(out, /good/);
@@ -124,14 +133,23 @@ describe("Telegram shared commands delegate to the bridge", () => {
       ],
       count: 1,
     }));
-    const out = await buildHandlers(ipc)["/search"]("probe", 1);
+    const out = await buildHandlers(ipc, "testbot")["/search"]("probe", 1);
     assert.equal(ipc.calls[0].method, "searchHistory");
     assert.match(out, /indexed probe content/);
   });
 
   it("/mcp refresh delegates to the bridge's mcpRefresh RPC", async () => {
     const ipc = mockIpcClient(() => ({ servers: [], count: 0 }));
-    await buildHandlers(ipc)["/mcp"]("refresh", 1);
+    await buildHandlers(ipc, "testbot")["/mcp"]("refresh", 1);
     assert.equal(ipc.calls[0].method, "mcpRefresh");
+  });
+
+  it("/status avoids @undefined when the bot username is unknown (#1373)", async () => {
+    const out = await buildHandlers(
+      mockIpcClient(() => ({})),
+      undefined,
+    )["/status"]("", 1);
+    assert.equal(out.includes("@undefined"), false);
+    assert.match(out, /Bot      \(username unavailable\)/);
   });
 });
