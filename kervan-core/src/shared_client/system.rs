@@ -9,6 +9,13 @@ use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 /// could otherwise each clone the same pre-mutation config and persist a
 /// stale snapshot, leaving disk and live state diverged (TOCTOU lost update).
 pub(super) static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Serializes `config.set` end to end (mutation + live reconciliation + reply)
+/// so two concurrent MCP key mutations cannot reconcile in the reverse order of
+/// their disk writes and leave the live runtime out of sync (#1375). Tokio's
+/// mutex is used because the guard spans awaits; the std mutex above stays
+/// scoped to the synchronous read-modify-save cycle shared with telemetry.
+static CONFIG_SET_SERIAL_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
     let mut conn_guard = writer.lock().await;
@@ -350,6 +357,7 @@ pub(super) async fn scm_config_set(
     value: serde_json::Value,
     confirm: bool,
 ) {
+    let _serial_guard = CONFIG_SET_SERIAL_LOCK.lock().await;
     let (mutation_result, updated_cfg) = match mutate_config_at_path(
         &shared.config_path,
         std::path::Path::new(&shared.workspace_cwd),

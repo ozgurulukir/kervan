@@ -1,9 +1,10 @@
-//! Bin-crate tests for #1333: `config.reload` reconciles the live MCP runtime
-//! and surfaces non-reloadable MCP specs in the reload response.
+//! Bin-crate tests for #1333 / #1375: `config.reload` and `config.set mcp_*`
+//! reconcile the live MCP runtime and surface non-reloadable MCP specs in the
+//! response.
 //!
-//! Hermetic: the reload-path tests pin `mcp_enabled = false` in the temp
-//! config so discovery yields an empty set without reading the developer's
-//! `~/.kervan/mcp.json`; the reconcile-path tests pass their specs explicitly
+//! Hermetic: `HermeticHomes` redirects the brand state root and user home into
+//! a temp dir so discovery never reads the developer's `~/.kervan/mcp.json`;
+//! the reconcile-path tests pass their specs explicitly
 //! (`reconcile_for_reload`), which is the seam that folds MCP entries into the
 //! reload body.
 
@@ -225,26 +226,35 @@ fn reload_response_carries_mcp_non_reloadable_entries() {
 
 // --- #1375: `config.set` on mcp_* keys reconciles the live runtime ---
 
+/// `brand_home::test_env::HomeEnv` is `pub(crate)` in the lib crate, so bin
+/// tests need their own process-wide lock over the same three home env vars.
 static MCP_TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-/// Redirect both brand (`KERVAN_HOME`) and legacy (`HOME`) user roots into a
-/// temp dir so MCP discovery never reads the developer's `~/.kervan/mcp.json`.
+/// Redirect the brand override, `HOME` and `USERPROFILE` into a temp dir so
+/// MCP discovery never reads the developer's `~/.kervan/mcp.json`.
 struct HermeticHomes {
-    saved_brand: Option<OsString>,
-    saved_home: Option<OsString>,
+    saved: Vec<(String, Option<OsString>)>,
     _guard: MutexGuard<'static, ()>,
 }
 
 impl HermeticHomes {
     fn new(dir: &std::path::Path) -> Self {
         let guard = MCP_TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved_brand = std::env::var_os("KERVAN_HOME");
-        let saved_home = std::env::var_os("HOME");
-        std::env::set_var("KERVAN_HOME", dir.join("brand"));
-        std::env::set_var("HOME", dir.join("home"));
+        let keys = [
+            (kervan_core::brand::env("HOME"), dir.join("brand")),
+            ("HOME".to_string(), dir.join("home")),
+            ("USERPROFILE".to_string(), dir.join("home")),
+        ];
+        let saved = keys
+            .into_iter()
+            .map(|(key, value)| {
+                let previous = std::env::var_os(&key);
+                std::env::set_var(&key, value);
+                (key, previous)
+            })
+            .collect();
         Self {
-            saved_brand,
-            saved_home,
+            saved,
             _guard: guard,
         }
     }
@@ -252,13 +262,11 @@ impl HermeticHomes {
 
 impl Drop for HermeticHomes {
     fn drop(&mut self) {
-        match &self.saved_brand {
-            Some(v) => std::env::set_var("KERVAN_HOME", v),
-            None => std::env::remove_var("KERVAN_HOME"),
-        }
-        match &self.saved_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
+        for (key, previous) in &self.saved {
+            match previous {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
         }
     }
 }
@@ -450,4 +458,68 @@ async fn config_set_mcp_knob_reconciles_discovered_specs_and_reports_invalid_one
             .mcp_max_restarts,
         7
     );
+}
+
+/// #1375: overlapping `config.set mcp_enabled` calls must reconcile in disk
+/// order. The `true` mutation discovers a large server set (slow) while the
+/// later `false` mutation skips discovery entirely (fast); without end-to-end
+/// serialization the slow `true` reconcile finishes last and the live runtime
+/// ends up enabled while the persisted config says disabled.
+#[tokio::test]
+async fn concurrent_config_set_mcp_keys_reconcile_in_disk_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let _homes = HermeticHomes::new(dir.path());
+    let brand = dir.path().join("brand");
+    std::fs::create_dir_all(&brand).unwrap();
+    let mut servers = serde_json::Map::new();
+    for i in 0..300 {
+        servers.insert(
+            format!("server-{i}"),
+            serde_json::json!({"command": "true", "disabled": true}),
+        );
+    }
+    std::fs::write(
+        brand.join("mcp.json"),
+        serde_json::json!({"mcpServers": servers}).to_string(),
+    )
+    .unwrap();
+    let cfg = KervanConfig {
+        mcp_enabled: false,
+        ..KervanConfig::default()
+    };
+    cfg.save_to(&dir.path().join("config.json")).unwrap();
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+
+    for round in 0..5i64 {
+        let enable = scm_config_set(
+            &shared,
+            &writer,
+            RequestId::Number(round * 2 + 1),
+            "mcp_enabled".to_string(),
+            serde_json::json!(true),
+            false,
+        );
+        let disable = scm_config_set(
+            &shared,
+            &writer,
+            RequestId::Number(round * 2 + 2),
+            "mcp_enabled".to_string(),
+            serde_json::json!(false),
+            false,
+        );
+        tokio::join!(enable, disable);
+        let _ = recv_pair(&mut client, "config/reloaded").await;
+        let _ = recv_pair(&mut client, "config/reloaded").await;
+        let enabled = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mcp_enabled;
+        assert_eq!(
+            !shared.mcp_manager.status_map().await.is_empty(),
+            enabled,
+            "round {round}: live MCP slots must match final mcp_enabled={enabled}"
+        );
+    }
 }
