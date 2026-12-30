@@ -43,7 +43,7 @@ export interface CommandHandlerDeps {
   /** Dedicated connection for mid-turn RPCs (abort) — see attachControlChannel. */
   control: ControlChannel;
   daemonInfo: DaemonInfo;
-  botUsername: string;
+  botUsername: string | undefined;
   sessionState: SessionState;
   daemonConnector: DaemonConnector;
   sendDocument: (

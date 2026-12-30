@@ -59,9 +59,27 @@ describe("Telegram-flavored status and welcome", () => {
       reconnectCount: 2,
       lastConnectAt: new Date("2026-01-01T00:00:00Z"),
     });
-    assert.match(out, /Bot      @testbot/);
-    assert.match(out, /Reconnects 2/);
-    assert.match(out, /🆕 New session/);
+    assert.equal(
+      out,
+      "⛵ Kervan Status\n\n" +
+        "Daemon   pid=1\n" +
+        "Session  s\n" +
+        "CWD      /tmp\n" +
+        "Bot      @testbot\n\n" +
+        "Reconnects 2\n" +
+        "Last connect 2026-01-01T00:00:00.000Z\n\n" +
+        "🆕 New session",
+    );
+  });
+
+  test("status renders a safe Bot line when getMe omits username (#1373)", () => {
+    for (const unknown of [undefined, ""]) {
+      const out = formatStatus(daemonInfo, unknown, sessionState);
+      assert.equal(out.includes("@undefined"), false);
+      assert.match(out, /Bot      \(username unavailable\)/);
+      assert.match(out, /Daemon   pid=1/);
+      assert.match(out, /🆕 New session/);
+    }
   });
 
   test("welcome is bound to the requesting chat id", () => {
