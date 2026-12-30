@@ -23,9 +23,16 @@ function sanitizeOutput(value: unknown): unknown {
   if (typeof value === "string") return sanitizeTerminalText(value);
   if (Array.isArray(value)) return value.map(sanitizeOutput);
   if (value && typeof value === "object") {
-    const clean: Record<string, unknown> = {};
+    // Null-proto so a "__proto__" key cannot reach the prototype setter.
+    const clean: Record<string, unknown> = Object.create(null);
     for (const [key, v] of Object.entries(value)) {
-      clean[key] = sanitizeOutput(v);
+      // Keys are interpolated verbatim below (#1500): sanitize like values,
+      // and strip newline/tab plus bidi/Cf controls (log forgery / reordering).
+      const safeKey = sanitizeTerminalText(key).replace(
+        /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+        "",
+      );
+      clean[safeKey] = sanitizeOutput(v);
     }
     return clean;
   }

@@ -107,6 +107,45 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     assert.ok(formatted.includes("Innocent Title"));
   });
 
+  it("formatToolResult strips escapes from object keys (#1500)", () => {
+    const osc52 = `${ESC}]52;c;c3RlYWw=\x07`;
+    const cases = [
+      { [`a${osc52}b`]: [1, 2] },
+      { [`x${ESC}[2Jy`]: { nested: `val${ESC}]8;;https://evil\x1b\\z` } },
+      { [`p${ESC}[2J\nq`]: `text${ESC}[31m` },
+      { [`m${ESC}]52;c;AAAA\x07n`]: `v` },
+    ];
+    for (const input of cases) {
+      const formatted = formatToolResult(input, false, "CustomTool");
+      // The module's own SGR colors are legitimate; attacker payloads are not.
+      assert.ok(!formatted.includes(osc52), JSON.stringify(formatted));
+      assert.ok(!formatted.includes(`${ESC}[2J`), JSON.stringify(formatted));
+      assert.ok(!formatted.includes(`${ESC}]`), JSON.stringify(formatted));
+      assert.ok(!formatted.includes("\x07"), JSON.stringify(formatted));
+      assert.ok(!formatted.includes("\nq"), JSON.stringify(formatted));
+    }
+    // The array branch must still label its length after key sanitization.
+    assert.match(
+      formatToolResult({ [`a${osc52}b`]: [1, 2] }, false, "CustomTool"),
+      /2 ab/,
+    );
+    // Bidi/Cf format controls in a key must not survive either: they can
+    // visually reorder the single-line label the key is printed in.
+    for (const input of [
+      { [`a\u202eb`]: [1, 2] },
+      { [`a\u200bb`]: [1, 2] },
+      { [`a\u202eb`]: "v" },
+    ]) {
+      const formatted = formatToolResult(input, false, "CustomTool");
+      assert.ok(!formatted.includes("\u202e"), JSON.stringify(formatted));
+      assert.ok(!formatted.includes("\u200b"), JSON.stringify(formatted));
+    }
+    assert.match(
+      formatToolResult({ [`a\u202eb`]: [1, 2] }, false, "CustomTool"),
+      /2 ab/,
+    );
+  });
+
   it("formatToolResult strips CSI from FileEdit errors", () => {
     const csi = `${ESC}[2J`;
     const formatted = formatToolResult(
