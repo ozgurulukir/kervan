@@ -316,8 +316,20 @@ async function waitFor(predicate, timeoutMs = 5000) {
   return predicate();
 }
 
-/** True when a PID is no longer alive on this host. */
-function isDead(pid) {
+/** True when a PID is no longer alive on this host (unreaped zombies count as dead). */
+function isDead(
+  pid,
+  readStat = (id) => fs.readFileSync(`/proc/${id}/stat`, "utf8"),
+) {
+  if (process.platform === "linux") {
+    let stat;
+    try {
+      stat = readStat(pid);
+    } catch {
+      return true; // /proc entry gone, so the process was reaped.
+    }
+    if (stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z")) return true;
+  }
   try {
     process.kill(pid, 0);
     return false;
@@ -400,6 +412,22 @@ describe("signal forwarding", () => {
       ),
     );
   });
+
+  test(
+    "isDead treats unreaped zombies as dead on Linux",
+    { skip: process.platform !== "linux" },
+    () => {
+      // process.kill(pid, 0) succeeds on zombies, so /proc state is the reliable signal.
+      assert.equal(
+        isDead(process.pid, () => "42 (fixture) Z 1 2 3"),
+        true,
+      );
+      assert.equal(
+        isDead(process.pid, () => "42 (fixture) S 1 2 3"),
+        false,
+      );
+    },
+  );
 
   test(
     "SIGTERM to only the runner PID kills children and their descendants",
