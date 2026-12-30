@@ -27,7 +27,7 @@
     "test": "npm run test --workspaces --if-present",
     "build:cli": "npm run build -w kervan-ipc",
     "build:ui": "npm run build -w kervan-ui",
-    "generate:ui-types": "cargo run -p kervan-web --example export_ui_types",
+    "generate:ui-types": "cargo run -p kervan-web --example export_ui_types --locked",
     "check:web": "npm run check -w kervan-web",
     "check": "cargo check --workspace --all-targets --all-features --locked",
     "verify-all": "node scripts/verify-all.mjs"
