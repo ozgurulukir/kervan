@@ -129,6 +129,21 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
       formatToolResult({ [`a${osc52}b`]: [1, 2] }, false, "CustomTool"),
       /2 ab/,
     );
+    // Bidi/Cf format controls in a key must not survive either: they can
+    // visually reorder the single-line label the key is printed in.
+    for (const input of [
+      { [`a\u202eb`]: [1, 2] },
+      { [`a\u200bb`]: [1, 2] },
+      { [`a\u202eb`]: "v" },
+    ]) {
+      const formatted = formatToolResult(input, false, "CustomTool");
+      assert.ok(!formatted.includes("\u202e"), JSON.stringify(formatted));
+      assert.ok(!formatted.includes("\u200b"), JSON.stringify(formatted));
+    }
+    assert.match(
+      formatToolResult({ [`a\u202eb`]: [1, 2] }, false, "CustomTool"),
+      /2 ab/,
+    );
   });
 
   it("formatToolResult strips CSI from FileEdit errors", () => {

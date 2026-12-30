@@ -27,9 +27,9 @@ function sanitizeOutput(value: unknown): unknown {
     const clean: Record<string, unknown> = Object.create(null);
     for (const [key, v] of Object.entries(value)) {
       // Keys are interpolated verbatim below (#1500): sanitize like values,
-      // and strip the newline/tab sanitizeTerminalText would let through.
+      // and strip newline/tab plus bidi/Cf controls (log forgery / reordering).
       const safeKey = sanitizeTerminalText(key).replace(
-        /[\u0000-\u001f\u007f-\u009f]/g,
+        /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
         "",
       );
       clean[safeKey] = sanitizeOutput(v);
