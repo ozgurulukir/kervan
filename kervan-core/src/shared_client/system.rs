@@ -367,6 +367,7 @@ pub(super) async fn scm_config_set(
 
     match mutation_result {
         Ok(ret_val) => {
+            let mut non_reloadable_ignored = Vec::new();
             if let Some(new_cfg) = updated_cfg {
                 shared
                     .memory_stores
@@ -386,6 +387,12 @@ pub(super) async fn scm_config_set(
                 if key.starts_with("trust_gate.") {
                     crate::startup::reseed_skill_catalog(shared, &new_cfg.trust_gate).await;
                 }
+                // #1375: `config/reloaded` must mean the live MCP runtime
+                // actually reconciled, not just that the file changed (#1355).
+                if super::mcp::is_mcp_config_key(&key) {
+                    non_reloadable_ignored =
+                        super::mcp::reload_mcp_reconcile(shared, &new_cfg, Vec::new()).await;
+                }
             }
             let mut val_for_resp = ret_val;
             mask_secret_values(&mut val_for_resp);
@@ -394,6 +401,10 @@ pub(super) async fn scm_config_set(
                 "key": key,
                 "value": val_for_resp,
             });
+            if !non_reloadable_ignored.is_empty() {
+                resp_json["non_reloadable_ignored"] =
+                    serde_json::to_value(&non_reloadable_ignored).unwrap();
+            }
             if key == "openai_base_url" || key == "api_type" || key == "wake.webhook_bind" {
                 let warn = format!(
                     "Setting '{key}' requires a daemon restart to take effect on the running daemon/API client."

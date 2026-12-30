@@ -94,6 +94,12 @@ pub(super) async fn scm_mcp_refresh(
     );
 }
 
+/// True for `config.set` keys that affect the live MCP runtime (#1375).
+/// Admission is case-insensitive, so matching must be too.
+pub(super) fn is_mcp_config_key(key: &str) -> bool {
+    key.to_lowercase().starts_with("mcp_")
+}
+
 /// Reconcile the live MCP runtime with the freshly discovered server set on
 /// `config.reload` (#1333): start new servers, rebuild changed ones, stop
 /// removed/disabled ones (withdrawing their tool buckets), and apply an

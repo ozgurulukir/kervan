@@ -8,11 +8,19 @@
 //! reload body.
 
 use super::*;
-use crate::shared_client::mcp::{merge_non_reloadable, reconcile_for_reload, reload_response};
+use crate::shared_client::mcp::{
+    is_mcp_config_key, merge_non_reloadable, reconcile_for_reload, reload_response,
+};
+use crate::shared_client::system::scm_config_set;
 use kervan_core::config::KervanConfig;
 use kervan_core::discovery::mcp_config::McpServerInfo;
+use kervan_core::ipc::server::{IpcConnection, IpcServer, IpcWriter};
 use kervan_core::mcp::ServerRuntimeState;
+use kervan_core::platform::ipc;
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::Mutex as TokioMutex;
 
 fn unsupported_spec(name: &str) -> McpServerInfo {
     McpServerInfo {
@@ -213,4 +221,233 @@ fn reload_response_carries_mcp_non_reloadable_entries() {
     );
     let clean = reload_response(&cfg, Vec::new());
     assert!(clean.get("non_reloadable_ignored").is_none());
+}
+
+// --- #1375: `config.set` on mcp_* keys reconciles the live runtime ---
+
+static MCP_TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Redirect both brand (`KERVAN_HOME`) and legacy (`HOME`) user roots into a
+/// temp dir so MCP discovery never reads the developer's `~/.kervan/mcp.json`.
+struct HermeticHomes {
+    saved_brand: Option<OsString>,
+    saved_home: Option<OsString>,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl HermeticHomes {
+    fn new(dir: &std::path::Path) -> Self {
+        let guard = MCP_TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_brand = std::env::var_os("KERVAN_HOME");
+        let saved_home = std::env::var_os("HOME");
+        std::env::set_var("KERVAN_HOME", dir.join("brand"));
+        std::env::set_var("HOME", dir.join("home"));
+        Self {
+            saved_brand,
+            saved_home,
+            _guard: guard,
+        }
+    }
+}
+
+impl Drop for HermeticHomes {
+    fn drop(&mut self) {
+        match &self.saved_brand {
+            Some(v) => std::env::set_var("KERVAN_HOME", v),
+            None => std::env::remove_var("KERVAN_HOME"),
+        }
+        match &self.saved_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
+
+async fn loopback_ipc(dir: &std::path::Path) -> (IpcConnection, Arc<TokioMutex<IpcWriter>>) {
+    let sock = dir.join("test-ipc.sock");
+    let server = IpcServer::bind(&sock).await.expect("bind loopback ipc");
+    let (client_res, server_res) = tokio::join!(ipc::connect(&sock), server.accept());
+    let client = IpcConnection::from_stream(client_res.expect("connect loopback ipc"));
+    let (_, writer) = server_res.expect("accept loopback ipc").into_split();
+    (client, writer)
+}
+
+async fn recv(client: &mut IpcConnection) -> serde_json::Value {
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), client.recv_message())
+        .await
+        .expect("timed out waiting for IPC message")
+        .expect("ipc recv error");
+    serde_json::to_value(msg).unwrap()
+}
+
+/// Both reply and notification are in flight; read both and classify by shape
+/// so wire ordering cannot make the assertion flaky.
+async fn recv_pair(
+    client: &mut IpcConnection,
+    method: &str,
+) -> (serde_json::Value, serde_json::Value) {
+    let a = recv(client).await;
+    let b = recv(client).await;
+    let (resp, notif) = if a.get("result").is_some() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(notif["method"], serde_json::json!(method), "got {notif}");
+    (resp, notif)
+}
+
+/// #1375: `config.set mcp_enabled=false` stops the pre-seeded live slot before
+/// broadcasting `config/reloaded`, so the event no longer lies about the live
+/// MCP runtime (#1355 follow-up).
+#[tokio::test]
+async fn config_set_mcp_key_reconciles_the_live_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let _homes = HermeticHomes::new(dir.path());
+    let cfg = KervanConfig {
+        mcp_enabled: true,
+        ..KervanConfig::default()
+    };
+    cfg.save_to(&dir.path().join("config.json")).unwrap();
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
+
+    shared
+        .mcp_manager
+        .reconcile(
+            vec![disabled_spec("seeded")],
+            kervan_core::mcp::McpLaunchConfig::from(&cfg),
+        )
+        .await;
+    assert!(shared.mcp_manager.status_map().await.contains_key("seeded"));
+
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+    scm_config_set(
+        &shared,
+        &writer,
+        RequestId::Number(1),
+        "mcp_enabled".to_string(),
+        serde_json::json!(false),
+        false,
+    )
+    .await;
+
+    let (resp, notif) = recv_pair(&mut client, "config/reloaded").await;
+    assert_eq!(resp["result"]["success"], serde_json::json!(true));
+    assert_eq!(resp["result"]["value"], serde_json::json!(false));
+    assert_eq!(notif["params"]["key"], serde_json::json!("mcp_enabled"));
+    assert!(
+        shared.mcp_manager.status_map().await.is_empty(),
+        "config.set mcp_enabled=false must stop every MCP slot"
+    );
+    assert!(
+        !shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mcp_enabled
+    );
+}
+
+/// #1375: MCP key matching is case-insensitive like admission, and a non-MCP
+/// key leaves the live MCP runtime untouched.
+#[tokio::test]
+async fn config_set_reconciles_mcp_keys_case_insensitively_only() {
+    assert!(is_mcp_config_key("MCP_Startup_Timeout_Secs"));
+    assert!(!is_mcp_config_key("tool_output_threshold_chars"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let _homes = HermeticHomes::new(dir.path());
+    let cfg = KervanConfig {
+        mcp_enabled: true,
+        ..KervanConfig::default()
+    };
+    cfg.save_to(&dir.path().join("config.json")).unwrap();
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+
+    // Non-MCP key: seeded slot must survive.
+    shared
+        .mcp_manager
+        .reconcile(
+            vec![disabled_spec("seeded")],
+            kervan_core::mcp::McpLaunchConfig::from(&cfg),
+        )
+        .await;
+    scm_config_set(
+        &shared,
+        &writer,
+        RequestId::Number(1),
+        "tool_output_threshold_chars".to_string(),
+        serde_json::json!(123_456),
+        false,
+    )
+    .await;
+    let (resp, _) = recv_pair(&mut client, "config/reloaded").await;
+    assert_eq!(resp["result"]["success"], true);
+    assert!(shared.mcp_manager.status_map().await.contains_key("seeded"));
+
+    // Mixed-case MCP key: seeded slot must be stopped by the reconcile.
+    scm_config_set(
+        &shared,
+        &writer,
+        RequestId::Number(2),
+        "MCP_ENABLED".to_string(),
+        serde_json::json!(false),
+        false,
+    )
+    .await;
+    let (resp, _) = recv_pair(&mut client, "config/reloaded").await;
+    assert_eq!(resp["result"]["success"], true);
+    assert!(shared.mcp_manager.status_map().await.is_empty());
+}
+
+/// #1375: a `config.set` on a launch knob discovers and reconciles the same
+/// server set as `config.reload`, surfacing invalid specs in the response
+/// instead of claiming a clean reload.
+#[tokio::test]
+async fn config_set_mcp_knob_reconciles_discovered_specs_and_reports_invalid_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let _homes = HermeticHomes::new(dir.path());
+    let brand = dir.path().join("brand");
+    std::fs::create_dir_all(&brand).unwrap();
+    std::fs::write(
+        brand.join("mcp.json"),
+        r#"{"mcpServers":{"ws":{"type":"websocket","url":"ws://127.0.0.1:9"}}}"#,
+    )
+    .unwrap();
+    let cfg = KervanConfig {
+        mcp_enabled: true,
+        ..KervanConfig::default()
+    };
+    cfg.save_to(&dir.path().join("config.json")).unwrap();
+    let shared = crate::startup::shared_state_for_test(dir.path(), cfg.clone(), None).await;
+    let (mut client, writer) = loopback_ipc(dir.path()).await;
+
+    scm_config_set(
+        &shared,
+        &writer,
+        RequestId::Number(1),
+        "mcp_max_restarts".to_string(),
+        serde_json::json!(7),
+        false,
+    )
+    .await;
+    let (resp, _) = recv_pair(&mut client, "config/reloaded").await;
+    assert_eq!(resp["result"]["success"], serde_json::json!(true));
+    assert_eq!(
+        resp["result"]["non_reloadable_ignored"],
+        serde_json::json!(["mcp server 'ws' (transport 'websocket' not supported)"])
+    );
+    assert_eq!(
+        shared.mcp_manager.status_map().await["ws"].state,
+        ServerRuntimeState::Skipped
+    );
+    assert_eq!(
+        shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mcp_max_restarts,
+        7
+    );
 }
