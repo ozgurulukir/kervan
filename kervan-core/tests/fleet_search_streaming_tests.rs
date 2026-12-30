@@ -10,9 +10,10 @@ use kervan_core::engine::catalog::search::fleet_search::index_all_fleet_projects
 use kervan_core::engine::catalog::search::{index_all_fleet_projects, CatalogSearchEngine};
 use kervan_core::engine::catalog::store::CatalogStore;
 use kervan_core::engine::projects::{ProjectEntry, ProjectRegistry};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -174,6 +175,48 @@ async fn index_all_fleet_projects_caps_concurrent_work_and_live_entries() {
     assert_eq!(
         observed_peak, FLEET_IO_CONCURRENCY,
         "the global bound must actually be exercised"
+    );
+}
+
+/// Phase 2 drains one project's entries before pulling the next, so entries
+/// from distinct projects are never in flight together. Fewer entries per
+/// project than `FLEET_IO_CONCURRENCY` makes a flattened `buffer_unordered`
+/// pipeline overlap several projects here and fail this pin.
+#[tokio::test]
+async fn index_all_fleet_projects_drains_one_project_before_the_next() {
+    let tmp = TempDir::new().unwrap();
+    let fleet = seed_fleet(tmp.path(), 12, 3, None).await;
+    let fed = FederatedCatalog::new(Arc::clone(&fleet.registry));
+
+    let active_slugs = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let max_distinct_slugs = Arc::new(AtomicUsize::new(0));
+    let active_hook = Arc::clone(&active_slugs);
+    let max_hook = Arc::clone(&max_distinct_slugs);
+
+    let indexed = index_all_fleet_projects_with(&fed, move |slug, _cwd, _store, _entry| {
+        let active = Arc::clone(&active_hook);
+        let max = Arc::clone(&max_hook);
+        async move {
+            let distinct = {
+                let mut set = active.lock().unwrap_or_else(|e| e.into_inner());
+                set.insert(slug.clone());
+                set.len()
+            };
+            max.fetch_max(distinct, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&slug);
+        }
+    })
+    .await;
+
+    assert_eq!(indexed, 36);
+    assert_eq!(
+        max_distinct_slugs.load(Ordering::SeqCst),
+        1,
+        "indexing must not overlap entries from distinct projects"
     );
 }
 
