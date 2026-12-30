@@ -7,6 +7,7 @@ import {
   resolveVendorUrl,
 } from "./assets";
 import {
+  bootVendorBundles,
   createVendorLoader,
   type ScriptElementLike,
   type VendorDocumentLike,
@@ -155,5 +156,33 @@ describe("createVendorLoader", () => {
     });
     await expect(loader.load("marked")).rejects.toThrow(/same-origin/);
     expect(doc.scripts).toHaveLength(0);
+  });
+
+  it("boots critical bundles with same-origin scripts and tolerates a failed load", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const doc = new FakeDocument();
+      const loader = createVendorLoader({ document: doc, globals: {} });
+      const first = bootVendorBundles(loader);
+      expect(doc.scripts.map((script) => script.src)).toEqual([
+        "/vendor/marked.min.js",
+        "/vendor/highlight.min.js",
+        "/vendor/purify.min.js",
+      ]);
+      for (const script of doc.scripts) script.onerror?.();
+      await expect(first).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/Critical vendor bundle load failed/),
+        expect.any(Error),
+      );
+
+      const second = bootVendorBundles(loader);
+      for (const script of doc.scripts.slice(3)) script.onload?.();
+      await expect(second).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

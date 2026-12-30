@@ -144,3 +144,27 @@ export function createVendorLoader(
     },
   };
 }
+
+let appVendorLoader: VendorLoader | null = null;
+
+/** One shared loader for the app's same-origin vendor bundles. */
+export function defaultVendorLoader(): VendorLoader {
+  return (appVendorLoader ??= createVendorLoader());
+}
+
+/**
+ * Load critical vendor bundles (including the DOMPurify global required
+ * by the diagram sanitizer) at boot. A failed bundle must not take down
+ * the shell; consumers such as the graph path retry on demand.
+ */
+export function bootVendorBundles(
+  loader: VendorLoader = defaultVendorLoader(),
+): Promise<void> {
+  return loader.loadCritical().catch((error: unknown) => {
+    // The shell stays up; the graph path retries the failed bundle on demand.
+    console.warn(
+      "Critical vendor bundle load failed; retrying on demand.",
+      error,
+    );
+  });
+}

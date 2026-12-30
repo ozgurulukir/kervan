@@ -10,8 +10,8 @@ import {
 // Test double for the injected sanitizer. It must not scrub tags with a
 // regex (case-sensitive and incomplete — that is exactly the fake
 // sanitizer shape CodeQL flags, and a regex scrub is never safe for SVG).
-// Real sanitization is DOMPurify's job (injected in prod, or the vendored
-// global); this stub only records what it was handed and returns a fixed
+// Real sanitization is DOMPurify's job (loaded via the vendored global by
+// `vendorMermaidLoader` or boot); this stub only records what it was handed and returns a fixed
 // safe string, proving renderDiagramSvg returns sanitizer output and
 // never the raw mermaid SVG.
 function recordingSanitizer(output: string) {
