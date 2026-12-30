@@ -151,6 +151,8 @@ if [ -n "$pushed_trees" ] && [ -f "$RECEIPT" ]; then
   r_tree=$(awk '$1 == "tree" { print $2; exit }' "$RECEIPT" 2>/dev/null)
   r_expires=$(awk '$1 == "expires" { print $2; exit }' "$RECEIPT" 2>/dev/null)
   case "${r_expires:-}" in '' | *[!0-9]*) r_expires=0 ;; esac
+  case "${r_tree:-}" in '' | *[!0-9a-f]*) r_tree="" ;; esac
+  [ "${#r_tree}" -eq 40 ] || r_tree=""
   now=$(date +%s 2>/dev/null || echo 0)
   case "${now:-}" in '' | *[!0-9]*) now=0 ;; esac
   if [ "$r_ok" = "1" ] && [ -n "$r_tree" ] && [ "$r_expires" -gt 0 ] && [ "$now" -gt 0 ] && [ "$now" -lt "$r_expires" ]; then

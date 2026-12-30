@@ -873,3 +873,17 @@ hookTest(
     );
   },
 );
+
+hookTest("a receipt whose tree is not a 40-hex sha cannot skip", () => {
+  // The hook reads the receipt with awk, so it re-checks the shape the writer
+  // guarantees: `tree unknown` would otherwise match the fallback the hook emits
+  // when `git rev-parse <sha>^{tree}` fails (#1554 review).
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({ tree: "unknown" });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+});

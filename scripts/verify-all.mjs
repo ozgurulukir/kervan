@@ -250,16 +250,16 @@ async function runWave(gates, parallel, spawnGate, platform, concurrency) {
  * Returns 0 when every gate passes, else the first failing gate's exit code.
  *
  * A green run records a receipt for the tree it verified (#1553), which is what
- * lets `.husky/pre-push` skip re-running the same gates on the same bytes. Only
- * the real spawner writes one: a test that injects its own `spawnGate` runs no
- * gate at all, and its receipt would claim coverage for a tree nothing verified.
+ * lets `.husky/pre-push` skip re-running the same gates on the same bytes.
+ * `recordReceipt` is opt-in and passed by the CLI entry — never inferred from
+ * `spawnGate`, whose CLI value is a closure over `defaultSpawnGate` (#1554).
  */
 export async function runAll({
   platform = process.platform,
   spawnGate = defaultSpawnGate,
   concurrency = MAX_PARALLEL,
   report = console.error,
-  recordReceipt = spawnGate === defaultSpawnGate ? recordGreenRun : null,
+  recordReceipt = null,
 } = {}) {
   for (const wave of plan(platform)) {
     const failure = await runWave(
@@ -293,5 +293,7 @@ if (invoked) {
   installSignalForwarding(children);
   runAll({
     spawnGate: (gate, platform) => defaultSpawnGate(gate, platform, children),
+    // Explicit: see the `runAll` contract. This is the only production caller.
+    recordReceipt: recordGreenRun,
   }).then((code) => process.exit(code));
 }

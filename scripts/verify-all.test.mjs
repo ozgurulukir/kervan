@@ -514,6 +514,20 @@ describe("verify-all receipt (#1553)", () => {
     assert.equal(recorded[0].gates, STATIC_GATES.length + TEST_GATES.length);
   });
 
+  test("the CLI entry passes recordReceipt, so a real run records one", () => {
+    // #1554 review: the default used to be inferred from
+    // `spawnGate === defaultSpawnGate`, which is false through the CLI's wrapper
+    // closure — so `npm run verify-all` never wrote a receipt and the whole
+    // feature was inert. A spawned end-to-end run costs the full gate suite, so
+    // the wiring itself is pinned here.
+    const source = fs.readFileSync(
+      path.join(ROOT, "scripts/verify-all.mjs"),
+      "utf8",
+    );
+    const entry = source.slice(source.indexOf("if (invoked)"));
+    assert.match(entry, /recordReceipt:\s*recordGreenRun/);
+  });
+
   test("a failing run records nothing", async () => {
     const fake = fakeSpawn({ "cargo test": 101 });
     let calls = 0;
