@@ -495,3 +495,52 @@ describe("signal forwarding", () => {
     },
   );
 });
+
+describe("verify-all receipt (#1553)", () => {
+  test("a green run records one receipt carrying the gate count", async () => {
+    const fake = fakeSpawn({});
+    const recorded = [];
+    const code = await runAll({
+      platform: "linux",
+      spawnGate: fake.spawnGate,
+      report: () => {},
+      recordReceipt: (args) => {
+        recorded.push(args);
+        return { tree: "a".repeat(40), expires: 1 };
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].gates, STATIC_GATES.length + TEST_GATES.length);
+  });
+
+  test("the CLI entry passes recordReceipt, so a real run records one", () => {
+    // #1554 review: the default used to be inferred from
+    // `spawnGate === defaultSpawnGate`, which is false through the CLI's wrapper
+    // closure — so `npm run verify-all` never wrote a receipt and the whole
+    // feature was inert. A spawned end-to-end run costs the full gate suite, so
+    // the wiring itself is pinned here.
+    const source = fs.readFileSync(
+      path.join(ROOT, "scripts/verify-all.mjs"),
+      "utf8",
+    );
+    const entry = source.slice(source.indexOf("if (invoked)"));
+    assert.match(entry, /recordReceipt:\s*recordGreenRun/);
+  });
+
+  test("a failing run records nothing", async () => {
+    const fake = fakeSpawn({ "cargo test": 101 });
+    let calls = 0;
+    const code = await runAll({
+      platform: "linux",
+      spawnGate: fake.spawnGate,
+      report: () => {},
+      recordReceipt: () => {
+        calls += 1;
+        return null;
+      },
+    });
+    assert.equal(code, 101);
+    assert.equal(calls, 0);
+  });
+});

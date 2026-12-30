@@ -88,6 +88,7 @@ const NEEDED_TOOLS = [
   "sh",
   "bash",
   "git",
+  "date",
   "mktemp",
   "tr",
   "grep",
@@ -136,7 +137,11 @@ function sanitizedEnv(extra = {}) {
  * could drop the directory holding `git`/`sh`, which broke the fixture with
  * ENOENT (#1356 review).
  */
-function fixture({ nextest = "absent", fail = [] } = {}) {
+function fixture({
+  nextest = "absent",
+  fail = [],
+  gitInitOnCargo = false,
+} = {}) {
   // `fail` is a list of `[tool, argvSubstring]` pairs — see the shim below.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre-push-hook-"));
   fixtures.push(dir);
@@ -170,6 +175,12 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
         // `$HOME/.cargo/bin` fallback really extends PATH.
         name === "cargo"
           ? `if command -v cargo-nextest >/dev/null 2>&1; then printf '%s\\n' "${REACHABLE}" >> ${quote(log)}; else printf '%s\\n' "${ABSENT}" >> ${quote(log)}; fi`
+          : null,
+        // #1552: the Rust suite's fixtures create throwaway repos with `git init`.
+        // With a git context inherited from the hook those inits land in the
+        // shared gitdir instead and flip `core.bare` on the real checkout.
+        gitInitOnCargo && name === "cargo"
+          ? `d=$(mktemp -d) && git init -q "$d" >/dev/null 2>&1 || true`
           : null,
         `printf '%s\\n' "${name} $*" >> ${quote(log)}`,
         ...guards,
@@ -259,21 +270,49 @@ function fixture({ nextest = "absent", fail = [] } = {}) {
       );
       return git(dir, ["rev-parse", "HEAD"], pinned);
     },
+    /**
+     * Writes a `verify-all` receipt for `tree` into the fixture's checkout, as
+     * `npm run verify-all` does (#1553). `ok: null` omits the `ok` line, which is
+     * what a hand-edited or half-written file looks like.
+     */
+    receipt({
+      tree,
+      expires = Math.floor(Date.now() / 1000) + 3600,
+      ok = 1,
+      gates = 14,
+    }) {
+      const file = path.join(dir, ".kervan/verify-receipt");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        `tree ${tree}\nexpires ${expires}\n${ok === null ? "" : `ok ${ok}\n`}gates ${gates}\n`,
+      );
+    },
+    /** The fixture's sanitized environment, for git calls the test makes itself. */
+    env: () => env(),
     probes: () => lines().filter((line) => line.startsWith("probe ")),
     invocations: () => lines().filter((line) => !line.startsWith("probe ")),
     nextestReachable: () => lines().includes(REACHABLE),
-    /** Feeds one ref update to the hook, as git does, and reports what it did. */
-    push(localSha, remoteSha, { skip = false } = {}) {
+    /**
+     * Feeds one ref update to the hook, as git does, and reports what it did.
+     * `cwd`/`env` reproduce the context git hands a hook from a linked worktree
+     * (`GIT_DIR` pointing into the shared gitdir, #1552).
+     */
+    push(
+      localSha,
+      remoteSha,
+      { skip = false, cwd = dir, env: extra = {} } = {},
+    ) {
       const before = lines().length;
       // Husky runs a hook as `sh -e "$hook"` (see the generated `.husky/_/h`), so
       // the fixture runs it the same way rather than through the bash that
       // posix-shell.mjs probes for the `*.sh` gates: a construct that only works
       // in bash has to fail here (#1356 review).
       const result = spawnSync("sh", ["-e", HOOK], {
-        cwd: dir,
+        cwd,
         encoding: "utf8",
         input: `refs/heads/main ${localSha} refs/heads/main ${remoteSha}\n`,
-        env: { ...env(), SKIP_HOOKS: skip ? "1" : "0" },
+        env: { ...env(), ...extra, SKIP_HOOKS: skip ? "1" : "0" },
       });
       return {
         status: result.status,
@@ -699,4 +738,152 @@ hookTest("a TMPDIR containing a quote does not break the shim fixture", () => {
     assert.equal(status, 0, stdout);
     assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
   });
+});
+
+hookTest(
+  "a verify-all receipt for the pushed tree skips the duplicate suites",
+  () => {
+    // #1553: `npm run verify-all` ran every gate in this hook on these exact bytes
+    // before the push. Re-running the same suites is what cost a chain step
+    // minutes; the ratchet stays because it is a second of work and it is the gate
+    // that decides whether a push may grow the tree.
+    const { repo, base } = repoWithBase();
+    const tip = repo.commit("rust change", {
+      "kervan-core/src/thing.rs": "fn f() {}\n",
+    });
+    repo.receipt({ tree: repo.git(["rev-parse", `${tip}^{tree}`]) });
+    const { status, stdout, invocations } = repo.push(tip, base);
+    assert.equal(status, 0, stdout);
+    assert.deepEqual(invocations, [RATCHET]);
+    assert.match(stdout, /verify-all receipt covers tree [0-9a-f]{40}/);
+  },
+);
+
+hookTest("a receipt for another tree leaves the full gate running", () => {
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  // The receipt names the base commit's tree: a green run on other bytes.
+  repo.receipt({ tree: repo.git(["rev-parse", `${base}^{tree}`]) });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+  assert.doesNotMatch(stdout, /receipt covers/);
+});
+
+hookTest("an expired receipt leaves the full gate running", () => {
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({
+    tree: repo.git(["rev-parse", `${tip}^{tree}`]),
+    expires: Math.floor(Date.now() / 1000) - 60,
+  });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+});
+
+hookTest(
+  "a receipt without ok does not skip, and a multi-commit push is covered by its tip",
+  () => {
+    const { repo, base } = repoWithBase();
+    const mid = repo.commit("first", { "kervan-core/src/a.rs": "fn a() {}\n" });
+    const tip = repo.commit("second", {
+      "kervan-core/src/b.rs": "fn b() {}\n",
+    });
+    const tipTree = repo.git(["rev-parse", `${tip}^{tree}`]);
+    // `ok` is what a green run writes; without it the file proves nothing.
+    repo.receipt({ tree: tipTree, ok: null });
+    let run = repo.push(tip, base);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(run.invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
+    // A multi-commit push is verified by its tip's content: the suites run against
+    // the checkout the push ends at, which is the tree the receipt names.
+    repo.receipt({ tree: tipTree });
+    run = repo.push(tip, mid);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(run.invocations, [RATCHET]);
+  },
+);
+
+hookTest("the receipt never short-circuits a failing ratchet", () => {
+  const repo = fixture({ fail: [["node", "scripts/check-file-length.mjs"]] });
+  const base = repo.commit("base", { "docs/base.md": "base\n" });
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({ tree: repo.git(["rev-parse", `${tip}^{tree}`]) });
+  const { status, invocations } = repo.push(tip, base);
+  assert.notEqual(status, 0);
+  assert.deepEqual(invocations, [RATCHET]);
+});
+
+hookTest(
+  "a push from a linked worktree cannot flip core.bare on the shared checkout",
+  () => {
+    // #1552: git exports an absolute GIT_DIR into the hook from a linked
+    // worktree, and the Rust suite's `git init` fixtures then write into the
+    // shared gitdir and set `core.bare = true` on the real checkout — which left
+    // the next chain step dead 0.02 s in. The hook drops the context variables,
+    // so the fixtures init in their own temp dir and the gate still classifies
+    // the push.
+    const { repo } = repoWithBase({ gitInitOnCargo: true });
+    const wt = `${repo.dir}-wt`;
+    fixtures.push(wt);
+    repo.git(["worktree", "add", "--quiet", wt, "-b", "wt-branch"]);
+    fs.mkdirSync(path.join(wt, "kervan-core", "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wt, "kervan-core", "src", "thing.rs"),
+      "fn f() {}\n",
+    );
+    const env = repo.env();
+    git(wt, ["add", "-A"], env);
+    git(
+      wt,
+      [
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "rust change",
+      ],
+      env,
+    );
+    const tip = git(wt, ["rev-parse", "HEAD"], env);
+    const base = git(wt, ["rev-parse", "HEAD~1"], env);
+    const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"], env);
+    const { status, stdout, invocations } = repo.push(tip, base, {
+      cwd: wt,
+      env: { GIT_DIR: gitDir },
+    });
+    assert.equal(status, 0, stdout);
+    assert.ok(invocations.includes(CARGO_TEST), JSON.stringify(invocations));
+    assert.equal(
+      repo.git(["config", "--get", "core.bare"]).trim() || "false",
+      "false",
+      "the inherited GIT_DIR wrote through into the shared git config",
+    );
+  },
+);
+
+hookTest("a receipt whose tree is not a 40-hex sha cannot skip", () => {
+  // The hook reads the receipt with awk, so it re-checks the shape the writer
+  // guarantees: `tree unknown` would otherwise match the fallback the hook emits
+  // when `git rev-parse <sha>^{tree}` fails (#1554 review).
+  const { repo, base } = repoWithBase();
+  const tip = repo.commit("rust change", {
+    "kervan-core/src/thing.rs": "fn f() {}\n",
+  });
+  repo.receipt({ tree: "unknown" });
+  const { status, stdout, invocations } = repo.push(tip, base);
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(invocations, [RATCHET, SELF_TESTS, CARGO_TEST]);
 });

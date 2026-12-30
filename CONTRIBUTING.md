@@ -141,6 +141,14 @@ docs-shaped push is free),
 the `kervan-ipc` suite for TS/JS, and the Rust suite for Rust (`cargo nextest run`
 when `cargo-nextest` is installed, else `cargo test`).
 
+A green `npm run verify-all` records a receipt for the tree it verified
+(`.kervan/verify-receipt`, gitignored, written by `scripts/verify-receipt.mjs`).
+When that receipt is fresh and names the tree of the commit being pushed, the
+pre-push hook keeps the file-length ratchet and skips the rest — those suites
+already ran on exactly these bytes. A receipt for a different tree, an expired
+one, or no receipt at all leaves the full gate as it was, so the receipt can only
+remove a duplicate run, never a gate (#1553).
+
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS/Windows platform smoke, and TypeScript typecheck + ESLint +
 tests plus a gitleaks secret scan) is defined in
