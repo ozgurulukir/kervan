@@ -72,6 +72,12 @@ describe("attachments helpers", () => {
       "application/json",
     );
     expect(getTextMediaType({ type: "", name: "main.rs" })).toBe("text/plain");
+    expect(
+      getTextMediaType({ type: "text/plain", name: "page.html" }),
+    ).toBeNull();
+    expect(
+      classifyFile({ name: "page.html", type: "text/plain", size: 1 }),
+    ).toEqual({ ok: false, reason: "type" });
     expect(getTextMediaType({ type: "", name: "archive.zip" })).toBeNull();
     expect(
       classifyFile({ name: "notes.md", type: "text/markdown", size: 1024 }),
@@ -98,9 +104,15 @@ describe("attachments helpers", () => {
     const long = "é".repeat(MAX_TEXT_WIRE_BYTES);
     const framed = frameTextAttachment("notes.md", long);
     expect(framed.startsWith(ENVELOPE)).toBe(true);
-    expect(framed).toContain(
-      `\n[document truncated at ${MAX_TEXT_WIRE_BYTES} bytes]`,
+    const trailer = `\n[document truncated at ${MAX_TEXT_WIRE_BYTES} bytes]`;
+    expect(framed.endsWith(trailer)).toBe(true);
+    expect(framed.split(trailer).length - 1).toBe(1);
+    expect(new TextEncoder().encode(framed).length).toBeLessThanOrEqual(
+      MAX_TEXT_WIRE_BYTES,
     );
+    // A bounded-read caller flags truncation explicitly without re-clamping.
+    const flagged = frameTextAttachment("notes.md", "short", true);
+    expect(flagged).toBe(ENVELOPE + "short" + trailer);
     expect(clampUtf8Bytes(long, 3)).toBe("é");
   });
 
