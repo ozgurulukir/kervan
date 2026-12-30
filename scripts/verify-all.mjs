@@ -158,14 +158,23 @@ function exitStatus(code, signal) {
   return code ?? (signal ? 128 + (os.constants.signals[signal] ?? 15) : 1);
 }
 
-export function defaultSpawnGate(gate, platform, children = null) {
+/** POSIX children lead their own process group so group signals reach descendants. */
+export function gateSpawnOptions(gate, platform) {
   const { file, args, shell } = gateInvocation(gate, platform);
+  return {
+    file,
+    args,
+    cwd: ROOT,
+    stdio: "inherit",
+    ...(shell ? { shell: true } : {}),
+    ...(platform === "win32" ? {} : { detached: true }),
+  };
+}
+
+export function defaultSpawnGate(gate, platform, children = null) {
+  const { file, args, ...options } = gateSpawnOptions(gate, platform);
   return new Promise((resolve) => {
-    const child = spawn(file, args, {
-      cwd: ROOT,
-      stdio: "inherit",
-      ...(shell ? { shell: true } : {}),
-    });
+    const child = spawn(file, args, options);
     children?.add(child);
     const settle = (result) => {
       children?.delete(child);
@@ -181,11 +190,32 @@ export function defaultSpawnGate(gate, platform, children = null) {
   });
 }
 
+/**
+ * Signal a child's whole process group on POSIX so npm/npx grandchildren die
+ * with their parent; win32 keeps the direct `child.kill` path.
+ */
+export function signalChild(
+  child,
+  signal,
+  platform = process.platform,
+  kill = process.kill.bind(process),
+) {
+  if (platform !== "win32" && child.pid) {
+    try {
+      kill(-child.pid, signal);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    return;
+  }
+  child.kill(signal);
+}
+
 /** Forward SIGINT/SIGTERM to live children so a killed runner leaves no orphans. */
-export function installSignalForwarding(children) {
+export function installSignalForwarding(children, platform = process.platform) {
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => {
-      for (const child of children) child.kill(signal);
+      for (const child of children) signalChild(child, signal, platform);
       process.exit(128 + (os.constants.signals[signal] ?? 15));
     });
   }

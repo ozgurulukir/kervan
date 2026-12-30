@@ -6,22 +6,27 @@
 // spawning cargo or npm (#1359).
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   STATIC_GATES,
   TEST_GATES,
   defaultSpawnGate,
   expandArgv,
   gateInvocation,
+  gateSpawnOptions,
   plan,
   runAll,
+  signalChild,
   testFiles,
 } from "./verify-all.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
+const tmpDirs = [];
 const STATIC_NAMES = [
   "prettier",
   "cargo fmt",
@@ -295,4 +300,170 @@ describe("execution", () => {
       );
     }
   });
+});
+
+after(() => {
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Poll until predicate() holds or timeoutMs elapses. */
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return predicate();
+}
+
+/** True when a PID is no longer alive on this host. */
+function isDead(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
+  }
+}
+
+// One hermetic fixture plays runner -> child -> grandchild. The runner uses the
+// real signal forwarding; the child spawns a grandchild in the same process
+// group (detached: false), so a PID-only child.kill would leave it alive.
+const SIGNAL_FIXTURE = `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const mode = process.argv[2];
+if (mode === "runner") {
+  const { defaultSpawnGate, installSignalForwarding } = await import(process.argv[3]);
+  const children = new Set();
+  installSignalForwarding(children);
+  await defaultSpawnGate(
+    { name: "fixture", argv: [process.execPath, fileURLToPath(import.meta.url), "child"], command: "" },
+    process.platform,
+    children,
+  );
+} else if (mode === "child") {
+  spawn(process.execPath, [fileURLToPath(import.meta.url), "grandchild"], { stdio: "ignore" });
+  fs.writeFileSync(path.join(dir, "child.pid"), String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  fs.writeFileSync(path.join(dir, "grandchild.pid"), String(process.pid));
+  setInterval(() => fs.appendFileSync(path.join(dir, "heartbeat"), "x"), 50);
+}
+`;
+
+describe("signal forwarding", () => {
+  test("POSIX gates lead their own process group; win32 keeps the shell path", () => {
+    for (const gate of [...STATIC_GATES, ...TEST_GATES]) {
+      const posix = gateSpawnOptions(gate, "linux");
+      assert.equal(posix.detached, true, gate.name);
+      assert.equal(posix.shell, undefined, gate.name);
+      const win32 = gateSpawnOptions(gate, "win32");
+      assert.equal(win32.detached, undefined, gate.name);
+      assert.equal(
+        win32.shell ?? false,
+        ["npm", "npx"].includes(gate.argv[0]),
+        gate.name,
+      );
+    }
+  });
+
+  test("signalChild targets the group on POSIX and the PID on win32", () => {
+    const calls = [];
+    const child = {
+      pid: 4242,
+      kill: (signal) => calls.push(["child.kill", signal]),
+    };
+    const kill = (pid, signal) => calls.push(["kill", pid, signal]);
+    signalChild(child, "SIGTERM", "linux", kill);
+    signalChild(child, "SIGINT", "win32", kill);
+    assert.deepEqual(calls, [
+      ["kill", -4242, "SIGTERM"],
+      ["child.kill", "SIGINT"],
+    ]);
+  });
+
+  test("signalChild ignores an already-exited process group", () => {
+    const kill = () => {
+      throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    };
+    assert.doesNotThrow(() =>
+      signalChild(
+        { pid: 4242, kill: () => assert.fail("unexpected child.kill") },
+        "SIGTERM",
+        "linux",
+        kill,
+      ),
+    );
+  });
+
+  test(
+    "SIGTERM to only the runner PID kills children and their descendants",
+    { skip: process.platform === "win32" },
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-verify-all-"));
+      tmpDirs.push(dir);
+      const fixture = path.join(dir, "fixture.mjs");
+      fs.writeFileSync(fixture, SIGNAL_FIXTURE);
+      const childPidFile = path.join(dir, "child.pid");
+      const gcPidFile = path.join(dir, "grandchild.pid");
+      const beatFile = path.join(dir, "heartbeat");
+      const runner = spawn(
+        process.execPath,
+        [
+          fixture,
+          "runner",
+          pathToFileURL(path.join(ROOT, "scripts/verify-all.mjs")).href,
+        ],
+        { stdio: "ignore" },
+      );
+      const runnerExit = new Promise((resolve) =>
+        runner.once("exit", (code, signal) => resolve({ code, signal })),
+      );
+      const cleanup = () => {
+        for (const file of [childPidFile, gcPidFile]) {
+          if (!fs.existsSync(file)) continue;
+          const pid = Number(fs.readFileSync(file, "utf8"));
+          if (Number.isInteger(pid) && pid > 0 && !isDead(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+        }
+        if (runner.exitCode === null && runner.signalCode === null) {
+          runner.kill("SIGKILL");
+        }
+      };
+      try {
+        assert.ok(
+          await waitFor(
+            () => fs.existsSync(childPidFile) && fs.existsSync(gcPidFile),
+          ),
+          "fixture child and grandchild started",
+        );
+        const childPid = Number(fs.readFileSync(childPidFile, "utf8"));
+        const gcPid = Number(fs.readFileSync(gcPidFile, "utf8"));
+        // Signal only the runner PID, not its process group.
+        process.kill(runner.pid, "SIGTERM");
+        const exit = await runnerExit;
+        assert.equal(exit.code, 128 + os.constants.signals.SIGTERM);
+        assert.ok(
+          await waitFor(() => isDead(childPid) && isDead(gcPid), 3000),
+          `surviving processes: child=${childPid}, grandchild=${gcPid}`,
+        );
+        const before = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const after = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
+        assert.equal(after, before, "grandchild heartbeat stopped");
+      } finally {
+        cleanup();
+      }
+    },
+  );
 });
