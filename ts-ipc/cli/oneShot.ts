@@ -206,6 +206,12 @@ export async function executeOneShot(
       ONE_SHOT_TURN_TIMEOUT_MS,
     );
 
+    // Notifications dispatch per-method behind the pending tail (#1511): an
+    // error event can still be chained behind a permission_request handler
+    // awaiting the control channel when submitMessage resolves. Flush the
+    // queue before reading lastError, or that failed turn reports success.
+    await client.flushNotifications("stream/event");
+
     // Any terminal error event means the turn failed — even if it streamed
     // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
     // keying on exit code / success must never see a failed fix as success.
