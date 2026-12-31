@@ -42,6 +42,16 @@ export async function readAllStdin(): Promise<StdinRead> {
       process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
       finish({ text: data.trim(), truncated: true });
     }
+    // Post-settle swallow: detaching every listener would leave a late
+    // stdin `error` (e.g. EPIPE once the producer dies during the turn)
+    // unhandled and crash the process mid-turn. A paused stream performs
+    // no reads, so this is belt-and-braces — but `destroy(err)` can still
+    // emit it, and the turn must not pay for a stream it already abandoned.
+    function swallowLateError(err: Error): void {
+      process.stderr.write(
+        `[warn] stdin error after read settled, ignoring: ${err?.message || err}\n`,
+      );
+    }
     const finish = (value: StdinRead) => {
       if (settled) return;
       settled = true;
@@ -57,6 +67,9 @@ export async function readAllStdin(): Promise<StdinRead> {
       if (value.truncated) {
         process.stdin.pause();
         process.stdin.unref?.();
+        // Keep exactly one swallow so a late post-settle `error` cannot
+        // crash the turn (see swallowLateError); data/end stay detached.
+        process.stdin.on("error", swallowLateError);
       }
       resolve(value);
     };

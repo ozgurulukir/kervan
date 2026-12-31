@@ -190,7 +190,9 @@ describe("one-shot piped stdin (#422)", () => {
     assert.equal(calls.unref, 1, "truncated settle must unref stdin");
     assert.equal(fakeStdin.listenerCount("data"), 0);
     assert.equal(fakeStdin.listenerCount("end"), 0);
-    assert.equal(fakeStdin.listenerCount("error"), 0);
+    // Exactly one swallow remains so a late post-settle error cannot
+    // crash the turn (an EventEmitter with zero error listeners throws).
+    assert.equal(fakeStdin.listenerCount("error"), 1);
   });
 
   test("idle deadline detaches stdin; late chunks cannot resurrect it (#1498)", async () => {
@@ -221,7 +223,21 @@ describe("one-shot piped stdin (#422)", () => {
     assert.equal(calls.unref, 1);
     assert.equal(fakeStdin.listenerCount("data"), 0);
     assert.equal(fakeStdin.listenerCount("end"), 0);
-    assert.equal(fakeStdin.listenerCount("error"), 0);
+    assert.equal(fakeStdin.listenerCount("error"), 1);
+  });
+
+  test("a late stdin error after a truncated settle is swallowed, not fatal (#1498 nit)", async () => {
+    const writes: string[] = [];
+    const { readAllStdin, fakeStdin } = loadReadAllStdin(50, writes, 30);
+    // First-chunk deadline settles truncated and detaches the read handlers.
+    assert.deepEqual(await readAllStdin(), { text: "", truncated: true });
+    // A producer dying mid-turn must not crash the process (a Node
+    // EventEmitter throws on an unhandled 'error' event); the swallow
+    // warns and the settled result is unaffected.
+    assert.doesNotThrow(() =>
+      fakeStdin.emit("error", new Error("EPIPE: broken pipe")),
+    );
+    assert.match(writes.join("\n"), /error after read settled, ignoring/);
   });
 
   test("clean end detaches listeners without pausing (#1498)", async () => {
