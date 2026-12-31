@@ -9,11 +9,11 @@ import { BOLD, DIM, FG_GRAY, FG_GREEN, FG_ORANGE, RESET } from "../colors.js";
 // in lockstep with kervan-core/Cargo.toml); replaces the stale hardcoded
 // "kervan 2.1.0" constant.
 import packageJson from "../package.json";
+import { terminalColumns } from "../terminalWidth.js";
 import { renderOneShotCommands } from "./oneShotCommands.js";
 
 export function printWelcome(sessionId: string, model: string, cwd: string) {
-  const cols = process.stdout.columns || 80;
-  const line = "─".repeat(Math.min(cols - 2, 70));
+  const line = "─".repeat(Math.max(0, Math.min(terminalColumns(80) - 2, 70)));
 
   console.log(
     `${FG_ORANGE}${BOLD}  Welcome to Kervan ${RESET}${DIM}v${packageJson.version}${RESET}`,

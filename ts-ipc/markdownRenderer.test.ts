@@ -112,4 +112,29 @@ describe("CLI smartui degradation (#889)", () => {
     assert.ok(out.includes("╭"), "code-block top border present");
     assert.ok(out.includes("const"), "code content present");
   });
+
+  it("does not throw RangeError at narrow terminal widths (#1517)", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      process.stdout,
+      "columns",
+    );
+    const restore = () => {
+      if (descriptor)
+        Object.defineProperty(process.stdout, "columns", descriptor);
+      else delete (process.stdout as { columns?: number }).columns;
+    };
+    for (const columns of [1, 2, 0, -10, Number.NaN]) {
+      Object.defineProperty(process.stdout, "columns", {
+        value: columns,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        assert.ok(renderMarkdown("```\ncode\n```").includes("code"));
+        assert.equal(typeof renderMarkdown("---"), "string");
+      } finally {
+        restore();
+      }
+    }
+  });
 });

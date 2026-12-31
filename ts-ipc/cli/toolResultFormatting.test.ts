@@ -3,10 +3,7 @@ import * as assert from "node:assert/strict";
 import { formatToolResult } from "./toolResultFormatting.js";
 
 function withColumns<T>(columns: number | undefined, run: () => T): T {
-  const descriptor = Object.getOwnPropertyDescriptor(
-    process.stdout,
-    "columns",
-  );
+  const descriptor = Object.getOwnPropertyDescriptor(process.stdout, "columns");
   Object.defineProperty(process.stdout, "columns", {
     value: columns,
     configurable: true,
