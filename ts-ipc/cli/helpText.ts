@@ -58,6 +58,15 @@ export function printHelp(): void {
   );
   console.log(`      --json          Output result in structured JSON format`);
   console.log(
+    `      --resume <id>   One-shot: resume session <id> instead of a fresh one`,
+  );
+  console.log(
+    `      --session <id>  One-shot: run in session <id> (alias of --resume)`,
+  );
+  console.log(
+    `      --new-session   One-shot: start a fresh session (the default)`,
+  );
+  console.log(
     `      --sandbox <mod> Sandbox isolation mode: bwrap | docker | none`,
   );
   console.log(

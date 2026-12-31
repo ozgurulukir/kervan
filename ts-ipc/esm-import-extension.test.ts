@@ -144,7 +144,7 @@ const ALL_SOURCE_FILES = [
  * never have .js appended.
  */
 const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
-  "cli.ts": ["readline", "path", "fs"],
+  "cli.ts": ["readline", "path", "fs", "node:crypto"],
   "client.ts": ["string_decoder"],
   "clientConnect.ts": ["net"],
   "clientNotifications.ts": [],

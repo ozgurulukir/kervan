@@ -4,6 +4,7 @@
  */
 import * as readline from "readline";
 import * as path from "path";
+import { randomUUID } from "node:crypto";
 import { startSpinner, stopSpinner } from "./cli/spinner.js";
 import {
   createStreamView,
@@ -204,6 +205,14 @@ async function main() {
   const cliDebugMode = args.includes("--debug");
   let explicitPrompt: string | undefined;
   let sandboxMode: string | undefined;
+  // #1544: a one-shot run starts a FRESH session by default. The old
+  // `shared_session_id: "default"` made every `-p` run in the same cwd
+  // resume the previous session, so the model answered from earlier
+  // history instead of measuring fresh. --resume/--session opts back
+  // into a named, resumed session; --new-session is the explicit
+  // spelling of the default. Interactive runs keep "default".
+  let resumeSession: string | undefined;
+  let explicitSession: string | undefined;
   const positionalArgs: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -236,6 +245,18 @@ async function main() {
       }
     } else if (arg.startsWith("--sandbox=")) {
       sandboxMode = arg.split("=")[1];
+    } else if (arg === "--resume" || arg === "--session") {
+      if (i + 1 < args.length && !args[i + 1].startsWith("-")) {
+        if (arg === "--resume") resumeSession = args[i + 1];
+        else explicitSession = args[i + 1];
+        i++;
+      }
+    } else if (arg.startsWith("--resume=")) {
+      resumeSession = arg.slice("--resume=".length);
+    } else if (arg.startsWith("--session=")) {
+      explicitSession = arg.slice("--session=".length);
+    } else if (arg === "--new-session") {
+      // Standalone flag (explicit spelling of the one-shot default).
     } else if (
       arg === "--vim" ||
       arg === "--json" ||
@@ -277,6 +298,24 @@ async function main() {
     .join("\n\n");
   const isOneShot = finalPrompt.trim().length > 0;
 
+  // #1544: validate the requested session id against the daemon's wire
+  // rule (`is_valid_session_id`: ASCII alphanumerics, '-'/'_', max 128
+  // bytes) BEFORE dialing, so a bad --session fails with an actionable
+  // message instead of a daemon JSON-RPC error. `--resume` wins over
+  // `--session` when both are given; both win over `--new-session`.
+  const requestedSession = resumeSession ?? explicitSession;
+  const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+  if (requestedSession !== undefined && !SESSION_ID_RE.test(requestedSession)) {
+    const msg = `--resume/--session '${requestedSession}' is invalid: use only letters, digits, '-' or '_' (max 128 chars). To fix, pass a valid id or drop the flag for a fresh one-shot session.`;
+    if (jsonMode) {
+      emitJsonFailure(msg, "", [], stdinTruncated);
+    } else {
+      console.error(`${FG_RED}${BOLD}Error:${RESET} ${msg}`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
   // Check API key
   if (!hasApiKey()) {
     if (jsonMode) {
@@ -314,11 +353,22 @@ async function main() {
     : {};
   // One object reused by both connections: the control channel only joins
   // the main connection's session if cwd + shared_session_id match exactly.
+  // #1544: one-shot runs get a fresh per-run session id by default
+  // (`oneshot-<uuid>`, wire-valid); an explicit --resume/--session names
+  // the resumed session instead. Interactive runs keep "default".
+  const oneShotSessionId = isOneShot
+    ? (requestedSession ?? `oneshot-${randomUUID()}`)
+    : (requestedSession ?? "default");
+  if (isOneShot) {
+    process.stderr.write(
+      `[session] one-shot using session ${oneShotSessionId}\n`,
+    );
+  }
   const initParams = {
     cwd: effectiveCwd,
     settings: { ...thinkingSettings },
     protocol_version: "1",
-    shared_session_id: "default",
+    shared_session_id: oneShotSessionId,
   };
 
   // 1. Try fixed socket first
