@@ -159,7 +159,9 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
     formatTtft(result),
   ];
   if (result.most_used_tool) {
-    lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
+    lines.push(
+      `  ${FG_WHITE}Top Tool:${RESET}       ${sanitizeTerminalText(result.most_used_tool)}`,
+    );
   }
   lines.push(...formatPromiseNudges(result));
   lines.push(...formatTurnsByOrigin(result));
