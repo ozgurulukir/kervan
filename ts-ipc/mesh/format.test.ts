@@ -274,6 +274,37 @@ describe("mesh/format", () => {
     assert.match(statusMd, /unbound/);
   });
 
+  test("status markdown sanitizes pending tool-consent fields (#1520)", () => {
+    const code = (s: string) => `\`${s}\``;
+    const statusMd = formatMeshStatusMarkdown(
+      {
+        enabled: true,
+        node_id: "n0",
+        node_urn: "urn:kervan:node:0",
+        alias: "me",
+        bind_addr: "127.0.0.1",
+        listen_port: 7100,
+        active_peer_count: 0,
+        pending_consent_count: 1,
+        pinned_peer_count: 0,
+        pending_tool_consents: [
+          {
+            tool_name: "Bash\u001b]52;c;AAAA\u0007\u001b[2J\u202e",
+            originating_node_id: "node-1\u001b[31m\u200b",
+            risk_tier: "high",
+            command_summary: "\u001b[2J\u202e forged prompt",
+            request_id: "req-1",
+          },
+        ],
+      },
+      { bold: (t: string) => t, code },
+    );
+    assert.doesNotMatch(statusMd, /\u001b|\u202e|\u200b/);
+    assert.match(statusMd, /Bash/);
+    assert.match(statusMd, /node-1/);
+    assert.match(statusMd, /forged prompt/);
+  });
+
   test("matching stays raw: findDiscoveredPeer matches the unstripped alias (#1011)", () => {
     const evil = "bad\u202enode";
     const disc = {

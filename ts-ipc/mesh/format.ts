@@ -184,7 +184,7 @@ export function formatMeshStatusMarkdown(
     );
     for (const req of toolConsents) {
       lines.push(
-        `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${sanitizeDetail(req.command_summary)} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
+        `  - ${formatter.code(sanitizeDisplayText(req.tool_name))} from ${formatter.code(sanitizeDisplayText(req.originating_node_id))} [${req.risk_tier}] ${sanitizeDisplayText(req.command_summary)} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
       );
     }
   }

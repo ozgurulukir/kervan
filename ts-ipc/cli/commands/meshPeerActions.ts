@@ -9,7 +9,11 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliContext } from "../types.js";
-import { sanitizeAlias, sanitizeTerminalText } from "../../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../../sanitize.js";
 import {
   formatAllowedProjects,
   normalizeMeshPending,
@@ -73,7 +77,7 @@ export async function handleMeshApprove(
   ) {
     const req = res.tool_consent as { tool_name?: string };
     console.log(
-      `\n${FG_GREEN}Consent granted${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
+      `\n${FG_GREEN}Consent granted${RESET} for tool '${sanitizeDetail(sanitizeTerminalText(req.tool_name ?? "unknown"))}' from '${targetId}'.\n`,
     );
     return;
   }
@@ -108,7 +112,7 @@ export async function handleMeshReject(
   ) {
     const req = res.tool_consent as { tool_name?: string };
     console.log(
-      `\n${FG_YELLOW}Consent denied${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
+      `\n${FG_YELLOW}Consent denied${RESET} for tool '${sanitizeDetail(sanitizeTerminalText(req.tool_name ?? "unknown"))}' from '${targetId}'.\n`,
     );
     return;
   }

@@ -161,6 +161,31 @@ describe("/mesh gateway parity (#865)", () => {
     ]);
   });
 
+  test("approve/reject echo sanitizes the peer tool_name (#1520)", async () => {
+    const hostile = {
+      async request(_method: string) {
+        return {
+          tool_consent: {
+            tool_name: "Bash\u001b]52;c;AAAA\u0007\u001b[2J\u202e\u200b",
+            originating_node_id: "node-1",
+            risk_tier: "high",
+            command_summary: "",
+            request_id: "req-1",
+          },
+        };
+      },
+    } as any;
+    for (const [args, label] of [
+      ["approve node-1", "Consent granted"],
+      ["reject node-1", "Consent denied"],
+    ] as const) {
+      const out = await handleGatewayMesh(args, hostile, fmt, errors);
+      assert.match(out, new RegExp(label));
+      assert.doesNotMatch(out, /\u001b|\u202e|\u200b|]52/);
+      assert.match(out, /Bash/);
+    }
+  });
+
   test("pair JSON fallback outcome is sanitized (#1011)", async () => {
     const evilClient = {
       async request(method: string) {

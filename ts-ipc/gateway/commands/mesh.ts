@@ -1,5 +1,9 @@
 import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
-import { sanitizeAlias, sanitizeDetail } from "../../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../../sanitize.js";
 import type { IpcTarget } from "../commandBridge.js";
 import {
   findMeshCommand,
@@ -159,7 +163,7 @@ export async function handleGatewayMesh(
         if (projects !== undefined) params.projects = projects;
         const res = await client.request("meshApproveConsent", params);
         if (res?.tool_consent) {
-          return `Consent granted for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
+          return `Consent granted for tool '${sanitizeDetail(sanitizeTerminalText(res.tool_consent.tool_name ?? "unknown"))}' from '${targetId}'.`;
         }
         const scope = res?.peer
           ? ` (projects: ${formatAllowedProjects(res.peer.allowed_projects)})`
@@ -176,7 +180,7 @@ export async function handleGatewayMesh(
           node_id: targetId,
         });
         if (res?.tool_consent) {
-          return `Consent denied for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
+          return `Consent denied for tool '${sanitizeDetail(sanitizeTerminalText(res.tool_consent.tool_name ?? "unknown"))}' from '${targetId}'.`;
         }
         return `Rejected peer '${targetId}'.`;
       }
