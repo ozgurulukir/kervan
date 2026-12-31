@@ -79,6 +79,19 @@ export function flushStreamingText(state: StreamViewState): void {
   state.currentText = "";
 }
 
+/**
+ * Drop turn-lifecycle state that outlives its turn (#1508). `turnStack`
+ * is pushed by `turn_start` and popped by `turn_end`, but an abort sends
+ * only a terminal `result` (no `turn_end`), so a stale entry would keep
+ * nesting every later turn. `pendingTools` entries for tools that never
+ * reported a result would likewise format late results with the wrong
+ * tool branch. Every terminal/reset path clears both.
+ */
+export function clearTurnLifecycleState(state: StreamViewState): void {
+  state.turnStack = [];
+  state.pendingTools.clear();
+}
+
 export function turnPrefix(state: StreamViewState): string {
   if (state.turnStack.length === 0) return "";
   return state.turnStack.map(() => "│ ").join("");

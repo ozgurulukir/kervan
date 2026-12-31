@@ -639,6 +639,9 @@ async function main() {
       resetDebugState: () => {
         streamView.resetDebugState();
       },
+      resetTurnState: () => {
+        streamView.resetTurnState();
+      },
       get isStreaming() {
         return streamView.isStreaming;
       },

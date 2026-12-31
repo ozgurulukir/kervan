@@ -18,6 +18,11 @@ export interface CliContext {
   /// Re-arms first-query debug instrumentation after `/debug` turns timing
   /// back on. Optional: contexts without debug-timing state simply omit it.
   resetDebugState?: () => void;
+  /// Synchronous turn-lifecycle reset for the abort path: clears the
+  /// stream view's turnStack/pendingTools so a late tool_result cannot
+  /// render under the aborted turn (#1508). Optional: contexts without
+  /// a stream view simply omit it, mirroring `resetDebugState`.
+  resetTurnState?: () => void;
   sessionId?: string;
   isStreaming: boolean;
   currentText: string;

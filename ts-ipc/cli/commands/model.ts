@@ -56,13 +56,19 @@ export const abortCommand: CliCommand = {
   description: "Cancel current request",
   execute: async (_args: string, ctx: CliContext): Promise<void> => {
     ctx.stopSpinner();
-    try {
-      await ctx.control.call("abort");
-    } catch {}
+    // Clear the turn lifecycle (turnStack/pendingTools) synchronously,
+    // before the abort round-trip: a tool_result arriving while the
+    // control call is in flight must not render under the aborted
+    // turn (#1508). The seam is idempotent with the field resets below
+    // (both write the same zeros through the CLI proxy accessors).
+    ctx.resetTurnState?.();
     ctx.currentText = "";
     ctx.isStreaming = false;
     ctx.toolCount = 0;
     ctx.queryStartTime = 0;
+    try {
+      await ctx.control.call("abort");
+    } catch {}
     console.log(`${FG_YELLOW}⚠ Aborted.${RESET}`);
     ctx.rl.prompt();
   },

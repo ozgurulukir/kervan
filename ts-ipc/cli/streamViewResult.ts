@@ -19,6 +19,7 @@ import {
   RESET,
 } from "../colors.js";
 import {
+  clearTurnLifecycleState,
   flushStreamingText,
   formatTokens,
   resetDebugTimers,
@@ -132,10 +133,13 @@ export function handleResult(
     );
     resetDebugTimers(state);
   }
-  // Always reset state
+  // Always reset state. The turn stack must not survive a terminal
+  // result: an aborted turn gets no turn_end, and a stale entry would
+  // nest every later turn one level too deep (#1508).
   state.currentText = "";
   state.toolCount = 0;
   state.queryStartTime = 0;
+  clearTurnLifecycleState(state);
 }
 
 export function handleModelFallback(
@@ -167,6 +171,7 @@ export function handleError(
   state.currentText = "";
   state.toolCount = 0;
   state.queryStartTime = 0; // mark idle
+  clearTurnLifecycleState(state);
 }
 
 export function handleCronResult(
