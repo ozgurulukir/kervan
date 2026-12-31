@@ -31,10 +31,33 @@ export async function readAllStdin(): Promise<StdinRead> {
     let data = "";
     let timer: NodeJS.Timeout | null = null;
     let settled = false;
+    function onData(chunk: string): void {
+      data += chunk;
+      armTimer(STDIN_IDLE_TIMEOUT_MS, "idle");
+    }
+    function onEnd(): void {
+      finish({ text: data.trim(), truncated: false });
+    }
+    function onError(err: Error): void {
+      process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
+      finish({ text: data.trim(), truncated: true });
+    }
     const finish = (value: StdinRead) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      // Detach before resolving (#1498): the resumed stream would otherwise
+      // keep the event loop alive past the turn — `executeOneShot` only sets
+      // `process.exitCode`, so a silent producer (`tail -f /dev/null`) hangs
+      // the CLI even though the result is already decided. Pause+unref cover
+      // the deadline/error exits; on `end` the stream is already spent.
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      process.stdin.off("error", onError);
+      if (value.truncated) {
+        process.stdin.pause();
+        process.stdin.unref?.();
+      }
       resolve(value);
     };
     const armTimer = (ms: number, reason: string) => {
@@ -51,17 +74,9 @@ export async function readAllStdin(): Promise<StdinRead> {
     };
 
     process.stdin.setEncoding("utf-8");
-    process.stdin.on("data", (chunk) => {
-      data += chunk;
-      armTimer(STDIN_IDLE_TIMEOUT_MS, "idle");
-    });
-    process.stdin.on("end", () => {
-      finish({ text: data.trim(), truncated: false });
-    });
-    process.stdin.on("error", (err: Error) => {
-      process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
-      finish({ text: data.trim(), truncated: true });
-    });
+    process.stdin.on("data", onData);
+    process.stdin.on("end", onEnd);
+    process.stdin.on("error", onError);
     // Arm immediately: a producer that never emits its first byte cannot hang
     // forever. Once data flows this is replaced by the shorter idle timer.
     armTimer(STDIN_FIRST_CHUNK_TIMEOUT_MS, "first-chunk");

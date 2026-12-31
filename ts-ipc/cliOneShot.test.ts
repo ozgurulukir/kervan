@@ -13,7 +13,9 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "fs";
+import os from "os";
 import path from "path";
+import { spawn } from "child_process";
 import { EventEmitter } from "events";
 import { transformSync } from "esbuild";
 
@@ -80,14 +82,25 @@ function loadReadAllStdin(
     "STDIN_FIRST_CHUNK_TIMEOUT_MS",
     `${fnJs}\nreturn readAllStdin;`,
   );
+  const calls = { pause: 0, unref: 0, resume: 0 };
   const fakeStdin = new EventEmitter() as EventEmitter & {
     isTTY: boolean;
     setEncoding: () => void;
     resume: () => void;
+    pause: () => void;
+    unref: () => void;
   };
   fakeStdin.isTTY = false;
   fakeStdin.setEncoding = () => {};
-  fakeStdin.resume = () => {};
+  fakeStdin.resume = () => {
+    calls.resume += 1;
+  };
+  fakeStdin.pause = () => {
+    calls.pause += 1;
+  };
+  fakeStdin.unref = () => {
+    calls.unref += 1;
+  };
   const fakeProcess = {
     stdin: fakeStdin,
     stderr: { write: (s: string) => stderrWrites.push(s) },
@@ -97,7 +110,7 @@ function loadReadAllStdin(
     idleMs,
     firstChunkMs,
   ) as () => Promise<{ text: string; truncated: boolean }>;
-  return { readAllStdin, fakeStdin };
+  return { readAllStdin, fakeStdin, calls };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -162,6 +175,143 @@ describe("one-shot piped stdin (#422)", () => {
     ]);
     assert.deepEqual(result, { text: "", truncated: true });
     assert.match(writes.join("\n"), /no data within/);
+  });
+
+  // #1498: a deadline/error settle must detach stdin, or the resumed
+  // stream keeps the event loop alive past the turn (executeOneShot only
+  // sets process.exitCode). `end` settlement already detaches implicitly.
+  test("first-chunk deadline pauses, unrefs and detaches stdin (#1498)", async () => {
+    const writes: string[] = [];
+    const { readAllStdin, fakeStdin, calls } = loadReadAllStdin(50, writes, 30);
+    const pending = readAllStdin();
+    assert.deepEqual(await pending, { text: "", truncated: true });
+    assert.equal(calls.resume, 1);
+    assert.equal(calls.pause, 1, "truncated settle must pause stdin");
+    assert.equal(calls.unref, 1, "truncated settle must unref stdin");
+    assert.equal(fakeStdin.listenerCount("data"), 0);
+    assert.equal(fakeStdin.listenerCount("end"), 0);
+    assert.equal(fakeStdin.listenerCount("error"), 0);
+  });
+
+  test("idle deadline detaches stdin; late chunks cannot resurrect it (#1498)", async () => {
+    const writes: string[] = [];
+    const { readAllStdin, fakeStdin, calls } = loadReadAllStdin(50, writes);
+    const pending = readAllStdin();
+    await sleep(20);
+    fakeStdin.emit("data", "partial");
+    assert.deepEqual(await pending, { text: "partial", truncated: true });
+    assert.equal(calls.pause, 1);
+    assert.equal(calls.unref, 1);
+    assert.equal(fakeStdin.listenerCount("data"), 0);
+    // A producer that finally wakes must not mutate settled state.
+    fakeStdin.emit("data", "late");
+    assert.equal(calls.pause, 1);
+    assert.match(writes.join("\n"), /stdin idle/);
+  });
+
+  test("stdin error settle detaches stdin (#1498)", async () => {
+    const writes: string[] = [];
+    const { readAllStdin, fakeStdin, calls } = loadReadAllStdin(50, writes);
+    const pending = readAllStdin();
+    await sleep(20);
+    fakeStdin.emit("data", "truncated");
+    fakeStdin.emit("error", new Error("EIO: pipe broke"));
+    assert.deepEqual(await pending, { text: "truncated", truncated: true });
+    assert.equal(calls.pause, 1);
+    assert.equal(calls.unref, 1);
+    assert.equal(fakeStdin.listenerCount("data"), 0);
+    assert.equal(fakeStdin.listenerCount("end"), 0);
+    assert.equal(fakeStdin.listenerCount("error"), 0);
+  });
+
+  test("clean end detaches listeners without pausing (#1498)", async () => {
+    const writes: string[] = [];
+    const { readAllStdin, fakeStdin, calls } = loadReadAllStdin(50, writes);
+    const pending = readAllStdin();
+    fakeStdin.emit("data", "hello");
+    fakeStdin.emit("end");
+    assert.deepEqual(await pending, { text: "hello", truncated: false });
+    assert.equal(calls.pause, 0);
+    assert.equal(calls.unref, 0);
+    assert.equal(fakeStdin.listenerCount("data"), 0);
+    assert.equal(fakeStdin.listenerCount("end"), 0);
+    assert.equal(fakeStdin.listenerCount("error"), 0);
+  });
+
+  test("a real process exits after the first-chunk deadline with a silent producer (#1498)", async (t) => {
+    // End-to-end pin for the reported repro: a producer that never writes
+    // and never closes (`tail -f /dev/null`) must not keep the process
+    // alive once the deadline settles — executeOneShot only sets exitCode.
+    // The extracted function runs against a REAL pipe (only the deadline
+    // constants are shrunk), so pause/unref semantics are the real ones.
+    if (process.platform === "win32") {
+      t.skip("no tail -f producer on win32");
+      return;
+    }
+    const fnSrc = extractFunction(
+      readCliSource(),
+      "async function readAllStdin(): Promise<StdinRead> {",
+    );
+    const fnJs = transformSync(fnSrc, { loader: "ts" }).code;
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan-stdin-deadline-"),
+    );
+    const scriptPath = path.join(dir, "probe.mjs");
+    fs.writeFileSync(
+      scriptPath,
+      [
+        "const STDIN_IDLE_TIMEOUT_MS = 200;",
+        "const STDIN_FIRST_CHUNK_TIMEOUT_MS = 300;",
+        fnJs,
+        "const r = await readAllStdin();",
+        "console.log(JSON.stringify(r));",
+        "process.exitCode = 0;",
+        "",
+      ].join("\n"),
+    );
+    try {
+      const tail = spawn("tail", ["-f", "/dev/null"], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const child = spawn(process.execPath, [scriptPath], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      tail.stdout.pipe(child.stdin);
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c) => {
+        stdout += c;
+      });
+      child.stderr.on("data", (c) => {
+        stderr += c;
+      });
+      const started = Date.now();
+      try {
+        const code = await new Promise<number | null>((resolve, reject) => {
+          const killer = setTimeout(() => {
+            child.kill("SIGKILL");
+            reject(new Error("probe did not exit within 5s"));
+          }, 5_000);
+          child.on("error", reject);
+          child.on("exit", (c) => {
+            clearTimeout(killer);
+            resolve(c);
+          });
+        });
+        assert.equal(code, 0, `probe stderr: ${stderr}`);
+        assert.ok(Date.now() - started < 5_000);
+        assert.deepEqual(JSON.parse(stdout.trim()), {
+          text: "",
+          truncated: true,
+        });
+        assert.match(stderr, /no data within 300ms/);
+      } finally {
+        tail.kill("SIGKILL");
+        child.kill("SIGKILL");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("no bare wall-clock resolve exists in readAllStdin", () => {
