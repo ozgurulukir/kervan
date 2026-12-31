@@ -184,6 +184,12 @@ describe("one-shot --json failure reporting (#422)", () => {
     // turn that streamed text and THEN failed.
     assert.match(code, /const failed = Boolean\(lastError\);/);
     assert.doesNotMatch(code, /Boolean\(lastError && !fullResponse\)/);
+    // #1511: the error event can still be queued behind a permission
+    // handler awaiting the control channel — flush before reading it.
+    assert.match(
+      code,
+      /await client\.flushNotifications\("stream\/event"\);[\s\S]*?const failed = Boolean\(lastError\);/,
+    );
     // Partial text is preserved under its own field, never as `response`.
     assert.match(code, /emitJsonFailure\(/);
     assert.match(code, /partial_response: response/);
