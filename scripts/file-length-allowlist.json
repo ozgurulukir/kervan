@@ -699,6 +699,10 @@
     "max": 304,
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
+  "ts-ipc/cli/oneShot.ts": {
+    "max": 368,
+    "reason": "stale-turn settle guard and RPC partial_response restore for #1544 review findings"
+  },
   "ts-ipc/client.ts": {
     "max": 494,
     "reason": "finite connect lifecycle with supersede/timeout/disconnect dedupe and chunked NDJSON reassembly (#1190 #1191)"

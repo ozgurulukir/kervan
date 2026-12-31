@@ -144,7 +144,16 @@ export async function executeOneShot(
 ): Promise<void> {
   await client.request("initialize", initParams, ONE_SHOT_INIT_TIMEOUT_MS);
 
+  // #1544: `fullResponse` carried both the streamed chunks AND the final
+  // aggregated `result.text` of the same turn, doubling the answer
+  // (`"1304713047"`), and accumulated across every turn of a multi-turn
+  // query (tool preamble + final answer). Per-turn buffer + replace-on-
+  // result: the streamed buffer resets at each `turn_start`, and the
+  // terminal `result.text` REPLACES it when they differ outright, so the
+  // reported `response` is always the LAST turn's text exactly once, no
+  // matter whether the daemon streamed it, aggregated it, or both.
   let fullResponse = "";
+  let turnBuffer = "";
   const toolsUsed: Array<{ name: string; input?: unknown }> = [];
   // Terminal failure carried by the daemon's `error` event — the submitMessage
   // RPC resolves even on failed turns, so success is decided HERE too.
@@ -177,14 +186,39 @@ export async function executeOneShot(
       }
       return;
     }
-    if (params.type === "assistant_chunk" && params.content) {
+    if (params.type === "turn_start") {
+      // #1544: a new LLM turn starts fresh; earlier turns' text (tool
+      // preambles, promise-nudge first attempts) must not leak into the
+      // final answer. Clearing `fullResponse` too matters when this turn
+      // ends with no `result` event: the settle below must report this
+      // turn's (empty) text, not resurrect the previous turn's answer.
+      turnBuffer = "";
+      fullResponse = "";
+    } else if (params.type === "assistant_chunk" && params.content) {
       // Current stream vocabulary (same as the interactive REPL).
-      fullResponse += params.content;
+      turnBuffer += params.content;
       pushAssistantText(params.content);
     } else if (params.type === "text_delta" && params.text) {
       // Legacy event shape kept for older daemons.
-      fullResponse += params.text;
+      turnBuffer += params.text;
       pushAssistantText(params.text);
+    } else if (params.type === "result") {
+      // #1544 duplicate guard: the terminal aggregated text replaces the
+      // streamed buffer outright when it differs — never appended — so a
+      // daemon that streams AND aggregates cannot double the answer, and
+      // a non-streaming daemon's answer is still captured. An empty
+      // aggregated `text` (e.g. a turn that ended on tools) keeps the
+      // streamed buffer rather than wiping it.
+      const resultText =
+        typeof params.text === "string"
+          ? params.text
+          : typeof params.result?.text === "string"
+            ? params.result.text
+            : "";
+      if (resultText !== "" && resultText !== turnBuffer) {
+        turnBuffer = resultText;
+      }
+      fullResponse = turnBuffer;
     } else if (params.type === "tool_use" && params.tool_name) {
       toolsUsed.push({ name: params.tool_name, input: params.input });
       if (!jsonMode && process.stderr.isTTY) {
@@ -240,6 +274,32 @@ export async function executeOneShot(
     // queue before reading lastError, or that failed turn reports success.
     await client.flushNotifications("stream/event");
 
+    // #1544: `fullResponse` is only assigned by the terminal `result`
+    // handler above. Legacy/non-streaming daemons that never send a
+    // `result` event leave it empty while `turnBuffer` holds the streamed
+    // answer — settle from the buffer so the JSON document still carries
+    // the answer exactly once.
+    if (!fullResponse) {
+      // No `result` event arrived (legacy daemon): settle from the buffer.
+      // After a `turn_start` the buffer holds only the current turn, so an
+      // empty buffer here correctly reports "" instead of an earlier turn.
+      fullResponse = turnBuffer;
+    } else if (!turnBuffer) {
+      // A `result` event with empty text cleared the buffer into
+      // fullResponse; keep the (empty) final turn authoritative: nothing
+      // streamed and nothing aggregated this turn means "" — do not fall
+      // back to any earlier text.
+      fullResponse = "";
+    }
+    // One-shot session id for the JSON callers (#1544): surface the
+    // `shared_session_id` this run actually used (initParams echoes it)
+    // so a script can resume/log it. Absent for legacy callers that
+    // never sent one.
+    const sharedSessionId =
+      typeof initParams.shared_session_id === "string"
+        ? initParams.shared_session_id
+        : undefined;
+
     // Any terminal error event means the turn failed — even if it streamed
     // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
     // keying on exit code / success must never see a failed fix as success.
@@ -260,6 +320,9 @@ export async function executeOneShot(
               response: fullResponse,
               tools_used: toolsUsed,
               raw_result: result,
+              ...(sharedSessionId
+                ? { shared_session_id: sharedSessionId }
+                : {}),
               ...(stdinTruncated ? { stdin_truncated: true } : {}),
             },
             null,
@@ -283,9 +346,14 @@ export async function executeOneShot(
     return;
   } catch (err: any) {
     if (jsonMode) {
+      // The submitMessage RPC itself failed: no terminal `result` may have
+      // run, so `fullResponse` can still be empty while the current turn's
+      // streamed text sits in `turnBuffer`. Report what was actually
+      // streamed this turn (kept "turnBuffer || fullResponse" for
+      // back-compat with a completed result before the throw).
       emitJsonFailure(
         err?.message || String(err),
-        fullResponse,
+        turnBuffer || fullResponse,
         toolsUsed,
         stdinTruncated,
       );
