@@ -904,3 +904,77 @@ test("failTurn stops the spinner and idles the turn (#1509)", () => {
     setCliLogLevel(prevLevel);
   }
 });
+
+test("cumulative cost footer sums per-query costs across turns (#1512)", () => {
+  const { view, output } = makeView();
+
+  const runQuery = (
+    cost: number,
+    inputTokens: number,
+  ): { segment: string; footer: string } => {
+    const before = output().length;
+    view.beginTurn();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "turn_end",
+      turn_id: 1,
+      duration_ms: 10,
+      tool_count: 0,
+      input_tokens: inputTokens,
+      output_tokens: 0,
+    });
+    view.handleEvent({
+      type: "result",
+      status: "complete",
+      num_turns: 1,
+      duration_ms: 10,
+      usage: { input_tokens: inputTokens, output_tokens: 0 },
+      total_cost_usd: cost,
+    });
+    const segment = output().slice(before);
+    const footer = segment.split("\n").find((l) => l.includes("🔤")) ?? "";
+    return { segment, footer };
+  };
+
+  const first = runQuery(0.01, 1000);
+  assert.match(first.footer, /\$0\.0100/, "first footer shows first cost");
+
+  const second = runQuery(0.02, 1000);
+  assert.match(
+    second.footer,
+    /\$0\.0300/,
+    "second footer must accumulate $0.0100 + $0.0200, not overwrite with $0.0200",
+  );
+  assert.doesNotMatch(second.footer, /\$0\.0200/);
+  assert.match(second.footer, /2\.0K/);
+
+  // A duplicate `result` event after the turn ends must not double-count:
+  // `handleResult` resets `queryStartTime` to 0, so the guarded block
+  // (and the accumulation) is skipped on replay.
+  const beforeDuplicate = output().length;
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 10,
+    usage: { input_tokens: 1000, output_tokens: 0 },
+    total_cost_usd: 0.02,
+  });
+  assert.doesNotMatch(
+    output().slice(beforeDuplicate),
+    /\$0\.0500|🔤/,
+    "duplicate result must emit no footer and must not accumulate",
+  );
+
+  const third = runQuery(0.01, 1000);
+  assert.match(
+    third.footer,
+    /\$0\.0400/,
+    "third footer proves the duplicate did not add $0.0200",
+  );
+});
