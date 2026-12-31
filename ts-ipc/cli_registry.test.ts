@@ -298,9 +298,11 @@ describe("CommandRegistry", () => {
     let spinnerStopped = false;
     let abortRequested = false;
     let prompted = false;
+    let turnReset = false;
 
     const ctx = createMockContext({
       stopSpinner: () => (spinnerStopped = true),
+      resetTurnState: () => (turnReset = true),
       control: {
         request: async (method: string) => {
           if (method === "abort") abortRequested = true;
@@ -319,9 +321,92 @@ describe("CommandRegistry", () => {
     await abortCommand.execute("", ctx);
     assert.equal(spinnerStopped, true);
     assert.equal(abortRequested, true);
+    // The /abort path must synchronously clear the turn lifecycle via
+    // the seam, not just the proxy fields (#1508).
+    assert.equal(turnReset, true);
     assert.equal(ctx.isStreaming, false);
     assert.equal(ctx.currentText, "");
     assert.equal(prompted, true);
+  });
+
+  test("/abort after resetTurnState renders a late tool_result unprefixed (#1508)", async () => {
+    const { createStreamView } = await import("./cli/streamView.js");
+    const { getCliLogLevel, setCliLogLevel } = await import("./logger.js");
+    const prevLevel = getCliLogLevel();
+    setCliLogLevel("verbose");
+    try {
+      const parts: string[] = [];
+      const view = createStreamView({
+        sink: {
+          write: (s) => parts.push(s),
+          log: (s = "") => parts.push(s + "\n"),
+        },
+        onPermissionRequest: () => {},
+        reprompt: () => {},
+        spinner: { start: () => {}, stop: () => {}, setMessage: () => {} },
+      });
+      view.beginTurn();
+      view.handleEvent({
+        type: "turn_start",
+        turn_id: 1,
+        parent_turn_id: null,
+        agent_label: null,
+      });
+      view.handleEvent({
+        type: "tool_use",
+        tool_name: "Bash",
+        input: { command: "ls" },
+        tool_use_id: "t1",
+      });
+
+      // /abort: the command drives the seam wired to the stream view.
+      const ctx = createMockContext({
+        resetTurnState: () => view.resetTurnState(),
+        stopSpinner: () => {},
+        rl: { prompt: () => {} } as any,
+      });
+      // Accessors mirror the real CLI proxy getters/setters.
+      Object.defineProperties(ctx, {
+        isStreaming: {
+          get: () => view.isStreaming,
+          set: (v: boolean) => (view.isStreaming = v),
+          configurable: true,
+        },
+        currentText: {
+          get: () => view.currentText,
+          set: (v: string) => (view.currentText = v),
+          configurable: true,
+        },
+        toolCount: {
+          get: () => view.toolCount,
+          set: (v: number) => (view.toolCount = v),
+          configurable: true,
+        },
+        queryStartTime: {
+          get: () => view.queryStartTime,
+          set: (v: number) => (view.queryStartTime = v),
+          configurable: true,
+        },
+      });
+      await abortCommand.execute("", ctx);
+
+      const before = parts.join("");
+      view.handleEvent({
+        type: "tool_result",
+        tool_use_id: "t1",
+        output: "STALE SHELL OUTPUT",
+        is_error: false,
+      });
+      const staleLine = parts.join("").slice(before.length);
+      assert.match(staleLine, /STALE SHELL OUTPUT/);
+      assert.doesNotMatch(
+        staleLine,
+        /│ [^\n]*STALE SHELL OUTPUT/,
+        "/abort must clear the turn stack before the late result renders",
+      );
+    } finally {
+      setCliLogLevel(prevLevel);
+    }
   });
 
   test("thinkCommand updates daemon settings", async () => {

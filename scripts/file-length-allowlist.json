@@ -680,8 +680,8 @@
     "reason": "strict positive-int parsing for /mesh scan --timeout (#1315)"
   },
   "ts-ipc/cli/commands/model.ts": {
-    "max": 456,
-    "reason": "/rate candidate note (#1053)"
+    "max": 462,
+    "reason": "/abort turn-lifecycle reset seam (#1508)"
   },
   "ts-ipc/cli/commands/permissions.ts": {
     "max": 361,

@@ -658,6 +658,66 @@ test("resetTurnState clears turnStack and pendingTools (#1508)", () => {
   }
 });
 
+test("beginTurn alone clears turnStack and pendingTools (#1508)", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Bash",
+      input: { command: "ls" },
+      tool_use_id: "t1",
+    });
+    // No terminal/brake event: the next submit's beginTurn is the only
+    // cleaner. A late tool_result for the abandoned tool must render
+    // through the generic branch, unprefixed.
+    view.beginTurn();
+    const beforeStale = output();
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "STALE SHELL OUTPUT",
+      is_error: false,
+    });
+    const staleLine = output().slice(beforeStale.length);
+    assert.match(staleLine, /STALE SHELL OUTPUT/);
+    assert.doesNotMatch(
+      staleLine,
+      /│ [^\n]*STALE SHELL OUTPUT/,
+      "beginTurn must clear pendingTools (shell branch would prefix)",
+    );
+
+    const before = output();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 2,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "y.ts" },
+      tool_use_id: "t2",
+    });
+    assert.equal(
+      nestingBarCount(output().slice(before.length), "read"),
+      1,
+      "beginTurn must clear the turn stack (depth would otherwise be 2)",
+    );
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
 test("tool_result at normal level suppresses success but shows errors", () => {
   const prevLevel = getCliLogLevel();
   setCliLogLevel("normal");
