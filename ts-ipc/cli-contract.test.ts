@@ -30,6 +30,7 @@ const CLI_SOURCE_MODULES = [
   "cli/completions.ts",
   "cli/helpText.ts",
   "cli/oneShot.ts",
+  "cli/oneShotStream.ts",
   "cli/voiceCommand.ts",
   "cli/pasteInput.ts",
   "cli/imageExtract.ts",
@@ -74,11 +75,15 @@ const HOSTILE_SEQUENCES = [
 
 /** Evaluate executeOneShot with fakes so stream events can be driven directly. */
 function loadExecuteOneShot() {
-  const fnSrc = extractFunction(
-    readCliSource(),
-    "async function executeOneShot(",
+  const combined = readCliSource();
+  const handlerSrc = extractFunction(
+    combined,
+    "async function handleOneShotStreamEvent(",
   );
-  const fnJs = transformSync(fnSrc, { loader: "ts" }).code;
+  const fnSrc = extractFunction(combined, "async function executeOneShot(");
+  const fnJs = transformSync(handlerSrc + "\n" + fnSrc, {
+    loader: "ts",
+  }).code;
   const stdout: string[] = [];
   const stderr: string[] = [];
   const logs: string[] = [];
@@ -129,6 +134,7 @@ function loadExecuteOneShot() {
     "ONE_SHOT_TURN_TIMEOUT_MS",
     "emitJsonFailure",
     "createSmartuiStreamFilter",
+    "exitCodeFromToolResult",
     `${fnJs}\nreturn executeOneShot;`,
   );
   const run = factory(
@@ -142,6 +148,7 @@ function loadExecuteOneShot() {
     1_800_000,
     (...args: unknown[]) => logs.push(JSON.stringify(args)),
     createSmartuiStreamFilter,
+    () => null,
   ) as (
     client: unknown,
     initParams: unknown,
@@ -314,7 +321,7 @@ describe("one-shot timeouts (#553)", () => {
     const code = readCliSource();
     assert.match(
       code,
-      /client\.request\("initialize", initParams, ONE_SHOT_INIT_TIMEOUT_MS\)/,
+      /client\.request\(\s*"initialize",\s*initParams,\s*ONE_SHOT_INIT_TIMEOUT_MS,?\s*\)/,
     );
     assert.match(code, /ONE_SHOT_TURN_TIMEOUT_MS,/);
     assert.doesNotMatch(code, /new IpcClient\(\{ requestTimeoutMs: 0 \}\)/);

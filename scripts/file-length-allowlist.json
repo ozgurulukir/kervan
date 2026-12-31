@@ -660,8 +660,8 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 927,
-    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
+    "max": 930,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052); #1547 pre-dial --json meta helper"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,
@@ -700,8 +700,8 @@
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
   "ts-ipc/cli/oneShot.ts": {
-    "max": 475,
-    "reason": "#1547 --json session/resumed/tool_calls meta tracking in the one-shot turn driver"
+    "max": 348,
+    "reason": "#1547 --json session/resumed/tool_calls meta tracking in the one-shot turn driver; stream handler extracted to cli/oneShotStream.ts"
   },
   "ts-ipc/client.ts": {
     "max": 494,

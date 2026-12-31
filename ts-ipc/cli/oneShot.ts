@@ -10,7 +10,17 @@ import { IpcClient } from "../client.js";
 import type { ControlChannel } from "../controlChannel.js";
 import { sanitizeTerminalText } from "../sanitize.js";
 import { createSmartuiStreamFilter } from "../gateway/formatters/smartuiStream.js";
-import { DIM, FG_RED, RESET } from "../colors.js";
+import { FG_RED, RESET } from "../colors.js";
+import {
+  emitJsonFailure,
+  handleOneShotStreamEvent,
+  type OneShotJsonMeta,
+  type OneShotStreamState,
+  type OneShotToolCall,
+} from "./oneShotStream.js";
+
+export { emitJsonFailure };
+export type { OneShotJsonMeta, OneShotStreamState, OneShotToolCall };
 
 /** Idle cutoff for piped stdin, reset on every chunk after the first. */
 const STDIN_IDLE_TIMEOUT_MS = 1500;
@@ -108,78 +118,6 @@ export const ONE_SHOT_INIT_TIMEOUT_MS = 60_000;
  * back to a 30 s default, which a real turn outlives. */
 export const ONE_SHOT_TURN_TIMEOUT_MS = 30 * 60_000;
 
-export interface OneShotToolCall {
-  name: string;
-  exit_code: number | null;
-  exitCode?: number | null;
-  is_error?: boolean;
-}
-
-export interface OneShotJsonMeta {
-  session_id?: string;
-  resumed?: boolean;
-  turns?: number;
-  model_calls?: number;
-  tool_calls?: OneShotToolCall[];
-  denials?: number;
-}
-
-/** Single source for the --json failure document: stdout only, one shape. */
-export function emitJsonFailure(
-  error: { code?: string; message?: string } | string,
-  response = "",
-  toolsUsed: Array<{ name: string; input?: unknown }> = [],
-  stdinTruncated = false,
-  meta?: OneShotJsonMeta,
-): void {
-  const normalized =
-    typeof error === "string" ? { message: error } : { ...error };
-  console.log(
-    JSON.stringify(
-      {
-        success: false,
-        error: normalized,
-        ...(response ? { partial_response: response } : {}),
-        response,
-        tools_used: toolsUsed,
-        ...(stdinTruncated ? { stdin_truncated: true } : {}),
-        ...(meta?.session_id ? { session_id: meta.session_id } : {}),
-        ...(meta?.resumed !== undefined ? { resumed: meta.resumed } : {}),
-        ...(meta?.turns !== undefined ? { turns: meta.turns } : {}),
-        ...(meta?.model_calls !== undefined
-          ? { model_calls: meta.model_calls }
-          : {}),
-        ...(meta?.tool_calls ? { tool_calls: meta.tool_calls } : {}),
-        ...(meta?.denials !== undefined ? { denials: meta.denials } : {}),
-      },
-      null,
-      2,
-    ),
-  );
-}
-
-function exitCodeFromToolResult(params: any): number | null {
-  if (!params || typeof params !== "object") return null;
-  const direct =
-    typeof params.exit_code === "number"
-      ? params.exit_code
-      : typeof params.exitCode === "number"
-        ? params.exitCode
-        : typeof params.code === "number"
-          ? params.code
-          : null;
-  if (direct !== null) return direct;
-  if (params.is_error === true) return 1;
-  const out = params.output ?? params.result ?? params.content;
-  if (out && typeof out === "object") {
-    if (typeof out.exit_code === "number") return out.exit_code;
-    if (typeof out.exitCode === "number") return out.exitCode;
-    if (typeof out.code === "number") return out.code;
-    if (out.is_error === true) return 1;
-  }
-  return params.is_error === false ? 0 : null;
-}
-
 export async function executeOneShot(
   client: IpcClient,
   initParams: Record<string, unknown>,
@@ -188,8 +126,61 @@ export async function executeOneShot(
   jsonMode: boolean,
   autoApprovePermissions: boolean,
   stdinTruncated: boolean,
+  // #1547: whether --resume/--session named the session. Client-local
+  // knowledge (never sent on the initialize wire) used only as the
+  // fallback when the daemon did not report its own `resumed` history
+  // flag — the daemon value always wins.
+  sessionExplicit: boolean = false,
 ): Promise<void> {
-  await client.request("initialize", initParams, ONE_SHOT_INIT_TIMEOUT_MS);
+  const sharedSessionId =
+    typeof initParams.shared_session_id === "string"
+      ? initParams.shared_session_id
+      : undefined;
+  const streamState: OneShotStreamState = {
+    fullResponse: "",
+    turnBuffer: "",
+    turnCount: 0,
+    turnsSeen: false,
+    denials: 0,
+    toolCalls: [],
+    toolCallIndex: new Map(),
+    toolsUsed: [],
+    lastError: null,
+  };
+  const buildMeta = (resumed: boolean): OneShotJsonMeta => ({
+    ...(sharedSessionId ? { session_id: sharedSessionId } : {}),
+    resumed,
+    turns: streamState.turnsSeen ? streamState.turnCount : 1,
+    model_calls: streamState.turnsSeen ? streamState.turnCount : 1,
+    tool_calls: streamState.toolCalls,
+    denials: streamState.denials,
+  });
+  let initResult: any = null;
+  try {
+    initResult = await client.request(
+      "initialize",
+      initParams,
+      ONE_SHOT_INIT_TIMEOUT_MS,
+    );
+  } catch (err: any) {
+    if (jsonMode) {
+      emitJsonFailure(
+        err?.message || String(err),
+        "",
+        streamState.toolsUsed,
+        stdinTruncated,
+        {
+          ...buildMeta(false),
+        },
+      );
+    } else {
+      console.error(`${FG_RED}Error:${RESET} ${err?.message || err}`);
+    }
+    await control.close().catch(() => {});
+    await client.disconnect().catch(() => {});
+    process.exitCode = 1;
+    return;
+  }
 
   // #1544: `fullResponse` carried both the streamed chunks AND the final
   // aggregated `result.text` of the same turn, doubling the answer
@@ -199,19 +190,6 @@ export async function executeOneShot(
   // terminal `result.text` REPLACES it when they differ outright, so the
   // reported `response` is always the LAST turn's text exactly once, no
   // matter whether the daemon streamed it, aggregated it, or both.
-  let fullResponse = "";
-  let turnBuffer = "";
-  // #1547 --json meta (turns/model_calls/tool_calls/denials) from stream
-  // events; legacy daemons without turn_start settle to one implicit turn.
-  let turnCount = 0;
-  let turnsSeen = false;
-  let denials = 0;
-  const toolCalls: OneShotToolCall[] = [];
-  const toolCallIndex = new Map<string, number>();
-  const toolsUsed: Array<{ name: string; input?: unknown }> = [];
-  // Terminal failure carried by the daemon's `error` event — the submitMessage
-  // RPC resolves even on failed turns, so success is decided HERE too.
-  let lastError: { code?: string; message?: string } | null = null;
   // #552 wants chunks on stdout as they arrive; #889 wants raw smartui JSON
   // never on stdout. The stream filter keeps both: prose flows immediately, a
   // fence is held until it closes, then written as one converted unit. Built
@@ -230,112 +208,12 @@ export async function executeOneShot(
   };
 
   client.onNotification("stream/event", async (params: any) => {
-    if (!params) return;
-    if (params.type === "error") {
-      lastError = { code: params.code, message: params.message };
-      if (!jsonMode) {
-        process.stderr.write(
-          `${FG_RED}[error] ${params.code || "error"}: ${params.message || ""}${RESET}\n`,
-        );
-      }
-      return;
-    }
-    if (params.type === "turn_start") {
-      turnsSeen = true;
-      turnCount += 1;
-      // #1544: a new LLM turn starts fresh; earlier turns' text (tool
-      // preambles, promise-nudge first attempts) must not leak into the
-      // final answer. Clearing `fullResponse` too matters when this turn
-      // ends with no `result` event: the settle below must report this
-      // turn's (empty) text, not resurrect the previous turn's answer.
-      turnBuffer = "";
-      fullResponse = "";
-    } else if (params.type === "assistant_chunk" && params.content) {
-      // Current stream vocabulary (same as the interactive REPL).
-      turnBuffer += params.content;
-      pushAssistantText(params.content);
-    } else if (params.type === "text_delta" && params.text) {
-      // Legacy event shape kept for older daemons.
-      turnBuffer += params.text;
-      pushAssistantText(params.text);
-    } else if (params.type === "result") {
-      // #1544 duplicate guard: the terminal aggregated text replaces the
-      // streamed buffer outright when it differs — never appended — so a
-      // daemon that streams AND aggregates cannot double the answer, and
-      // a non-streaming daemon's answer is still captured. An empty
-      // aggregated `text` (e.g. a turn that ended on tools) keeps the
-      // streamed buffer rather than wiping it.
-      const resultText =
-        typeof params.text === "string"
-          ? params.text
-          : typeof params.result?.text === "string"
-            ? params.result.text
-            : "";
-      if (resultText !== "" && resultText !== turnBuffer) {
-        turnBuffer = resultText;
-      }
-      fullResponse = turnBuffer;
-    } else if (params.type === "tool_use" && params.tool_name) {
-      toolsUsed.push({ name: params.tool_name, input: params.input });
-      toolCalls.push({
-        name: params.tool_name,
-        exit_code: null,
-        exitCode: null,
-        is_error: false,
-      });
-      if (typeof params.tool_use_id === "string") {
-        toolCallIndex.set(params.tool_use_id, toolCalls.length - 1);
-      }
-      if (!jsonMode && process.stderr.isTTY) {
-        process.stderr.write(`${DIM}[tool: ${params.tool_name}]${RESET}\n`);
-      }
-    } else if (params.type === "tool_result") {
-      const idx =
-        typeof params.tool_use_id === "string"
-          ? toolCallIndex.get(params.tool_use_id)
-          : undefined;
-      if (idx !== undefined) {
-        const code = exitCodeFromToolResult(params);
-        toolCalls[idx].exit_code = code;
-        toolCalls[idx].exitCode = code;
-        toolCalls[idx].is_error = code !== null && code !== 0;
-      }
-    } else if (params.type === "permission_request") {
-      // Fail closed, matching the daemon's headless PermissionBridge: a
-      // one-shot run has no operator watching, so every ask is denied unless
-      // the caller explicitly opted in with -y/--yes. Explicit deny rules
-      // stay authoritative daemon-side, before any prompt.
-      if (!autoApprovePermissions) {
-        denials += 1;
-        const tool = String(params.tool_name ?? "unknown tool");
-        process.stderr.write(
-          `[deny] permission request for ${tool} denied (one-shot mode without --yes; pass -y/--yes to auto-approve)\n`,
-        );
-        try {
-          await control.request("permissionResponse", {
-            tool_use_id: params.tool_use_id,
-            decision: "deny",
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          process.stderr.write(
-            `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
-          );
-        }
-        return;
-      }
-      try {
-        await control.request("permissionResponse", {
-          tool_use_id: params.tool_use_id,
-          decision: "allow",
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        process.stderr.write(
-          `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
-        );
-      }
-    }
+    await handleOneShotStreamEvent(streamState, params, {
+      jsonMode,
+      autoApprovePermissions,
+      control,
+      pushAssistantText,
+    });
   });
 
   try {
@@ -356,50 +234,46 @@ export async function executeOneShot(
     // `result` event leave it empty while `turnBuffer` holds the streamed
     // answer — settle from the buffer so the JSON document still carries
     // the answer exactly once.
-    if (!fullResponse) {
+    if (!streamState.fullResponse) {
       // No `result` event arrived (legacy daemon): settle from the buffer.
       // After a `turn_start` the buffer holds only the current turn, so an
       // empty buffer here correctly reports "" instead of an earlier turn.
-      fullResponse = turnBuffer;
-    } else if (!turnBuffer) {
+      streamState.fullResponse = streamState.turnBuffer;
+    } else if (!streamState.turnBuffer) {
       // A `result` event with empty text cleared the buffer into
       // fullResponse; keep the (empty) final turn authoritative: nothing
       // streamed and nothing aggregated this turn means "" — do not fall
       // back to any earlier text.
-      fullResponse = "";
+      streamState.fullResponse = "";
     }
     // One-shot session id for the JSON callers (#1544): surface the
     // `shared_session_id` this run actually used (initParams echoes it)
     // so a script can resume/log it. Absent for legacy callers that
     // never sent one.
-    const sharedSessionId =
-      typeof initParams.shared_session_id === "string"
-        ? initParams.shared_session_id
-        : undefined;
-    // #1547: `session_id` mirrors `shared_session_id`; `resumed` is true only
-    // when --resume/--session named the session (fresh/`--new-session` = false).
-    const sharedSessionIdExplicit = initParams.shared_session_explicit === true;
-    const resumed = sharedSessionIdExplicit;
-    const finalTurns = turnsSeen ? turnCount : 1;
-    const meta: OneShotJsonMeta = {
-      ...(sharedSessionId ? { session_id: sharedSessionId } : {}),
-      resumed,
-      turns: finalTurns,
-      model_calls: finalTurns,
-      tool_calls: toolCalls,
-      denials,
-    };
+    // #1547: prefer the daemon-reported history flag; fall back to the
+    // client intent only when the daemon did not report one, and never
+    // call an empty (message_count 0) explicit resume a resume.
+    const resumed =
+      typeof initResult?.resumed === "boolean"
+        ? initResult.resumed
+        : sessionExplicit &&
+          !(
+            typeof initResult?.message_count === "number" &&
+            initResult.message_count === 0
+          );
+    const finalTurns = streamState.turnsSeen ? streamState.turnCount : 1;
+    const meta = buildMeta(resumed);
 
     // Any terminal error event means the turn failed — even if it streamed
     // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
     // keying on exit code / success must never see a failed fix as success.
-    const failed = Boolean(lastError);
+    const failed = Boolean(streamState.lastError);
     if (jsonMode) {
       if (failed) {
         emitJsonFailure(
-          lastError ?? { message: "Turn failed" },
-          fullResponse,
-          toolsUsed,
+          streamState.lastError ?? { message: "Turn failed" },
+          streamState.fullResponse,
+          streamState.toolsUsed,
           stdinTruncated,
           meta,
         );
@@ -408,8 +282,8 @@ export async function executeOneShot(
           JSON.stringify(
             {
               success: true,
-              response: fullResponse,
-              tools_used: toolsUsed,
+              response: streamState.fullResponse,
+              tools_used: streamState.toolsUsed,
               raw_result: result,
               ...(sharedSessionId
                 ? { shared_session_id: sharedSessionId }
@@ -418,8 +292,8 @@ export async function executeOneShot(
               resumed,
               turns: finalTurns,
               model_calls: finalTurns,
-              tool_calls: toolCalls,
-              denials,
+              tool_calls: streamState.toolCalls,
+              denials: streamState.denials,
               ...(stdinTruncated ? { stdin_truncated: true } : {}),
             },
             null,
@@ -431,7 +305,7 @@ export async function executeOneShot(
       // Degrade then sanitize (#889): whatever the filter held
       // back (an open fence) converts now — the fallback note, never raw JSON.
       smartuiFilter?.flush();
-      if (!fullResponse.endsWith("\n")) {
+      if (!streamState.fullResponse.endsWith("\n")) {
         process.stdout.write("\n");
       }
     }
@@ -450,19 +324,18 @@ export async function executeOneShot(
       // back-compat with a completed result before the throw).
       emitJsonFailure(
         err?.message || String(err),
-        turnBuffer || fullResponse,
-        toolsUsed,
+        streamState.turnBuffer || streamState.fullResponse,
+        streamState.toolsUsed,
         stdinTruncated,
-        {
-          ...(typeof initParams.shared_session_id === "string"
-            ? { session_id: initParams.shared_session_id }
-            : {}),
-          resumed: initParams.shared_session_explicit === true,
-          turns: turnsSeen ? turnCount : 1,
-          model_calls: turnsSeen ? turnCount : 1,
-          tool_calls: toolCalls,
-          denials,
-        },
+        buildMeta(
+          typeof initResult?.resumed === "boolean"
+            ? initResult.resumed
+            : sessionExplicit &&
+                !(
+                  typeof initResult?.message_count === "number" &&
+                  initResult.message_count === 0
+                ),
+        ),
       );
     } else {
       console.error(`${FG_RED}Error:${RESET} ${err?.message || err}`);

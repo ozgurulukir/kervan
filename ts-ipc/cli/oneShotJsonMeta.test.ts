@@ -18,7 +18,13 @@ import type { ControlChannel } from "../controlChannel.js";
 async function runJsonTurn(
   events: unknown[],
   initParams: Record<string, unknown> = {},
-  opts: { autoApprove?: boolean; throwAfterEvents?: boolean } = {},
+  opts: {
+    autoApprove?: boolean;
+    throwAfterEvents?: boolean;
+    sessionExplicit?: boolean;
+    initResult?: unknown;
+    throwOnInitialize?: boolean;
+  } = {},
 ): Promise<{ doc: any; exitCode: number; decisions: string[] }> {
   const logs: string[] = [];
   const decisions: string[] = [];
@@ -28,6 +34,10 @@ async function runJsonTurn(
   let handler: ((p: unknown) => unknown) | null = null;
   const fakeClient = {
     async request(method: string) {
+      if (method === "initialize") {
+        if (opts.throwOnInitialize) throw new Error("initialize failed");
+        return opts.initResult ?? {};
+      }
       if (method === "submitMessage") {
         for (const e of events) await handler?.(e);
         if (opts.throwAfterEvents) throw new Error("RPC submit failed");
@@ -56,6 +66,7 @@ async function runJsonTurn(
       true,
       opts.autoApprove ?? false,
       false,
+      opts.sessionExplicit ?? false,
     );
     return {
       doc: JSON.parse(logs[logs.length - 1]),
@@ -91,15 +102,15 @@ describe("one-shot --json meta (#1547)", () => {
     assert.ok("raw_result" in doc);
   });
 
-  test("explicit --resume/--session run reports resumed true", async () => {
+  test("explicit --resume/--session run reports resumed true (legacy daemon fallback)", async () => {
     const { doc } = await runJsonTurn(
       [{ type: "assistant_chunk", content: "from history" }],
-      {
-        shared_session_id: "my-session",
-        shared_session_explicit: true,
-      },
+      { shared_session_id: "my-session" },
+      { sessionExplicit: true },
     );
     assert.equal(doc.session_id, "my-session");
+    // Legacy daemon: no initialize.resumed field, so the explicit
+    // intent is the fallback; daemon now always reports it (#1547 M-3).
     assert.equal(doc.resumed, true);
     assert.equal(doc.turns, 1);
     assert.equal(doc.model_calls, 1);
@@ -154,6 +165,23 @@ describe("one-shot --json meta (#1547)", () => {
           output: { exit_code: 3 },
           is_error: false,
         },
+        { type: "tool_use", tool_name: "Bash", tool_use_id: "e" },
+        {
+          // Real Bash signal shape: child killed by a signal carries the
+          // -1 sentinel with is_error: true (bash_tool.rs) — the daemon's
+          // verdict must not ride through as a plausible code.
+          type: "tool_result",
+          tool_use_id: "e",
+          output: { exit_code: -1 },
+          is_error: true,
+        },
+        { type: "tool_use", tool_name: "Bash", tool_use_id: "f" },
+        {
+          type: "tool_result",
+          tool_use_id: "f",
+          output: { exit_code: 0 },
+          is_error: true,
+        },
         { type: "tool_use", tool_name: "WebFetch", tool_use_id: "d" },
       ],
       { shared_session_id: "oneshot-y" },
@@ -164,6 +192,8 @@ describe("one-shot --json meta (#1547)", () => {
         ["Bash", 0],
         ["Bash", 1],
         ["Bash", 3],
+        ["Bash", 1],
+        ["Bash", 1],
         ["WebFetch", null],
       ],
     );
@@ -207,7 +237,8 @@ describe("one-shot --json meta (#1547)", () => {
         { type: "tool_use", tool_name: "Bash", tool_use_id: "t1" },
         { type: "error", code: "E_PROVIDER", message: "provider 5xx" },
       ],
-      { shared_session_id: "oneshot-err", shared_session_explicit: true },
+      { shared_session_id: "oneshot-err" },
+      { sessionExplicit: true },
     );
     assert.equal(exitCode, 1);
     assert.equal(doc.success, false);
@@ -249,5 +280,68 @@ describe("one-shot --json meta (#1547)", () => {
     assert.equal(doc.model_calls, 1);
     assert.ok(!("session_id" in doc));
     assert.ok(!("shared_session_id" in doc));
+  });
+
+  test("daemon-reported resumed wins over client intent (M-3)", async () => {
+    const daemonSaysNo = await runJsonTurn(
+      [{ type: "assistant_chunk", content: "fresh" }],
+      { shared_session_id: "never-used" },
+      {
+        sessionExplicit: true,
+        initResult: { resumed: false, message_count: 0 },
+      },
+    );
+    assert.equal(daemonSaysNo.doc.resumed, false);
+
+    const daemonSaysYes = await runJsonTurn(
+      [{ type: "assistant_chunk", content: "history" }],
+      { shared_session_id: "oneshot-new" },
+      {
+        sessionExplicit: false,
+        initResult: { resumed: true, message_count: 7 },
+      },
+    );
+    assert.equal(daemonSaysYes.doc.resumed, true);
+
+    const emptyExplicit = await runJsonTurn(
+      [{ type: "assistant_chunk", content: "x" }],
+      { shared_session_id: "never-used" },
+      { sessionExplicit: true, initResult: { message_count: 0 } },
+    );
+    assert.equal(emptyExplicit.doc.resumed, false);
+  });
+
+  test("initialize failure still carries meta (L-1)", async () => {
+    const { doc, exitCode } = await runJsonTurn(
+      [],
+      { shared_session_id: "oneshot-init" },
+      { throwOnInitialize: true, sessionExplicit: true },
+    );
+    assert.equal(exitCode, 1);
+    assert.equal(doc.success, false);
+    assert.equal(doc.session_id, "oneshot-init");
+    assert.equal(doc.resumed, false);
+    assert.equal(doc.turns, 1);
+    assert.deepEqual(doc.tool_calls, []);
+    assert.equal(doc.denials, 0);
+  });
+
+  test("sub-agent turn_start does not inflate turns/model_calls (L-5)", async () => {
+    const { doc } = await runJsonTurn(
+      [
+        { type: "turn_start", turn_id: 1 },
+        {
+          type: "turn_start",
+          turn_id: 2,
+          parent_turn_id: 1,
+          agent_label: "sub-agent:builder",
+        },
+        { type: "assistant_chunk", content: "done" },
+        { type: "result", status: "complete", text: "done" },
+      ],
+      { shared_session_id: "oneshot-sub" },
+    );
+    assert.equal(doc.turns, 1);
+    assert.equal(doc.model_calls, 1);
   });
 });

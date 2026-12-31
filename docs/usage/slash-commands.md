@@ -144,8 +144,10 @@ run's history and answer from stale context. The session id used is printed
 to stderr (`[session] one-shot using session …`) and echoed in the `--json`
 document as `shared_session_id` (and its alias `session_id`). The `--json`
 document also carries machine-checkable run meta (#1547): `resumed`
-(`true` only for an explicit `--resume`/`--session`, `false` for a fresh or
-`--new-session` run), `turns`/`model_calls` (LLM turns in the run),
+(`true` when the daemon actually restored persisted history for the
+session — with `--resume`/`--session` that is the daemon-reported flag,
+falling back to the caller's explicit intent only for legacy daemons that do
+not report one, and `false` for a fresh or `--new-session` run), `turns`/`model_calls` (LLM turns in the run),
 `tool_calls` (`[{name, exit_code}]`, `null` exit code until the tool
 result arrives) and `denials` (fail-closed permission asks denied in
 one-shot mode). Success and failure documents carry the same meta fields. Pass `--resume <id>` (alias `--session <id>`)

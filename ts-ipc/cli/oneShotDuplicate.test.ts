@@ -275,7 +275,7 @@ describe("one-shot session selection (#1544)", () => {
   test("an invalid requested session id fails before dialing", () => {
     assert.match(code, /SESSION_ID_RE = \/\^\[A-Za-z0-9_-\]\{1,128\}\$\//);
     assert.match(code, /is invalid: use only letters, digits/);
-    assert.match(code, /emitJsonFailure\(msg/);
+    assert.match(code, /emitPreDialJsonFailure\(msg/);
   });
 
   test("the session id used is printed to stderr", () => {
@@ -288,5 +288,23 @@ describe("one-shot session selection (#1544)", () => {
   test("help documents the session flags", () => {
     assert.match(code, /--resume <id>/);
     assert.match(code, /--new-session/);
+  });
+
+  test("--json resumed uses daemon value with explicit-intent fallback (#1547)", () => {
+    // Client-local wiring: the explicit flag travels as a separate
+    // executeOneShot argument, never on the initialize wire (#1547 M-1).
+    assert.match(
+      code,
+      /await executeOneShot\([\s\S]*?requestedSession !== undefined/,
+    );
+    assert.doesNotMatch(code, /shared_session_explicit/);
+  });
+
+  test("--new-session alone leaves the explicit flag false", () => {
+    // `--new-session` is a no-op in the parser; only --resume/--session
+    // set requestedSession, so a fresh/`--new-session` run reports
+    // resumed:false through the daemon's own flag (M-3).
+    assert.match(code, /arg === "--new-session"/);
+    assert.doesNotMatch(code, /newSession/);
   });
 });
