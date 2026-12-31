@@ -28,6 +28,23 @@ function parse(rel: string): ts.SourceFile {
   );
 }
 
+/** Identifier calls `name(...)` anywhere in the node. */
+function identifierCalls(root: ts.Node, name: string): ts.CallExpression[] {
+  const calls: ts.CallExpression[] = [];
+  const walk = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === name
+    ) {
+      calls.push(node);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(root);
+  return calls;
+}
+
 /** Property-access names invoked as `x.<name>(...)` anywhere in the node. */
 function memberCalls(root: ts.Node, name: string): ts.CallExpression[] {
   const calls: ts.CallExpression[] = [];
@@ -85,19 +102,67 @@ describe("failed submitMessage idles the turn (#1509)", () => {
     );
   });
 
-  test("/voice submit catch calls failTurn via its reset seam", () => {
+  test("/voice submit catch calls failTurn via its required reset seam", () => {
     const source = parse("./voiceCommand.ts");
     const clauses = catchesCallingMember(source, "failTurn");
     assert.ok(
       clauses.length >= 1,
       "voiceCommand submit catch must call failTurn()",
     );
-    // The seam must be forwarded by the REPL wiring in cli.ts, or the
-    // voice path would idle nothing.
-    const cli = parse("../cli.ts");
+    // The catch's call must be unconditional: `deps.failTurn?.()` is
+    // the pre-fix shape again — a caller omitting the seam runs no
+    // teardown at all (even the old stopSpinner fallback is gone).
+    const unconditional = clauses.some((clause) =>
+      memberCalls(clause, "failTurn").some(
+        (call) =>
+          ts.isPropertyAccessExpression(call.expression) &&
+          !call.expression.questionDotToken,
+      ),
+    );
     assert.ok(
-      memberCalls(cli, "failTurn").length >= 1,
-      "cli.ts must forward failTurn to the voice command deps",
+      unconditional,
+      "voice submit catch must call failTurn() unconditionally, not via `?.`",
+    );
+    // The seam itself must be required on VoiceCommandDeps: an
+    // optional `failTurn?` compiles a caller that forgets to wire
+    // it, silently restoring the #1509 defect on the voice path.
+    const iface = source.statements.find(
+      (s): s is ts.InterfaceDeclaration =>
+        ts.isInterfaceDeclaration(s) && s.name.text === "VoiceCommandDeps",
+    );
+    assert.ok(iface, "VoiceCommandDeps interface must exist");
+    const member = iface.members.find(
+      (m): m is ts.PropertySignature =>
+        ts.isPropertySignature(m) && m.name?.getText(source) === "failTurn",
+    );
+    assert.ok(member, "VoiceCommandDeps must declare failTurn");
+    assert.equal(
+      member.questionToken,
+      undefined,
+      "VoiceCommandDeps.failTurn must be required, not optional",
+    );
+
+    // The seam must be forwarded inside the runVoiceInput({...})
+    // object literal specifically — a file-wide failTurn count also
+    // matches the typed-REPL catch and so cannot detect a deleted
+    // voice forwarding block.
+    const cli = parse("../cli.ts");
+    const forwarded = identifierCalls(cli, "runVoiceInput").some((call) => {
+      const arg = call.arguments[0];
+      return (
+        arg !== undefined &&
+        ts.isObjectLiteralExpression(arg) &&
+        arg.properties.some(
+          (p): p is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(p) &&
+            p.name.getText(cli) === "failTurn" &&
+            memberCalls(p.initializer, "failTurn").length >= 1,
+        )
+      );
+    });
+    assert.ok(
+      forwarded,
+      "cli.ts must forward failTurn inside the runVoiceInput deps object",
     );
   });
 });

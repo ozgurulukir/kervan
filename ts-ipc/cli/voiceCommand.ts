@@ -35,8 +35,10 @@ export interface VoiceCommandDeps {
   /** Reset render state and arm the spinner for a new turn. */
   beginTurn(): void;
   /// Failed-submit teardown (#1509): stop the spinner/stream and idle
-  /// the turn a rejected `submitMessage` left armed.
-  failTurn?: () => void;
+  /// the turn a rejected `submitMessage` left armed. Required: an
+  /// omitted seam dropped the pre-#1509 `stopSpinner()` fallback and
+  /// left the spinner running on a rejected voice submission.
+  failTurn: () => void;
   /** First-query debug instrumentation (submit timestamp). */
   markSubmit(): void;
   /** Return the staged /doc attachments and clear the stage. */
@@ -224,7 +226,7 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
         // clock — idle it (stopTurnStream alone leaves queryStartTime > 0,
         // so Ctrl+C would abort a turn that never ran and a late result
         // would render a stats footer).
-        deps.failTurn?.();
+        deps.failTurn();
         console.error(`${FG_RED}Request failed: ${err}${RESET}`);
       }
     }

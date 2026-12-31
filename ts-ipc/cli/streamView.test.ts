@@ -806,40 +806,101 @@ test("stopTurnStream stops the spinner", () => {
 });
 
 test("failTurn stops the spinner and idles the turn (#1509)", () => {
-  const { view, output, spinnerCalls } = makeView();
-  view.beginTurn();
-  assert.ok(view.queryStartTime > 0, "beginTurn arms the turn clock");
-  view.handleEvent({ type: "assistant_chunk", content: "draft" });
-  view.handleEvent({
-    type: "tool_use",
-    tool_name: "Read",
-    input: {},
-    tool_use_id: "t1",
-  });
+  // Verbose so a surviving pendingTools entry would render stale tool
+  // results prefixed (the #1508 assertions below depend on it).
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output, spinnerCalls } = makeView();
+    view.beginTurn();
+    assert.ok(view.queryStartTime > 0, "beginTurn arms the turn clock");
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({ type: "assistant_chunk", content: "draft" });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Bash",
+      input: { command: "ls" },
+      tool_use_id: "t1",
+    });
 
-  // The failed-submitMessage catch path (#1509): stop the spinner/render
-  // stream and fully idle the turn so Ctrl+C reads as idle and a late
-  // broadcast result cannot render a stats footer for a turn this CLI
-  // never ran.
-  view.failTurn();
-  assert.deepEqual(spinnerCalls.at(-1), "stop");
-  assert.equal(view.queryStartTime, 0);
-  assert.equal(view.currentText, "");
-  assert.equal(view.toolCount, 0);
-  assert.equal(view.isStreaming, false);
+    // The failed-submitMessage catch path (#1509): stop the spinner/render
+    // stream and fully idle the turn so Ctrl+C reads as idle and a late
+    // broadcast result cannot render a stats footer for a turn this CLI
+    // never ran.
+    view.failTurn();
+    assert.deepEqual(spinnerCalls.at(-1), "stop");
+    assert.equal(view.queryStartTime, 0);
+    assert.equal(view.currentText, "");
+    assert.equal(view.toolCount, 0);
+    assert.equal(view.isStreaming, false);
 
-  const before = output();
-  view.handleEvent({
-    type: "result",
-    status: "complete",
-    num_turns: 1,
-    duration_ms: 10,
-    usage: { input_tokens: 10, output_tokens: 5 },
-    total_cost_usd: 0.01,
-  });
-  assert.doesNotMatch(
-    output().slice(before.length),
-    /↑10 ↓5/,
-    "late result must not render stats for the failed turn",
-  );
+    // failTurn delegates to resetTurnState, so the dead turn's
+    // turnStack + pendingTools go with it (#1508 lifecycle state):
+    // a late tool_result renders unprefixed, and the next turn starts
+    // at depth 1 rather than inheriting the failed turn's bar.
+    const beforeStale = output();
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "STALE SHELL OUTPUT",
+      is_error: false,
+    });
+    const staleLine = output().slice(beforeStale.length);
+    assert.match(staleLine, /STALE SHELL OUTPUT/);
+    assert.doesNotMatch(
+      staleLine,
+      /│ [^\n]*STALE SHELL OUTPUT/,
+      "late result must not render under the failed turn's prefix",
+    );
+
+    view.beginTurn();
+    // beginTurn re-arms the clock, so idle again before the late
+    // result below: that result belongs to the failed turn, not turn 2.
+    view.failTurn();
+    const before = output();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 2,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: {},
+      tool_use_id: "t2",
+    });
+    assert.equal(
+      nestingBarCount(output().slice(before.length), "read"),
+      1,
+      "failTurn must clear the turn stack (depth would otherwise be 2)",
+    );
+
+    assert.equal(
+      view.queryStartTime,
+      0,
+      "second failTurn leaves the turn idle for the late result",
+    );
+    const beforeResult = output();
+    view.handleEvent({
+      type: "result",
+      status: "complete",
+      num_turns: 1,
+      duration_ms: 10,
+      usage: { input_tokens: 10, output_tokens: 5 },
+      total_cost_usd: 0.01,
+    });
+    assert.doesNotMatch(
+      output().slice(beforeResult.length),
+      /↑10 ↓5/,
+      "late result must not render stats for the failed turn",
+    );
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
 });
