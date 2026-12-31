@@ -169,6 +169,38 @@ describe("Gateway Formatters", () => {
       );
     });
 
+    it("escapes an unbalanced whitelist opening tag from daemon text", () => {
+      assert.equal(
+        sanitizeTelegramHtml("user said <b>hello"),
+        "user said &lt;b&gt;hello",
+      );
+      assert.equal(sanitizeTelegramHtml("plain <pre>x"), "plain &lt;pre&gt;x");
+    });
+
+    it("escapes a stray whitelist closing tag", () => {
+      assert.equal(
+        sanitizeTelegramHtml("hello</b> world"),
+        "hello&lt;/b&gt; world",
+      );
+    });
+
+    it("escapes improperly nested whitelist tags", () => {
+      assert.equal(
+        sanitizeTelegramHtml("<b><i>hello</b></i>"),
+        "&lt;b&gt;<i>hello&lt;/b&gt;</i>",
+      );
+    });
+
+    it("keeps a balanced formatter-emitted pair even with daemon text around it", () => {
+      const reply = "say <b>hello</b> then <i>bye</i>";
+      assert.equal(sanitizeTelegramHtml(reply), reply);
+    });
+
+    it("keeps an empty balanced pair, escapes a non-whitelist uppercase tag", () => {
+      assert.equal(sanitizeTelegramHtml("a<b></b>b"), "a<b></b>b");
+      assert.equal(sanitizeTelegramHtml("<B>x</B>"), "&lt;B&gt;x&lt;/B&gt;");
+    });
+
     it("rejects attribute smuggling on otherwise allowed tags", () => {
       const out = sanitizeTelegramHtml(
         '<code class="a" onclick="x()">y</code>',
