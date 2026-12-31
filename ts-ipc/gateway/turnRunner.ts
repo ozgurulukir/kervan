@@ -291,7 +291,7 @@ export class TurnRunner<TKey> {
     // a second probe (or resetting the shared flags on it) let the first
     // probe resolve false and settle a live turn (#1532). The in-flight
     // probe's completion re-arms via schedule() below, so the second
-    // fire() is a no-op here.
+    // fire() is a no-op here (probe() always completes, :234).
     if (pending.probe) return;
     const probeState = { eventDuringProbe: false };
     pending.probe = probeState;
