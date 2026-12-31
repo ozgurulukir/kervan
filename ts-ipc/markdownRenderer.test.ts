@@ -113,28 +113,42 @@ describe("CLI smartui degradation (#889)", () => {
     assert.ok(out.includes("const"), "code content present");
   });
 
-  it("does not throw RangeError at narrow terminal widths (#1517)", () => {
+  // process.stdout.columns may be read-only / inherited, so stub via a
+  // property descriptor and restore the original descriptor afterwards.
+  const withStubbedColumns = (columns: number, fn: () => void) => {
     const descriptor = Object.getOwnPropertyDescriptor(
       process.stdout,
       "columns",
     );
-    const restore = () => {
+    Object.defineProperty(process.stdout, "columns", {
+      value: columns,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      fn();
+    } finally {
       if (descriptor)
         Object.defineProperty(process.stdout, "columns", descriptor);
       else delete (process.stdout as { columns?: number }).columns;
-    };
-    for (const columns of [1, 2, 0, -10, Number.NaN]) {
-      Object.defineProperty(process.stdout, "columns", {
-        value: columns,
-        configurable: true,
-        writable: true,
+    }
+  };
+
+  it("does not throw RangeError for a lang fence at columns 1-3 (#1539)", () => {
+    for (const columns of [1, 2, 3]) {
+      withStubbedColumns(columns, () => {
+        assert.ok(renderMarkdown("```js\nx\n```").includes("x"));
+        assert.equal(typeof renderMarkdown("---"), "string");
       });
-      try {
+    }
+  });
+
+  it("does not throw RangeError at narrow terminal widths (#1517)", () => {
+    for (const columns of [1, 2, 0, -10, Number.NaN]) {
+      withStubbedColumns(columns, () => {
         assert.ok(renderMarkdown("```\ncode\n```").includes("code"));
         assert.equal(typeof renderMarkdown("---"), "string");
-      } finally {
-        restore();
-      }
+      });
     }
   });
 });
