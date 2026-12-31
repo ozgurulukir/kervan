@@ -804,3 +804,42 @@ test("stopTurnStream stops the spinner", () => {
   view.stopTurnStream();
   assert.deepEqual(spinnerCalls, ["stop"]);
 });
+
+test("failTurn stops the spinner and idles the turn (#1509)", () => {
+  const { view, output, spinnerCalls } = makeView();
+  view.beginTurn();
+  assert.ok(view.queryStartTime > 0, "beginTurn arms the turn clock");
+  view.handleEvent({ type: "assistant_chunk", content: "draft" });
+  view.handleEvent({
+    type: "tool_use",
+    tool_name: "Read",
+    input: {},
+    tool_use_id: "t1",
+  });
+
+  // The failed-submitMessage catch path (#1509): stop the spinner/render
+  // stream and fully idle the turn so Ctrl+C reads as idle and a late
+  // broadcast result cannot render a stats footer for a turn this CLI
+  // never ran.
+  view.failTurn();
+  assert.deepEqual(spinnerCalls.at(-1), "stop");
+  assert.equal(view.queryStartTime, 0);
+  assert.equal(view.currentText, "");
+  assert.equal(view.toolCount, 0);
+  assert.equal(view.isStreaming, false);
+
+  const before = output();
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 10,
+    usage: { input_tokens: 10, output_tokens: 5 },
+    total_cost_usd: 0.01,
+  });
+  assert.doesNotMatch(
+    output().slice(before.length),
+    /↑10 ↓5/,
+    "late result must not render stats for the failed turn",
+  );
+});
