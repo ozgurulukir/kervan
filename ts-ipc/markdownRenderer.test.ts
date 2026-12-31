@@ -50,6 +50,51 @@ describe("CLI smartui degradation (#889)", () => {
     assert.ok(!direct.includes("\x1b]"), "OSC survives direct call");
   });
 
+  it("inline code before a link does not corrupt ANSI output (#1536)", () => {
+    const out = renderMarkdown(
+      "Run `kervan init` then see [docs](https://example.com)",
+    );
+    // Every ESC byte starts a well-formed SGR sequence: ESC [ params m.
+    assert.doesNotMatch(out, /\x1b(?!\[[0-9;]*m)/);
+    // The code span and link text survive with their full styling.
+    assert.ok(out.includes("kervan init"), "code span text present");
+    assert.ok(
+      out.includes("\x1b[4m\x1b[34mdocs\x1b[0m"),
+      "link rendered with underline+blue SGR",
+    );
+    // Markup markers are consumed, not leaked into the output.
+    assert.ok(!out.includes("[docs]"), "raw link markup consumed");
+    assert.ok(!out.includes("`kervan init`"), "raw code ticks consumed");
+  });
+
+  it("bold before a link does not corrupt ANSI output (#1536)", () => {
+    const out = renderMarkdown("**important** see [docs](https://example.com)");
+    assert.doesNotMatch(out, /\x1b(?!\[[0-9;]*m)/);
+    assert.ok(
+      out.includes("\x1b[1mimportant\x1b[0m"),
+      "bold rendered with SGR",
+    );
+    assert.ok(
+      out.includes("\x1b[4m\x1b[34mdocs\x1b[0m"),
+      "link rendered with underline+blue SGR",
+    );
+  });
+
+  it("a link inside bold renders the link text bold and linked (#1536)", () => {
+    const out = renderMarkdown("**see [docs](https://example.com) now**");
+    assert.doesNotMatch(out, /\x1b(?!\[[0-9;]*m)/);
+    assert.ok(!out.includes("](https://example.com)"), "url markup consumed");
+    assert.ok(out.includes("docs"), "link text survives inside bold");
+    assert.ok(out.includes("\x1b[1m"), "outer bold SGR present");
+  });
+
+  it("markup inside inline code stays literal (#1536)", () => {
+    const out = renderMarkdown("Run `[x](y)` literally");
+    assert.doesNotMatch(out, /\x1b(?!\[[0-9;]*m)/);
+    assert.ok(out.includes("[x](y)"), "code content kept literal");
+    assert.ok(out.includes("\x1b[2m"), "code span dim SGR present");
+  });
+
   it("base renderMarkdown still renders a plain js fence as a code block", () => {
     const out = renderMarkdown("```js\nconst x=1;\n```");
     assert.ok(out.includes("╭"), "code-block top border present");
