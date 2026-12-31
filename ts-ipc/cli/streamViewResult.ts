@@ -100,8 +100,8 @@ export function handleResult(
       `\n${FG_GRAY}  ─${RESET} ${statsLine} ${FG_GRAY}─${RESET}\n`,
     );
 
-    // Token/cost status footer. `total_cost_usd` is per-query
-    // (`cost_tracker.total_cost()` reset in `reset_query`), so accumulate
+    // Token/cost status footer. `total_cost_usd` is per-query (the daemon
+    // builds a fresh `CostTracker` per `run_query_loop`), so accumulate
     // like `cumulativeInputTokens` in `handleTurnEnd` (#1512). The
     // `queryStartTime > 0` guard above (reset below) keeps a duplicate
     // `result` event from double-counting.
