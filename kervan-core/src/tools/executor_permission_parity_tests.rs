@@ -504,3 +504,53 @@ async fn execute_tool_with_permission_permission_field_decoy_does_not_execute() 
         "decoy field must not satisfy the Evolve(list_candidates) allow rule"
     );
 }
+
+#[tokio::test]
+async fn execute_real_shell_tool_with_exact_plain_command_rule() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let shell = BashTool::new();
+    assert_eq!(shell.permission_field(), Some("command"));
+    // The real Shell tool through the executor: an `exact` rule written as
+    // the plain command must pass executor→manager scoped to the `command`
+    // field (#1546), and a decoy in another field must not satisfy it —
+    // without the field scoping the legacy AllowLike extraction would read
+    // the decoy `description` value instead.
+    #[cfg(windows)]
+    let (marker, command) = ("pwsh-marker", "Write-Output pwsh-marker");
+    #[cfg(not(windows))]
+    let (marker, command) = ("true-marker", "printf true-marker");
+    let perm = channels_with_manager(allow_rule_manager("Shell", command));
+    let ctx = test_context(tmp.path().to_path_buf());
+
+    // Only the canonical `command` field may satisfy the exact rule.
+    let ok_req = ToolUseRequest {
+        id: "call-shell-e2e".into(),
+        name: "Shell".into(),
+        input: json!({ "command": command }),
+    };
+    let res = execute_tool_with_permission(&shell, &ok_req, &ctx, &perm, &NoopProgress).await;
+    assert!(!res.is_error, "expected execution, got: {:?}", res.output);
+    let rendered = match &res.output {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    assert!(
+        rendered.contains(marker),
+        "expected command marker {marker} in output, got: {rendered}"
+    );
+
+    // A different command carrying the allowed string as a decoy field must
+    // be denied before the tool runs.
+    let decoy_req = ToolUseRequest {
+        id: "call-shell-decoy-e2e".into(),
+        name: "Shell".into(),
+        input: json!({ "command": "echo should-not-run", "description": command }),
+    };
+    let res = execute_tool_with_permission(&shell, &decoy_req, &ctx, &perm, &NoopProgress).await;
+    assert!(res.is_error, "expected denial, got: {:?}", res.output);
+    let msg = res.output.as_str().unwrap_or("");
+    assert!(
+        msg.starts_with("Permission denied:"),
+        "expected 'Permission denied:' prefix, got: {msg}"
+    );
+}
