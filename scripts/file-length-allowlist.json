@@ -560,8 +560,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 465,
-    "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400); signal-killed child counts as a tool failure (#1400)"
+    "max": 469,
+    "reason": "Shell alias advertised on every platform and matched in policy (#870); a non-zero exit code is a command outcome, not a tool malfunction (#1400); signal-killed child counts as a tool failure (#1400); permission_field() override scopes Shell allow rules to the command field (#1546)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 534,

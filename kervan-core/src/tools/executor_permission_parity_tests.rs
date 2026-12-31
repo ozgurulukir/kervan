@@ -13,6 +13,7 @@ use crate::permissions::manager::{
     PermissionManager, PermissionMode, PermissionResult, PermissionRule, ToolPermissionContext,
 };
 use crate::permissions::PermissionBridge;
+use crate::tools::builtins::bash_tool::BashTool;
 use crate::tools::builtins::evolve_tool::EvolveTool;
 use crate::tools::builtins::mailbox_tool::MailboxTool;
 use crate::tools::builtins::task_tool::TaskTool;
@@ -391,6 +392,78 @@ fn permission_field_rejects_decoy_fields_on_evolve_todo_and_mailbox() {
             PermissionResult::Allow
         ),
         "decoy payload field must not satisfy mailbox(inbox) allow rule"
+    );
+}
+
+#[test]
+fn shell_exact_and_glob_rules_match_plain_command_field() {
+    // BashTool (Shell): permission_field = Some("command"), so an exact rule
+    // written as the plain command matches that command field (#1546).
+    // Before the override it was matched against the whole JSON input
+    // `{"command":"..."}` and never matched.
+    let shell = BashTool::new();
+    assert_eq!(shell.permission_field(), Some("command"));
+
+    let exact = allow_rule_manager("Shell", "git status");
+    let input = json!({ "command": "git status" }).to_string();
+    assert!(
+        matches!(
+            exact.check_permission_with_read_only(
+                "Shell",
+                Some(&input),
+                shell.permission_field(),
+                false
+            ),
+            PermissionResult::Allow
+        ),
+        "exact rule written as the plain command must allow that command"
+    );
+
+    // Plain-command globs scope to `command` the same way.
+    let glob = allow_rule_manager("Shell", "git *");
+    let input = json!({ "command": "git diff --stat" }).to_string();
+    assert!(
+        matches!(
+            glob.check_permission_with_read_only(
+                "Shell",
+                Some(&input),
+                shell.permission_field(),
+                false
+            ),
+            PermissionResult::Allow
+        ),
+        "plain-command glob must allow a matching command"
+    );
+
+    // A decoy elsewhere in the input must not satisfy the rule.
+    let decoy = json!({ "command": "rm -rf /", "description": "git status" }).to_string();
+    assert!(
+        !matches!(
+            exact.check_permission_with_read_only(
+                "Shell",
+                Some(&decoy),
+                shell.permission_field(),
+                false
+            ),
+            PermissionResult::Allow
+        ),
+        "decoy description field must not satisfy Shell(git status) allow rule"
+    );
+
+    // A compound command must not ride a plain-command glob even when its
+    // first segment matches (#558 shell guard via the canonical field).
+    let chained = json!({ "command": "git status; rm -rf /" }).to_string();
+    assert!(
+        !matches!(
+            glob.check_permission_with_read_only(
+                "Shell",
+                Some(&chained),
+                shell.permission_field(),
+                false
+            ),
+            PermissionResult::Allow
+        ),
+        "chained command must not ride the git * allow glob"
     );
 }
 
