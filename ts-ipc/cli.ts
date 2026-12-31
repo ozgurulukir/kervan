@@ -686,6 +686,9 @@ async function main() {
           streamView.beginTurn();
           startSpinner("Thinking...");
         },
+        failTurn: () => {
+          streamView.failTurn();
+        },
         markSubmit: () => {
           streamView.markSubmit();
         },
@@ -802,7 +805,13 @@ async function main() {
         ONE_SHOT_TURN_TIMEOUT_MS,
       );
     } catch (err) {
-      streamView.stopTurnStream();
+      // #1509: the submitMessage RPC rejected but beginTurn already armed
+      // the turn clock — stop the spinner/stream AND idle the turn.
+      // stopTurnStream alone leaves queryStartTime > 0, so Ctrl+C would
+      // fire an abort RPC for a turn that never ran and a later broadcast
+      // result would pass the queryStartTime > 0 guard and render a stats
+      // footer for a turn this CLI never ran.
+      streamView.failTurn();
       console.error(`${FG_RED}Request failed: ${err}${RESET}`);
     }
     rl.prompt();

@@ -82,6 +82,10 @@ export interface StreamView {
   beginTurn(): void;
   /// Abort-path reset (same clears, clock zeroed to mark idle).
   resetTurnState(): void;
+  /// Failed-submit teardown: stop the spinner/stream and idle the turn
+  /// (`resetTurnState`) so a rejected `submitMessage` leaves no active
+  /// turn behind (#1509).
+  failTurn(): void;
   /// Stamp the debug submit time when first-query instrumentation is armed.
   markSubmit(): void;
   resetDebugState(): void;
@@ -132,6 +136,16 @@ export function createStreamView(options: StreamViewOptions): StreamView {
   const stopTurnStream = () => {
     state.stopSpinner();
     state.thinkingStream.flush();
+  };
+
+  const resetTurnState = () => {
+    state.currentText = "";
+    state.isStreaming = false;
+    state.toolCount = 0;
+    state.queryStartTime = 0;
+    // Abort path: drop the aborted turn's stack/pending tools now so
+    // the daemon's late terminal result cannot render under it (#1508).
+    clearTurnLifecycleState(state);
   };
 
   return {
@@ -198,14 +212,16 @@ export function createStreamView(options: StreamViewOptions): StreamView {
       // carry its stack or pending tools into the new turn (#1508).
       clearTurnLifecycleState(state);
     },
-    resetTurnState() {
-      state.currentText = "";
-      state.isStreaming = false;
-      state.toolCount = 0;
-      state.queryStartTime = 0;
-      // Abort path: drop the aborted turn's stack/pending tools now so
-      // the daemon's late terminal result cannot render under it (#1508).
-      clearTurnLifecycleState(state);
+    resetTurnState,
+    failTurn() {
+      // A submitMessage RPC that rejects never started a turn daemon-side,
+      // but beginTurn already armed the clock: stop the spinner/stream and
+      // idle the turn (#1509), mirroring handleError's full reset. Left
+      // armed, queryStartTime > 0 makes Ctrl+C fire an abort for a turn
+      // that never ran and lets a late broadcast result render a stats
+      // footer (streamViewResult.ts guards on queryStartTime > 0).
+      stopTurnStream();
+      resetTurnState();
     },
     markSubmit() {
       if (state.debugMode && !state.firstQueryDone) {
