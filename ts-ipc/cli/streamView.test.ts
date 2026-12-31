@@ -209,6 +209,20 @@ test("permission_request after thinking only prints no assistant header (#1507)"
   assert.equal(view.currentText, "");
 });
 
+test("permission_request drops a whitespace-only assistant buffer (#1507)", () => {
+  const { view } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "  \n " });
+  view.handleEvent({
+    type: "permission_request",
+    tool_name: "Bash",
+    input: { command: "ls" },
+    tool_use_id: "tu-3",
+  });
+  assert.equal(view.currentText, "");
+  assert.equal(view.isStreaming, false);
+});
+
 test("turn_start and turn_end render nested turn banners", () => {
   const { view, output } = makeView();
   view.handleEvent({

@@ -67,6 +67,7 @@ export function flushStreamingText(state: StreamViewState): void {
   state.isStreaming = false;
   if (!state.currentText.trim()) {
     state.sink.write("\n");
+    state.currentText = "";
     return;
   }
   state.sink.write(`\n${turnPrefix(state)}${FG_ORANGE}${BOLD}Kervan${RESET}\n`);
