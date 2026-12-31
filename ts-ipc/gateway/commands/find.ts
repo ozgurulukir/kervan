@@ -1,5 +1,9 @@
 import type { UnifiedSearchParams } from "../../protocol/payloads.js";
-import { sanitizeAlias } from "../../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../../sanitize.js";
 import type { IpcTarget } from "../commandBridge.js";
 import type { ChannelFormatter } from "../formatters/index.js";
 
@@ -77,14 +81,25 @@ export async function handleGatewayFind(
 
     const lines = [`### Unified Search Results (${res.results.length} found)`];
     for (const hit of res.results) {
-      const status = hit.freshness_badge ? ` ${hit.freshness_badge}` : "";
+      const status = hit.freshness_badge
+        ? ` ${sanitizeDetail(sanitizeTerminalText(hit.freshness_badge))}`
+        : "";
       let localityBadge = "";
       const locality = hit.locality;
       if (locality && typeof locality === "object" && "Remote" in locality) {
-        localityBadge = ` [Node: ${sanitizeAlias(locality.Remote.node_alias)}]`;
+        localityBadge = ` [Node: ${sanitizeAlias(sanitizeTerminalText(locality.Remote.node_alias))}]`;
       }
+      // Peer-controlled hit text (mesh/memory records) can carry terminal
+      // escapes and display-unsafe format chars; strip them at this render
+      // boundary too (#1521 review) — same composition as the CLI path and
+      // the gateway mesh consent render.
+      const safeBadge = sanitizeDetail(sanitizeTerminalText(hit.badge));
+      const safeTitle = sanitizeDetail(sanitizeTerminalText(hit.title));
+      const safeProject = sanitizeDetail(sanitizeTerminalText(hit.project));
+      const safeReference = sanitizeDetail(sanitizeTerminalText(hit.reference));
+      const safeSnippet = sanitizeDetail(sanitizeTerminalText(hit.snippet));
       lines.push(
-        `- **${hit.badge}** ${hit.title}${localityBadge}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,
+        `- **${safeBadge}** ${safeTitle}${localityBadge}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${safeProject}\` | *Ref*: \`${safeReference}\`\n  > ${safeSnippet}`,
       );
     }
     return lines.join("\n");
