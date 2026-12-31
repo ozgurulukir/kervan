@@ -389,6 +389,10 @@ async function main() {
     settings: { ...thinkingSettings },
     protocol_version: "1",
     shared_session_id: oneShotSessionId,
+    // #1547: lets --json one-shot output report `resumed` truthfully — true
+    // only when --resume/--session named the session; a fresh one-shot id
+    // (incl. --new-session) is not a resume.
+    shared_session_explicit: requestedSession !== undefined,
   };
 
   // 1. Try fixed socket first

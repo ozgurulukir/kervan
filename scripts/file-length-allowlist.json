@@ -700,8 +700,8 @@
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
   "ts-ipc/cli/oneShot.ts": {
-    "max": 368,
-    "reason": "stale-turn settle guard and RPC partial_response restore for #1544 review findings"
+    "max": 475,
+    "reason": "#1547 --json session/resumed/tool_calls meta tracking in the one-shot turn driver"
   },
   "ts-ipc/client.ts": {
     "max": 494,
