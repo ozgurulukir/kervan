@@ -180,6 +180,33 @@ describe("Gateway Formatters", () => {
           40,
         ],
         ["tiny budget under the suffix", "<b>hello</b> world ".repeat(10), 8],
+        // Raw-text callers (catalog.ts:71 truncates a daemon snippet): a
+        // non-formatter tag or mismatched closer is literal text, not a
+        // cut point — content after it must survive within budget, and
+        // the sanitizer (which escapes it downstream) must keep the
+        // result well-formed.
+        [
+          "non-formatter tag keeps following text",
+          "<div>hi</div> " + "y".repeat(200),
+          60,
+        ],
+        [
+          "mismatched closer keeps following text",
+          "hi </b> " + "y".repeat(200),
+          60,
+        ],
+        [
+          "script tag keeps following text",
+          "<script>alert(1)</script> " + "decision ".repeat(30),
+          160,
+        ],
+        // Nested closers reserved before a closer token is taken: the
+        // prefix + generated closers fit instead of collapsing to suffix.
+        [
+          "nested closers fit the budget",
+          "<pre><code>" + "x".repeat(100) + "</code></pre> " + "z".repeat(100),
+          60,
+        ],
       ];
       for (const [label, input, max] of cases) {
         const out = telegramHtmlFormatter.truncate(input, max);
@@ -187,6 +214,41 @@ describe("Gateway Formatters", () => {
         // No partial tag (`<cod…`) and no partial entity (`&am` at the cut).
         assert.doesNotMatch(out, /<[^<>]*$/, `${label}: no partial tag`);
         assert.doesNotMatch(out, /&[\w#]*$/, `${label}: no partial entity`);
+        // Formatter markup is sanitizer-stable; literal raw-text tags are
+        // escaped downstream (never left live/unbalanced), and the text
+        // after them survives.
+        const sanitized = sanitizeTelegramHtml(out);
+        assert.doesNotMatch(
+          sanitized,
+          /<div|<script/,
+          `${label}: no live raw-text tag after sanitize`,
+        );
+        if (label.includes("keeps following text")) {
+          assert.match(out, /y{10,}|decision/, `${label}: following text kept`);
+          assert.match(
+            sanitized,
+            /&lt;div&gt;|&lt;script&gt;|&lt;\/b&gt;/,
+            `${label}: escaped`,
+          );
+        } else {
+          assert.equal(sanitized, out, `${label}: sanitizer-stable`);
+        }
+      }
+    });
+
+    it("keeps lone `<`/`&` as literal text instead of dropping them (#1530)", () => {
+      for (const input of ["a < b ".repeat(30), "a & b ".repeat(30)]) {
+        const out = telegramHtmlFormatter.truncate(input, 60);
+        assert.ok(out.length <= 60, `within budget: ${out.length}`);
+        assert.match(out, /\[truncated\]$/);
+        assert.ok(out.includes("<") || out.includes("&"), "lone char kept");
+        // Downstream the sanitizer escapes the literal char — truncate
+        // only has to not drop it or split a token.
+        const sanitized = sanitizeTelegramHtml(out);
+        assert.ok(
+          sanitized.includes("&lt;") || sanitized.includes("&amp;"),
+          "sanitizer escapes the lone char",
+        );
       }
     });
   });

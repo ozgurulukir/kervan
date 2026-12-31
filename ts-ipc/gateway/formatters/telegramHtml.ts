@@ -82,25 +82,27 @@ export function sanitizeTelegramHtml(text: string): string {
 
 /** Formatter-shaped tags whose nesting truncate must preserve. */
 const TRUNCATE_TAG = /^<\/?(?:b|i|code|pre|a)(?:\s[^<>]*)?>$/;
-const TRUNCATE_TOKEN = /<[^<>]*>|&(?:amp|lt|gt|quot);|[^\s<&]+|\s+/gu;
+const TRUNCATE_TOKEN = /<[^<>]*>|&(?:amp|lt|gt|quot);|&|<|[^\s<&]+|\s+/gu;
 
 /**
  * Cut composed HTML at a token boundary and close any still-open tags
- * inside the length budget. Slicing by code unit could split a tag
- * (`<code` …), an entity (`&am…`), or leave the last `<code>` unclosed —
- * Telegram then rejects the whole reply. Tags and entities are therefore
- * atomic tokens (a lone `<`/`&` or incomplete run ends the kept prefix),
- * mismatched closers end the kept prefix, and still-open tags — including
+ * inside the length budget. Slicing by code unit could split a formatter
+ * tag (`<code` …), an entity (`&am…`), or leave the last `<code>`
+ * unclosed — Telegram then rejects the whole reply. Formatter tags and
+ * entities are therefore atomic tokens, and still-open tags — including
  * ones the input left unbalanced — are closed by the stack pass. Closing
- * tags for the remaining stack are reserved in the budget before
- * each token is taken (tracked incrementally so the scan stays O(n)).
- * With a very small budget that cannot hold even the closers, the result
- * is the kept prefix without them (or the bare suffix): the output is
- * always ≤ maxLength, and balanced whenever it fit at all.
+ * tags for the remaining stack are reserved in the budget before each
+ * token is taken (tracked incrementally so the scan stays O(n)).
  *
- * This only repairs *formatter-shaped* tags; arbitrary daemon text tags
- * in the input are still handled (and escaped when unbalanced) by
- * `sanitizeTelegramHtml` downstream.
+ * Anything else is literal text, not a cut point: a non-formatter tag
+ * (`<div>`, `<script>`), a mismatched closer, a lone `<`/`&`, or a `>`
+ * is kept as plain text and the scan continues past it, so raw-text
+ * callers (e.g. `catalog.ts` truncating a daemon snippet) keep the
+ * content after such a run instead of losing the rest of the budget.
+ * `sanitizeTelegramHtml` escapes that literal markup downstream.
+ * With a very small budget that cannot hold even the closers, the result
+ * is the bare suffix: the output is always ≤ maxLength, and balanced
+ * whenever it fit at all.
  */
 function truncateHtmlText(
   text: string,
@@ -121,41 +123,43 @@ function truncateHtmlText(
     const token = match[0];
     const isTag = token.startsWith("<");
     const isEntity = token.startsWith("&");
-    if (isTag) {
-      if (!TRUNCATE_TAG.test(token) || token.endsWith("/>")) break;
+    if (isTag && TRUNCATE_TAG.test(token) && !token.endsWith("/>")) {
       const name = /^<\/?([a-z]+)/.exec(token)?.[1] ?? "";
       if (token.startsWith("</")) {
-        if (stack[stack.length - 1] !== name) break;
-        if (out.length + token.length > budget) break;
+        if (stack[stack.length - 1] !== name) {
+          // Mismatched closer: literal text (sanitizer escapes it), not a
+          // cut point — keep scanning so following content survives.
+        } else if (
+          out.length + token.length + (closersLen - (name.length + 3)) >
+          budget
+        ) {
+          break;
+        } else {
+          out += token;
+          stack.pop();
+          closersLen -= name.length + 3;
+          continue;
+        }
+      } else {
+        const extra = name.length + 3;
+        if (out.length + token.length + closersLen + extra > budget) break;
         out += token;
-        stack.pop();
-        closersLen -= name.length + 3;
+        stack.push(name);
+        closersLen += extra;
         continue;
       }
-      const extra = name.length + 3;
-      if (out.length + token.length + closersLen + extra > budget) break;
-      out += token;
-      stack.push(name);
-      closersLen += extra;
-      continue;
-    }
-    if (isEntity) {
+    } else if (isEntity && token.length > 1) {
       if (out.length + token.length + closersLen > budget) break;
       out += token;
       continue;
     }
-    // Plain run (word or whitespace). Trim to the budget, but never end
-    // mid-surrogate-pair, and never keep a trailing fragment that starts
-    // an unfinished tag/entity (`<co`, `&am`, a lone `<`/`&`).
+    // Plain run (word, whitespace, non-formatter/mismatched tag, lone
+    // `<`/`&`). Trim to the budget without ending mid-surrogate-pair.
     const room = budget - closersLen - out.length;
     if (room < token.length) {
       let piece = token.slice(0, Math.max(0, room));
       const code = piece.charCodeAt(piece.length - 1);
       if (code >= 0xd800 && code <= 0xdbff) piece = piece.slice(0, -1);
-      const frag = piece.search(/<[^<>]*$|&[\w#]*$/);
-      if (frag >= 0) piece = piece.slice(0, frag);
-      const tail = piece.charCodeAt(piece.length - 1);
-      if (tail >= 0xd800 && tail <= 0xdbff) piece = piece.slice(0, -1);
       out += piece;
       break;
     }
