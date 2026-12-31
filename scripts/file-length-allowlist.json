@@ -292,8 +292,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5524,
-    "reason": "remote sandbox metadata propagation and tests (#1442)"
+    "max": 5622,
+    "reason": "output validation on agent completion (#1545)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -324,8 +324,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/types.rs": {
-    "max": 1104,
-    "reason": "reset_for_rerun clears run-stamped shared_state and per-agent worktree stamps for teamExecute re-runs (#1086)"
+    "max": 1274,
+    "reason": "expects field and declared-output validation (#1545)"
   },
   "kervan-core/src/engine/team/worktree.rs": {
     "max": 1358,
