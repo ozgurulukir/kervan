@@ -95,6 +95,18 @@ describe("CLI smartui degradation (#889)", () => {
     assert.ok(out.includes("\x1b[2m"), "code span dim SGR present");
   });
 
+  it("inline code inside a link label renders inside the link (#1536)", () => {
+    const out = renderMarkdown("see [a `code`](https://example.com) end");
+    assert.doesNotMatch(out, /\x1b(?!\[[0-9;]*m)/);
+    // Outer link SGR wraps the recursively rendered code span.
+    assert.ok(
+      out.includes("\x1b[4m\x1b[34ma \x1b[2m"),
+      "link SGR present, code SGR nested inside",
+    );
+    assert.ok(out.includes("code"), "code text survives inside link label");
+    assert.ok(!out.includes("](https://example.com)"), "url markup consumed");
+  });
+
   it("base renderMarkdown still renders a plain js fence as a code block", () => {
     const out = renderMarkdown("```js\nconst x=1;\n```");
     assert.ok(out.includes("╭"), "code-block top border present");
