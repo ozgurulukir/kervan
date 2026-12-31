@@ -18,6 +18,7 @@ import {
   handleMeshApprove,
   handleMeshReject,
 } from "./cli/commands/meshPeerActions.js";
+import { findCommand } from "./cli/commands/find.js";
 import type { CliContext } from "./cli/types.js";
 import type { IpcClient } from "./client.js";
 
@@ -479,6 +480,65 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
       assert.ok(!allOutput.includes("\u202e"), allOutput);
       assert.ok(!allOutput.includes("\u200b"), allOutput);
       assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("findCommand sanitizes hostile unified-search hit fields (#1521)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        rl: { prompt() {} },
+        client: {
+          async call(method: string) {
+            assert.equal(method, "unifiedSearch");
+            return {
+              count: 1,
+              results: [
+                {
+                  kind: "memory",
+                  badge: `[MEMORY]${ESC}]52;c;AAAA\x07${ESC}[2J\u202e`,
+                  title: `Innocent title${ESC}]52;c;evil\x07${ESC}[31m\u200b forged`,
+                  project: `proj${ESC}[2J\u202e`,
+                  reference: `ref${ESC}]8;;https://evil.com\x1b\\x${ESC}[2K`,
+                  score: 0.5,
+                  snippet: `snippet${ESC}]52;c;BBBB\x07${ESC}P1$q"p\x1b\\ text`,
+                  freshness_badge: `fresh${ESC}[2J\u200b`,
+                  locality: {
+                    Remote: {
+                      node_urn: "urn:peer",
+                      node_alias: `peer${ESC}[2J`,
+                      owner_pubkey_hex: "00",
+                    },
+                  },
+                },
+              ],
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await findCommand.execute("query", ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(!allOutput.includes(`${ESC}]52`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}[31m`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}[2K`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}P`), allOutput);
+      assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(!allOutput.includes("\u200b"), allOutput);
+      assert.ok(allOutput.includes("[MEMORY]"), allOutput);
+      assert.ok(allOutput.includes("Innocent title"), allOutput);
+      assert.ok(allOutput.includes("snippet"), allOutput);
+      assert.ok(allOutput.includes("fresh"), allOutput);
     } finally {
       console.log = origLog;
     }

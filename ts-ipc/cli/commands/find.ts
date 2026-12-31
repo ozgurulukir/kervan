@@ -11,7 +11,11 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
-import { sanitizeAlias, sanitizeTerminalText } from "../../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../../sanitize.js";
 
 export const findCommand: CliCommand = {
   name: "/find",
@@ -119,7 +123,7 @@ export const findCommand: CliCommand = {
                   : FG_YELLOW;
 
           const freshPart = hit.freshness_badge
-            ? ` ${hit.freshness_badge}`
+            ? ` ${sanitizeDetail(sanitizeTerminalText(hit.freshness_badge))}`
             : "";
           let localityBadge = "";
           if (
@@ -135,14 +139,22 @@ export const findCommand: CliCommand = {
             localityBadge = ` ${FG_ORANGE}[Node: ${sanitizeAlias(sanitizeTerminalText(remote.node_alias))}]${RESET}`;
           }
 
-          console.log(
-            `  ${badgeColor}${BOLD}${hit.badge}${RESET} ${FG_WHITE}${BOLD}${hit.title}${RESET}${localityBadge}${freshPart} ${DIM}(Score: ${hit.score.toFixed(2)})${RESET}`,
+          const safeBadge = sanitizeDetail(sanitizeTerminalText(hit.badge));
+          const safeTitle = sanitizeDetail(sanitizeTerminalText(hit.title));
+          const safeProject = sanitizeDetail(sanitizeTerminalText(hit.project));
+          const safeReference = sanitizeDetail(
+            sanitizeTerminalText(hit.reference),
           );
           console.log(
-            `  ${DIM}Project:${RESET} ${hit.project}  ${DIM}Ref:${RESET} ${FG_GRAY}${hit.reference}${RESET}`,
+            `  ${badgeColor}${BOLD}${safeBadge}${RESET} ${FG_WHITE}${BOLD}${safeTitle}${RESET}${localityBadge}${freshPart} ${DIM}(Score: ${hit.score.toFixed(2)})${RESET}`,
+          );
+          console.log(
+            `  ${DIM}Project:${RESET} ${safeProject}  ${DIM}Ref:${RESET} ${FG_GRAY}${safeReference}${RESET}`,
           );
           if (hit.snippet) {
-            console.log(`  ${DIM}> ${hit.snippet}${RESET}`);
+            console.log(
+              `  ${DIM}> ${sanitizeDetail(sanitizeTerminalText(hit.snippet))}${RESET}`,
+            );
           }
           console.log();
         }
