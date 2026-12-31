@@ -10,6 +10,7 @@ import {
   type PermissionRequestEvent,
 } from "./cli/streamView.js";
 import { attachPasteHandler } from "./cli/pasteInput.js";
+import { InputQueue } from "./cli/inputQueue.js";
 import { runVoiceInput } from "./cli/voiceCommand.js";
 import {
   ESC,
@@ -541,6 +542,10 @@ async function main() {
     terminal: true,
   });
 
+  // REPL input queue (declared before SIGINT so the abort branch can
+  // discard queued inputs — #1510).
+  const inputQueue = new InputQueue();
+
   // Ctrl+C handling: abort current task if busy, otherwise show hint
   let ctrlCCount = 0;
   // Track whether we are inside handleLine to allow SIGINT to break out
@@ -556,7 +561,16 @@ async function main() {
       control.request("abort").catch(() => {});
       // Reset state immediately — don't wait for daemon's result event
       streamView.resetTurnState();
-      processingInput = false;
+      // #1510: drop inputs queued behind the aborted turn. Leaving them
+      // would let the aborted turn's drain loop (or a fresh submission)
+      // run them out of order; the generation bump also stops that
+      // stale loop from clearing a post-abort input's processing flag.
+      const discarded = inputQueue.discardQueued();
+      if (discarded > 0) {
+        console.log(
+          `${DIM}Discarded ${discarded} queued input(s) from the aborted turn.${RESET}`,
+        );
+      }
       ctrlCCount = 0;
       rl.prompt();
     } else {
@@ -577,27 +591,12 @@ async function main() {
 
   rl.prompt();
 
-  let processingInput = false;
-  const inputQueue: string[] = [];
-
   async function handleInput(input: string) {
-    if (processingInput) {
-      inputQueue.push(input);
+    await inputQueue.submit(input, handleLine, (queued) =>
       console.log(
-        `\n${FG_YELLOW}⏳ Queued (turn in flight):${RESET} ${input.slice(0, 60)}${input.length > 60 ? "…" : ""}`,
-      );
-      return;
-    }
-    processingInput = true;
-    try {
-      await handleLine(input);
-      while (inputQueue.length > 0) {
-        const next = inputQueue.shift()!;
-        await handleLine(next);
-      }
-    } finally {
-      processingInput = false;
-    }
+        `\n${FG_YELLOW}⏳ Queued (turn in flight):${RESET} ${queued.slice(0, 60)}${queued.length > 60 ? "…" : ""}`,
+      ),
+    );
   }
 
   // Paste detection: accumulate lines arriving within 50ms into a single
