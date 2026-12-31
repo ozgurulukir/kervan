@@ -399,4 +399,32 @@ describe("telemetry CLI formatting and helpers", () => {
     // sanitizes to empty and the third has no origin at all.
     assert.equal(events.match(/origin=/g)?.length ?? 0, 1);
   });
+
+  it("sanitizes hostile most_used_tool in telemetry stats", () => {
+    const rawStats = formatTelemetryStats({
+      ...baseStats,
+      most_used_tool: "Bash\u001b]52;c;ZXQEVIL\u0007",
+    });
+    assert.ok(!rawStats.includes("ZXQEVIL"));
+    assert.ok(!rawStats.includes("\u001b]52"));
+    assert.match(stripVTControlCharacters(rawStats), /Top Tool:\s+Bash/);
+
+    const csiStats = formatTelemetryStats({
+      ...baseStats,
+      most_used_tool: "Ba\u001b[999msh",
+    });
+    assert.ok(!csiStats.includes("[999m"));
+    assert.match(stripVTControlCharacters(csiStats), /Top Tool:\s+Bash/);
+
+    // A tool name that is only escape sequences sanitizes to empty: the
+    // Top Tool line is omitted, not rendered blank.
+    for (const hostile of ["\u001b[999m", "\u001b]52;c;ZXQEVIL\u0007"]) {
+      const emptyStats = formatTelemetryStats({
+        ...baseStats,
+        most_used_tool: hostile,
+      });
+      assert.ok(!emptyStats.includes("ZXQEVIL"));
+      assert.ok(!emptyStats.includes("Top Tool:"));
+    }
+  });
 });

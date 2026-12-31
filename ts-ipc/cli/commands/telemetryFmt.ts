@@ -158,8 +158,14 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
     `  ${FG_WHITE}Avg Response:${RESET}   ${result.avg_response_time_ms.toFixed(0)}ms`,
     formatTtft(result),
   ];
-  if (result.most_used_tool) {
-    lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
+  // A most_used_tool that is only escape sequences sanitizes to empty;
+  // omit the line rather than rendering a blank "Top Tool:" (mirrors the
+  // origin tag handling in formatEventLine).
+  const topTool = result.most_used_tool
+    ? sanitizeTerminalText(result.most_used_tool)
+    : "";
+  if (topTool.trim()) {
+    lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${topTool}`);
   }
   lines.push(...formatPromiseNudges(result));
   lines.push(...formatTurnsByOrigin(result));
