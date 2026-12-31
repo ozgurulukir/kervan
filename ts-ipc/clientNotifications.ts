@@ -37,11 +37,24 @@ export class NotificationDispatch {
 
   async flush(method?: string): Promise<void> {
     if (method !== undefined) {
-      await (this.queues.get(method) ?? Promise.resolve());
-      return;
+      // Drain until the queue is empty, not just until the tail captured at
+      // call time settles: a frame dispatched WHILE this flush awaits chains
+      // behind that snapshot, and a verdict read right after flush() would
+      // miss it (#1511). A tail deletes itself the moment it settles
+      // (#1191), so an absent entry means the queue has drained.
+      for (;;) {
+        const tail = this.queues.get(method);
+        if (!tail) return;
+        await tail;
+      }
     }
-    // Snapshot: a tail deletes itself the moment it settles (#1191).
-    await Promise.all([...this.queues.values()]);
+    // Same drain for every method: re-snapshot until no tails remain, since
+    // a settled tail deletes itself and any chained successor must settle too.
+    for (;;) {
+      const tails = [...this.queues.values()];
+      if (tails.length === 0) return;
+      await Promise.all(tails);
+    }
   }
 
   dispatch(method: string, params: unknown): void {
