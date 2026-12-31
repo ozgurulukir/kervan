@@ -546,6 +546,31 @@ describe("SmartUI text degradation (#889)", () => {
       assert.doesNotMatch(out, /\{\s*"/);
     });
 
+    it("does not leak raw JSON from an incomplete final opener line (#1527)", () => {
+      const out = replaceSmartuiFences(
+        'before\n```smartui {"type":"text","text":"SECRET"}',
+      );
+      assert.equal(out, `before\n${FALLBACK}`);
+      assert.doesNotMatch(out, /SECRET/);
+      assert.doesNotMatch(out, /\{/);
+      const tabbed = replaceSmartuiFences(
+        '```smartui\t\t{"type":"text","text":"SECRET"}',
+      );
+      assert.equal(tabbed, FALLBACK);
+    });
+
+    it("degrades an incomplete opener line via the stream filter flush (#1527)", () => {
+      const out: string[] = [];
+      const filter = createSmartuiStreamFilter((t) => out.push(t));
+      filter.push('before\n```smartui {"type":"text","text":"SECRET"}');
+      filter.flush();
+      const joined = out.join("");
+      assert.ok(joined.includes("before"), `prose kept: ${joined}`);
+      assert.ok(joined.includes(FALLBACK), `fallback emitted: ${joined}`);
+      assert.doesNotMatch(joined, /SECRET/);
+      assert.doesNotMatch(joined, /\{\s*"/);
+    });
+
     it("converts a fence with an info-string suffix (#889 review)", () => {
       // The web renderer takes the first whitespace-delimited token as the
       // language, so `smartui status` renders rich THERE; every other surface
