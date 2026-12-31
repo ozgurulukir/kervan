@@ -91,9 +91,15 @@ export function formatToolResult(
     const oldLines = oldStr.split("\n");
     const newLines = newStr.split("\n");
     const maxLines = Math.max(oldLines.length, newLines.length);
-    const halfWidth = Math.min(
-      55,
-      Math.floor((process.stdout.columns || 120) / 2) - 3,
+    const columns = process.stdout.columns;
+    const halfWidth = Math.max(
+      1,
+      Math.min(
+        55,
+        Math.floor(
+          (typeof columns === "number" && columns > 0 ? columns : 120) / 2,
+        ) - 3,
+      ),
     );
     const showLines = Math.min(maxLines, 20);
 
