@@ -1672,7 +1672,11 @@ impl TeamExecutor {
                 // declared outputs arrive via the CAS return leg, so the
                 // check applies to local execution paths only (a remote
                 // worktree return materializes into `worktree_path` first).
-                let is_remote_sandbox = agent.metadata.contains_key("remote_sandbox");
+                // Value-keyed, not presence-keyed: only the producer's
+                // `empty_ephemeral` marker exempts validation — a stale or
+                // forged "false" must not skip the gate.
+                let is_remote_sandbox = agent.metadata.get("remote_sandbox").map(String::as_str)
+                    == Some("empty_ephemeral");
                 if !is_remote_sandbox {
                     let problems = agent.validate_declared_outputs(effective_artifact_cwd);
                     if !problems.is_empty() {
@@ -4506,6 +4510,59 @@ mod tests {
             .await;
         assert!(!ok3);
         assert_eq!(agent3.status, SubAgentStatus::Failed);
+
+        // An empty declared output also fails end-to-end (#1545).
+        std::fs::write(cwd.join("out/report.md"), "").unwrap();
+        let mut agent4 =
+            SubAgent::new("reporter", "Task").with_expects(vec!["out/report.md".to_string()]);
+        let result4 =
+            crate::engine::team::policy::AgentResult::success("reporter", "all done".to_string());
+        let (ok4, _, _, _) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent4, Ok(result4), None, false)
+            .await;
+        assert!(!ok4);
+        assert_eq!(agent4.status, SubAgentStatus::Failed);
+        let err4 = agent4.error.as_deref().unwrap_or_default();
+        assert!(err4.contains("empty"), "empty output named: {err4}");
+    }
+
+    #[tokio::test]
+    async fn apply_agent_outcome_remote_sandbox_forged_value_does_not_exempt_validation() {
+        // #1545: only the producer's `empty_ephemeral` marker exempts a
+        // remote run from output validation; a presence-only/forged value
+        // (e.g. "false") must still be validated and fail on missing output.
+        let executor = make_executor();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let mut agent = SubAgent::new("r1", "Task").with_expects(vec!["out/report.md".to_string()]);
+        let mut result =
+            crate::engine::team::policy::AgentResult::success("r1", "done".to_string());
+        result
+            .metadata
+            .insert("remote_sandbox".to_string(), serde_json::json!("false"));
+        let (ok, _, _, _) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent, Ok(result), None, false)
+            .await;
+        assert!(
+            !ok,
+            "forged remote_sandbox value must not exempt validation"
+        );
+        assert_eq!(agent.status, SubAgentStatus::Failed);
+
+        // The genuine producer value still exempts (files live on the peer).
+        let mut agent2 =
+            SubAgent::new("r2", "Task").with_expects(vec!["out/report.md".to_string()]);
+        let mut result2 =
+            crate::engine::team::policy::AgentResult::success("r2", "done".to_string());
+        result2.metadata.insert(
+            "remote_sandbox".to_string(),
+            serde_json::json!("empty_ephemeral"),
+        );
+        let (ok2, _, _, _) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent2, Ok(result2), None, false)
+            .await;
+        assert!(ok2, "empty_ephemeral remote sandbox exempts validation");
+        assert_eq!(agent2.status, SubAgentStatus::Completed);
     }
 
     #[test]

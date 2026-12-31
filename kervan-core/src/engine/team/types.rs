@@ -281,11 +281,27 @@ impl SubAgent {
         for p in &self.expects {
             push(p);
         }
-        if let Some(p) = &self.output_file {
-            push(p);
-        } else if let Some(p) = self.metadata.get("output_file") {
-            push(p);
-        } else if let Some(p) = self.metadata.get("artifact_path") {
+        // Blank-after-trim falls through to the next source, matching
+        // maybe_persist_agent_artifact (deliverables.rs): a blank
+        // `output_file` must not suppress the metadata fallback.
+        let fallback = self
+            .output_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .or_else(|| {
+                self.metadata
+                    .get("output_file")
+                    .map(|s| s.trim())
+                    .filter(|p| !p.is_empty())
+            })
+            .or_else(|| {
+                self.metadata
+                    .get("artifact_path")
+                    .map(|s| s.trim())
+                    .filter(|p| !p.is_empty())
+            });
+        if let Some(p) = fallback {
             push(p);
         }
         out
@@ -361,16 +377,23 @@ pub fn declared_output_problems(declared: &[String], base_dir: &std::path::Path)
         match std::fs::metadata(&normalized) {
             Ok(md) if md.is_file() && md.len() > 0 => {
                 // A symlinked parent (or the file itself) must not smuggle
-                // an outside path past the lexical check above.
-                if let (Ok(canon), Ok(base_canon)) = (
+                // an outside path past the lexical check above. Fail closed:
+                // a canonicalize error (file swapped/unlinked in the
+                // metadata→canonicalize window) must never count as satisfied.
+                match (
                     std::fs::canonicalize(&normalized),
                     std::fs::canonicalize(base_dir),
                 ) {
-                    if !canon.starts_with(&base_canon) {
-                        problems.push(format!(
-                            "declared output '{rel}' escapes the work directory"
-                        ));
+                    (Ok(canon), Ok(base_canon)) => {
+                        if !canon.starts_with(&base_canon) {
+                            problems.push(format!(
+                                "declared output '{rel}' escapes the work directory"
+                            ));
+                        }
                     }
+                    _ => problems.push(format!(
+                        "declared output '{rel}' could not be verified inside the work directory"
+                    )),
                 }
             }
             Ok(md) if md.is_file() => {
@@ -1238,11 +1261,60 @@ mod tests {
         assert!(agent.validate_declared_outputs(dir.path()).is_empty());
 
         // A `..` escape never counts even when the outside file exists.
+        // Hermetic: the outside file lives in its own tempdir sibling of
+        // `dir`, never a fixed name in the shared parent of the tempdir.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), "x").unwrap();
         let esc = SubAgent::new("e", "p").with_expects(vec!["../outside.txt".to_string()]);
-        std::fs::write(dir.path().parent().unwrap().join("outside.txt"), "x").unwrap();
         let problems = esc.validate_declared_outputs(dir.path());
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("escapes"), "{problems:?}");
+
+        // Absolute path inside the base counts; absolute outside does not.
+        let abs_inside = SubAgent::new("a", "p").with_expects(vec![dir
+            .path()
+            .join("out/a.md")
+            .to_string_lossy()
+            .into_owned()]);
+        assert!(abs_inside.validate_declared_outputs(dir.path()).is_empty());
+        let abs_outside = SubAgent::new("a", "p").with_expects(vec![outside
+            .path()
+            .join("outside.txt")
+            .to_string_lossy()
+            .into_owned()]);
+        let problems = abs_outside.validate_declared_outputs(dir.path());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("escapes"), "{problems:?}");
+
+        // A directory never satisfies a declared output.
+        let dir_agent = SubAgent::new("d", "p").with_expects(vec!["out".to_string()]);
+        let problems = dir_agent.validate_declared_outputs(dir.path());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("not a regular file"), "{problems:?}");
+
+        // Symlink escape: a declared path whose canonical target leaves the
+        // base must not count, even though the lexical path is inside.
+        #[cfg(unix)]
+        {
+            let link_agent = SubAgent::new("l", "p").with_expects(vec!["out/link.md".to_string()]);
+            std::os::unix::fs::symlink(
+                outside.path().join("outside.txt"),
+                dir.path().join("out/link.md"),
+            )
+            .unwrap();
+            let problems = link_agent.validate_declared_outputs(dir.path());
+            assert_eq!(problems.len(), 1, "symlink escape: {problems:?}");
+            assert!(problems[0].contains("escapes"), "{problems:?}");
+        }
+
+        // Blank `output_file` falls through to the metadata fallback,
+        // mirroring maybe_persist_agent_artifact (deliverables.rs).
+        let mut blank = SubAgent::new("b", "p").with_output_file(" ");
+        blank
+            .metadata
+            .insert("output_file".to_string(), "out/a.md".to_string());
+        assert_eq!(blank.declared_outputs(), vec!["out/a.md"]);
+        assert!(blank.validate_declared_outputs(dir.path()).is_empty());
 
         // No declared outputs -> no validation problems.
         let bare = SubAgent::new("bare", "p");
