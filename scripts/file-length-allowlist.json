@@ -716,8 +716,8 @@
     "reason": "strict positive-int parsing for /history (#1315) and extractBotMention helper (#1316)"
   },
   "ts-ipc/gateway/turnRunner.ts": {
-    "max": 311,
-    "reason": "watchdog/probe timeout sanitization (#1072)"
+    "max": 327,
+    "reason": "per-turn in-flight probe state prevents overlapping watchdog probes from resetting activity flags and falsely settling a live turn (#1532)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 311,
