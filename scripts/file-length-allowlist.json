@@ -699,6 +699,10 @@
     "max": 304,
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
+  "ts-ipc/cli/oneShot.ts": {
+    "max": 355,
+    "reason": "one-shot turn driver with inline stdin deadlines and per-turn duplicate guard (#1544)"
+  },
   "ts-ipc/client.ts": {
     "max": 494,
     "reason": "finite connect lifecycle with supersede/timeout/disconnect dedupe and chunked NDJSON reassembly (#1190 #1191)"
