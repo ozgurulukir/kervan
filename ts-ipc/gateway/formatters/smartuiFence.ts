@@ -42,7 +42,15 @@ export function scanSmartuiFences(
       continue;
     }
     const nl = text.indexOf("\n", after);
-    if (nl === -1) break;
+    if (nl === -1) {
+      // No newline remains, so this opener line is the final line. When only
+      // horizontal filler follows the token there is no info string to leak
+      // and the text passes through (the manyTabs case); any other trailing
+      // content is an incomplete opener whose info string must not print raw,
+      // so it takes the unclosed-fence fallback (#1527).
+      if (isHorizontalSpace(text, after, text.length)) break;
+      return out + text.slice(cursor, open) + fallback;
+    }
     if (ch === "\r" && nl !== after + 1) {
       searchFrom = after;
       continue;
