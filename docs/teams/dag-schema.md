@@ -44,10 +44,13 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "tools": ["Read"],
       "allowed_tools": ["Read"],
       "max_turns": 5,
+      "expects": ["out/review.md"],
       "dependencies": ["linter", "test-runner"]
     }
   ]
 }
 ```
+
+Per-agent optional fields include `output_file` (single deliverable path persisted automatically) and `expects` (paths that must exist as non-empty files when the agent finishes, or the agent — and its DAG node — fails). See [Per-Agent Policy & Artifact Deliverables](agent-policies.md) for the validation rules.
 
 Previous: [Gateway Slash Commands (/team)](slash-commands.md) | [Index](./README.md) | Next: [Per-Agent Policy & Artifact Deliverables](agent-policies.md)

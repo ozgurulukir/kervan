@@ -95,6 +95,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `role` (string, optional): Descriptive human-readable role (e.g. `"Security Auditor"`).
 - `prompt` (string, required): Specific instructions and goals for this agent.
 - `output_file` (string, optional): Target file path for deliverable (e.g. `"docs/history/AUDIT_REPORT.html"`). Persisted atomically and registered in the asset catalog with W3C PROV lineage; a path the agent already authored itself is never overwritten (the harvest skips it with an `ArtifactConflict` warning).
+- `expects` (array of relative paths, optional): Files the agent must produce for its run to count as succeeded. Every declared path (this list plus `output_file` when set) must exist as a non-empty file under the agent's execution directory when it finishes; a missing or empty declared output fails the agent (and its DAG node) instead of reporting success with no output. Use it whenever a downstream node or an operator consumes the file from disk.
 - `dependencies` (array of strings, optional): Upstream agent `id`s that must complete before this agent runs.
 - `allowed_tools` (array of strings, optional): Tool whitelist for least-privilege scoping (e.g. `["FileReadTool", "GrepTool"]`).
 - `max_turns` (integer, optional): Per-agent turn limit (overrides top-level default).

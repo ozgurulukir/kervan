@@ -1664,6 +1664,36 @@ impl TeamExecutor {
                     &self.kit.memory_store,
                 )
                 .await;
+                // #1545: a successful exit with no declared output is a
+                // failure, not a success — validate before the worktree
+                // commit so a missing output never lands as a completed
+                // task. Remote agents run in a peer sandbox whose files
+                // are not materialized at `effective_artifact_cwd`; their
+                // declared outputs arrive via the CAS return leg, so the
+                // check applies to local execution paths only (a remote
+                // worktree return materializes into `worktree_path` first).
+                let is_remote_sandbox = agent.metadata.contains_key("remote_sandbox");
+                if !is_remote_sandbox {
+                    let problems = agent.validate_declared_outputs(effective_artifact_cwd);
+                    if !problems.is_empty() {
+                        let err_msg = format!(
+                            "Agent '{}' reported success but its declared outputs are missing or empty: {}. To fix, produce the declared files or remove them from 'expects'/'output_file'.",
+                            agent.id,
+                            problems.join("; ")
+                        );
+                        deliverables::maybe_record_agent_failure_incident(
+                            agent,
+                            &err_msg,
+                            &self.kit.catalog,
+                            &self.kit.memory_store,
+                        )
+                        .await;
+                        agent.tokens_used = agent.tokens_used.max(tokens);
+                        agent.cost_usd = agent.cost_usd.max(result.cost_usd);
+                        agent.fail(err_msg);
+                        return (false, tokens, result.duration_ms, None);
+                    }
+                }
                 if commit_worktree {
                     if let Some(ref wt_dir) = agent_wt_dir {
                         let commit_msg = format!("feat(team): task {} completed", agent.id);
@@ -4422,6 +4452,74 @@ mod tests {
         // Partial spend of cancelled agents is included in team totals.
         assert_eq!(result.team.total_tokens, 52);
         assert!((result.team.total_cost_usd - 0.35).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn apply_agent_outcome_fails_when_declared_output_missing() {
+        // #1545: a successful result that produced none of its declared
+        // outputs must fail the agent, not complete it.
+        let executor = make_executor();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let mut agent =
+            SubAgent::new("reporter", "Task").with_expects(vec!["out/report.md".to_string()]);
+        let result =
+            crate::engine::team::policy::AgentResult::success("reporter", "all done".to_string())
+                .with_usage(crate::engine::team::policy::AgentUsage::new(10, 5))
+                .with_cost(0.1);
+        let (ok, tokens, _, text) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent, Ok(result), None, false)
+            .await;
+        assert!(!ok);
+        assert!(text.is_none());
+        assert_eq!(tokens, 15);
+        assert_eq!(agent.status, SubAgentStatus::Failed);
+        let err = agent.error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("out/report.md"),
+            "names the missing output: {err}"
+        );
+        assert_eq!(
+            agent.tokens_used, 15,
+            "spend survives the validation failure"
+        );
+
+        // Producing the declared file flips the same outcome to success.
+        std::fs::create_dir_all(cwd.join("out")).unwrap();
+        std::fs::write(cwd.join("out/report.md"), "# report").unwrap();
+        let mut agent2 =
+            SubAgent::new("reporter", "Task").with_expects(vec!["out/report.md".to_string()]);
+        let result2 =
+            crate::engine::team::policy::AgentResult::success("reporter", "all done".to_string());
+        let (ok2, _, _, _) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent2, Ok(result2), None, false)
+            .await;
+        assert!(ok2);
+        assert_eq!(agent2.status, SubAgentStatus::Completed);
+
+        // output_file alone is also a declared output (#1545 anchor:
+        // maybe_persist_agent_artifact silently returning left Completed).
+        let mut agent3 = SubAgent::new("doc", "Task").with_output_file("docs/report.md");
+        let result3 = crate::engine::team::policy::AgentResult::success("doc", "".to_string());
+        let (ok3, _, _, _) = executor
+            .apply_agent_outcome(&cwd, "team-expects", &mut agent3, Ok(result3), None, false)
+            .await;
+        assert!(!ok3);
+        assert_eq!(agent3.status, SubAgentStatus::Failed);
+    }
+
+    #[test]
+    fn dag_json_expects_field_deserializes() {
+        // #1545: `expects: [files]` per agent in DAG JSON.
+        let team: AgentTeam = serde_json::from_str(
+            r#"{"id":"t","task":"x","created_at":"2026-01-01T00:00:00Z","agents":[{"id":"a","name":"a","prompt":"p","expects":["out/a.md","out/b.md"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(team.agents[0].expects, vec!["out/a.md", "out/b.md"]);
+        assert_eq!(
+            team.agents[0].declared_outputs(),
+            vec!["out/a.md", "out/b.md"]
+        );
     }
 
     #[tokio::test]

@@ -112,6 +112,15 @@ impl TeamExecutor {
                     } else {
                         (false, 0, 0, None)
                     };
+                // #1545: output validation can fail an otherwise-successful
+                // result inside apply, where the precompute above saw no
+                // failure — surface the agent's recorded error so the DAG
+                // node fails with the real reason.
+                let failure_reason = if failure_reason.is_none() && !success {
+                    team.get_agent(agent_id).and_then(|a| a.error.clone())
+                } else {
+                    failure_reason
+                };
                 AbsorbOutcome {
                     success,
                     tokens,

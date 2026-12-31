@@ -185,6 +185,15 @@ pub struct SubAgent {
     /// ignore the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deliverables: Vec<String>,
+
+    /// Files the agent must produce for its run to count as succeeded
+    /// (`expects: [files]` in DAG JSON, #1545). After the agent finishes,
+    /// every declared path — plus `output_file` when set — must exist as a
+    /// non-empty file under the execution directory; a missing or empty
+    /// declared output fails the agent instead of reporting success with
+    /// no output. Empty (unset = no validation beyond that).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expects: Vec<String>,
 }
 
 impl SubAgent {
@@ -211,6 +220,7 @@ impl SubAgent {
             required_capabilities: Vec::new(),
             fallback_local: false,
             deliverables: Vec::new(),
+            expects: Vec::new(),
         }
     }
 
@@ -248,6 +258,47 @@ impl SubAgent {
     pub fn with_output_file(mut self, path: impl Into<String>) -> Self {
         self.output_file = Some(path.into());
         self
+    }
+
+    /// Declare files this agent must produce (#1545). A successful run
+    /// whose declared files are missing or empty fails the agent.
+    pub fn with_expects(mut self, files: Vec<String>) -> Self {
+        self.expects = files;
+        self
+    }
+
+    /// Declared outputs that must exist (non-empty regular files) when the
+    /// agent finishes: the `expects` list plus `output_file` when set.
+    /// Blank entries are dropped and duplicates removed, order preserved.
+    pub fn declared_outputs(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |p: &str| {
+            let p = p.trim();
+            if !p.is_empty() && !out.iter().any(|e| e == p) {
+                out.push(p.to_string());
+            }
+        };
+        for p in &self.expects {
+            push(p);
+        }
+        if let Some(p) = &self.output_file {
+            push(p);
+        } else if let Some(p) = self.metadata.get("output_file") {
+            push(p);
+        } else if let Some(p) = self.metadata.get("artifact_path") {
+            push(p);
+        }
+        out
+    }
+
+    /// Validate declared outputs against `base_dir` (the agent's execution
+    /// directory). Returns the list of problems — one per missing, empty,
+    /// non-file, or escaping declared path — empty when every declared
+    /// output exists as a non-empty regular file. Declared paths are
+    /// resolved lexically inside `base_dir`; `..`, absolute paths outside
+    /// the base, and symlinked parents escaping it never count (#1545).
+    pub fn validate_declared_outputs(&self, base_dir: &std::path::Path) -> Vec<String> {
+        declared_output_problems(&self.declared_outputs(), base_dir)
     }
 
     /// Add a dependency for DAG execution.
@@ -289,6 +340,71 @@ impl SubAgent {
                 .iter()
                 .all(|dep| completed.contains(dep.as_str()))
     }
+}
+
+/// Check each declared output path exists as a non-empty regular file under
+/// `base_dir`; return one problem string per offending path (#1545).
+pub fn declared_output_problems(declared: &[String], base_dir: &std::path::Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for rel in declared {
+        let candidate = base_dir.join(rel);
+        // Lexical containment: reject absolute escapes and `..` climbs
+        // without touching the filesystem.
+        let normalized = normalize_lexical(&candidate);
+        let base_norm = normalize_lexical(base_dir);
+        if !normalized.starts_with(&base_norm) {
+            problems.push(format!(
+                "declared output '{rel}' escapes the work directory"
+            ));
+            continue;
+        }
+        match std::fs::metadata(&normalized) {
+            Ok(md) if md.is_file() && md.len() > 0 => {
+                // A symlinked parent (or the file itself) must not smuggle
+                // an outside path past the lexical check above.
+                if let (Ok(canon), Ok(base_canon)) = (
+                    std::fs::canonicalize(&normalized),
+                    std::fs::canonicalize(base_dir),
+                ) {
+                    if !canon.starts_with(&base_canon) {
+                        problems.push(format!(
+                            "declared output '{rel}' escapes the work directory"
+                        ));
+                    }
+                }
+            }
+            Ok(md) if md.is_file() => {
+                problems.push(format!("declared output '{rel}' is empty"));
+            }
+            Ok(_) => {
+                problems.push(format!("declared output '{rel}' is not a regular file"));
+            }
+            Err(_) => {
+                problems.push(format!("declared output '{rel}' was not produced"));
+            }
+        }
+    }
+    problems
+}
+
+/// Lexically normalize a path: resolve `.`/`..` components without I/O.
+/// `..` at the root is dropped (POSIX absolute semantics); relative paths
+/// keep leading `..` so the containment check still fails closed.
+fn normalize_lexical(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !path.is_absolute() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Budget configuration for a team.
@@ -1091,6 +1207,60 @@ mod tests {
             Some("keep-me")
         );
         assert_eq!(agent.prompt, "Do work");
+    }
+
+    #[test]
+    fn expects_declared_outputs_and_validation() {
+        // #1545: expects + output_file are the declared outputs; blank and
+        // duplicate entries collapse.
+        let agent = SubAgent::new("a", "p")
+            .with_expects(vec![
+                " out/a.md ".to_string(),
+                "out/b.md".to_string(),
+                " ".to_string(),
+            ])
+            .with_output_file("out/a.md");
+        assert_eq!(agent.declared_outputs(), vec!["out/a.md", "out/b.md"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/a.md"), "report").unwrap();
+        let problems = agent.validate_declared_outputs(dir.path());
+        assert_eq!(problems.len(), 1, "missing b.md: {problems:?}");
+        assert!(problems[0].contains("out/b.md"), "{problems:?}");
+
+        std::fs::write(dir.path().join("out/b.md"), "").unwrap();
+        let problems = agent.validate_declared_outputs(dir.path());
+        assert_eq!(problems.len(), 1, "empty b.md: {problems:?}");
+        assert!(problems[0].contains("empty"), "{problems:?}");
+
+        std::fs::write(dir.path().join("out/b.md"), "x").unwrap();
+        assert!(agent.validate_declared_outputs(dir.path()).is_empty());
+
+        // A `..` escape never counts even when the outside file exists.
+        let esc = SubAgent::new("e", "p").with_expects(vec!["../outside.txt".to_string()]);
+        std::fs::write(dir.path().parent().unwrap().join("outside.txt"), "x").unwrap();
+        let problems = esc.validate_declared_outputs(dir.path());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("escapes"), "{problems:?}");
+
+        // No declared outputs -> no validation problems.
+        let bare = SubAgent::new("bare", "p");
+        assert!(bare.validate_declared_outputs(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn expects_round_trips_through_serde() {
+        let agent = SubAgent::new("a", "p").with_expects(vec!["out/a.md".to_string()]);
+        let json = serde_json::to_string(&agent).unwrap();
+        assert!(json.contains("\"expects\":[\"out/a.md\"]"), "{json}");
+        let back: SubAgent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.expects, vec!["out/a.md"]);
+
+        // Old DAG JSON without the field still parses (default empty).
+        let old: SubAgent = serde_json::from_str(r#"{"id":"a","name":"a","prompt":"p"}"#).unwrap();
+        assert!(old.expects.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("expects"));
     }
 
     #[test]
