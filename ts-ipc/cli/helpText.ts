@@ -58,13 +58,15 @@ export function printHelp(): void {
   );
   console.log(`      --json          Output result in structured JSON format`);
   console.log(
-    `      --resume <id>   One-shot: resume session <id> instead of a fresh one`,
+    `      --resume <id>   Resume session <id> instead of a fresh one`,
+  );
+  console.log(`      --session <id>  Run in session <id> (alias of --resume)`);
+  console.log(`      --new-session   Start a fresh session (one-shot default)`);
+  console.log(
+    `                      --resume wins over --session and --new-session.`,
   );
   console.log(
-    `      --session <id>  One-shot: run in session <id> (alias of --resume)`,
-  );
-  console.log(
-    `      --new-session   One-shot: start a fresh session (the default)`,
+    `                      Interactive: --resume/--session are honoured too; without a flag the REPL uses "default".`,
   );
   console.log(
     `      --sandbox <mod> Sandbox isolation mode: bwrap | docker | none`,

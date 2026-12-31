@@ -213,6 +213,10 @@ async function main() {
   // spelling of the default. Interactive runs keep "default".
   let resumeSession: string | undefined;
   let explicitSession: string | undefined;
+  // `--resume`/`--session` given without a value (end of argv, or followed
+  // by another flag) must fail loudly instead of silently starting a fresh
+  // session — the user asked to resume something.
+  let sessionFlagMissingValue: string | undefined;
   const positionalArgs: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -250,6 +254,8 @@ async function main() {
         if (arg === "--resume") resumeSession = args[i + 1];
         else explicitSession = args[i + 1];
         i++;
+      } else {
+        sessionFlagMissingValue = arg;
       }
     } else if (arg.startsWith("--resume=")) {
       resumeSession = arg.slice("--resume=".length);
@@ -303,6 +309,17 @@ async function main() {
   // bytes) BEFORE dialing, so a bad --session fails with an actionable
   // message instead of a daemon JSON-RPC error. `--resume` wins over
   // `--session` when both are given; both win over `--new-session`.
+  if (sessionFlagMissingValue) {
+    const msg = `${sessionFlagMissingValue} requires a session id. To fix, pass ${sessionFlagMissingValue} <id> or drop the flag for a fresh one-shot session.`;
+    if (jsonMode) {
+      emitJsonFailure(msg, "", [], stdinTruncated);
+    } else {
+      console.error(`${FG_RED}${BOLD}Error:${RESET} ${msg}`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
   const requestedSession = resumeSession ?? explicitSession;
   const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
   if (requestedSession !== undefined && !SESSION_ID_RE.test(requestedSession)) {
@@ -355,7 +372,10 @@ async function main() {
   // the main connection's session if cwd + shared_session_id match exactly.
   // #1544: one-shot runs get a fresh per-run session id by default
   // (`oneshot-<uuid>`, wire-valid); an explicit --resume/--session names
-  // the resumed session instead. Interactive runs keep "default".
+  // the resumed session instead (--resume wins over --session and
+  // --new-session). Interactive runs keep "default" unless a session flag
+  // was given, in which case it is honoured there too (documented in
+  // --help: the flags are not one-shot-only).
   const oneShotSessionId = isOneShot
     ? (requestedSession ?? `oneshot-${randomUUID()}`)
     : (requestedSession ?? "default");

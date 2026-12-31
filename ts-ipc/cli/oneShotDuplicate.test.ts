@@ -44,6 +44,7 @@ function readCliSource(): string {
 async function runJsonTurn(
   events: unknown[],
   initParams: Record<string, unknown> = {},
+  opts: { throwAfterEvents?: boolean } = {},
 ): Promise<{ doc: any; exitCode: number }> {
   const logs: string[] = [];
   const origLog = console.log;
@@ -55,6 +56,7 @@ async function runJsonTurn(
       if (method === "submitMessage") {
         for (const e of events) handler?.(e);
         await drain;
+        if (opts.throwAfterEvents) throw new Error("RPC submit failed");
       }
       return {};
     },
@@ -168,6 +170,70 @@ describe("one-shot duplicate response (#1544)", () => {
     assert.equal(doc.response, "aggregated only");
   });
 
+  test("a later empty final turn does not resurrect the previous turn's answer", async () => {
+    const { doc } = await runJsonTurn([
+      {
+        type: "turn_start",
+        turn_id: 1,
+        parent_turn_id: null,
+        agent_label: null,
+      },
+      { type: "assistant_chunk", content: "A" },
+      { type: "result", status: "complete", text: "A" },
+      {
+        type: "turn_start",
+        turn_id: 2,
+        parent_turn_id: null,
+        agent_label: null,
+      },
+      { type: "tool_use", tool_name: "Shell", tool_use_id: "t2" },
+      { type: "result", status: "complete", text: "" },
+    ]);
+    assert.equal(doc.response, "");
+  });
+
+  test("a later textless turn with no result event reports empty, not the prior answer", async () => {
+    const { doc } = await runJsonTurn([
+      {
+        type: "turn_start",
+        turn_id: 1,
+        parent_turn_id: null,
+        agent_label: null,
+      },
+      { type: "assistant_chunk", content: "A" },
+      { type: "result", status: "complete", text: "A" },
+      {
+        type: "turn_start",
+        turn_id: 2,
+        parent_turn_id: null,
+        agent_label: null,
+      },
+      { type: "tool_use", tool_name: "Shell", tool_use_id: "t2" },
+    ]);
+    assert.equal(doc.response, "");
+  });
+
+  test("rpc error partial_response keeps already-streamed text", async () => {
+    const { doc, exitCode } = await runJsonTurn(
+      [
+        {
+          type: "turn_start",
+          turn_id: 1,
+          parent_turn_id: null,
+          agent_label: null,
+        },
+        { type: "assistant_chunk", content: "partial " },
+        { type: "assistant_chunk", content: "answer" },
+      ],
+      {},
+      { throwAfterEvents: true },
+    );
+    assert.equal(exitCode, 1);
+    assert.equal(doc.success, false);
+    assert.equal(doc.partial_response, "partial answer");
+    assert.equal(doc.response, "partial answer");
+  });
+
   test("the json document echoes the shared_session_id used", async () => {
     const { doc } = await runJsonTurn(
       [{ type: "assistant_chunk", content: "x" }],
@@ -187,6 +253,16 @@ describe("one-shot session selection (#1544)", () => {
 
   test("interactive runs keep the default session", () => {
     assert.match(code, /requestedSession \?\? "default"/);
+  });
+
+  test("a valueless --resume/--session fails instead of silently starting fresh", () => {
+    assert.match(code, /requires a session id/);
+    assert.match(code, /sessionFlagMissingValue/);
+  });
+
+  test("help states resume precedence and interactive honouring", () => {
+    assert.match(code, /--resume wins over --session and --new-session/);
+    assert.match(code, /Interactive: .*--resume\/--session are honoured/);
   });
 
   test("--resume/--session/--new-session flags are parsed", () => {

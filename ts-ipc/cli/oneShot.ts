@@ -189,8 +189,11 @@ export async function executeOneShot(
     if (params.type === "turn_start") {
       // #1544: a new LLM turn starts fresh; earlier turns' text (tool
       // preambles, promise-nudge first attempts) must not leak into the
-      // final answer.
+      // final answer. Clearing `fullResponse` too matters when this turn
+      // ends with no `result` event: the settle below must report this
+      // turn's (empty) text, not resurrect the previous turn's answer.
       turnBuffer = "";
+      fullResponse = "";
     } else if (params.type === "assistant_chunk" && params.content) {
       // Current stream vocabulary (same as the interactive REPL).
       turnBuffer += params.content;
@@ -276,12 +279,17 @@ export async function executeOneShot(
     // `result` event leave it empty while `turnBuffer` holds the streamed
     // answer — settle from the buffer so the JSON document still carries
     // the answer exactly once.
-    if (!fullResponse || !turnBuffer) {
-      // Settle from whichever side holds text: a legacy stream with no
-      // `result` event leaves `fullResponse` empty; a `result`-only turn
-      // leaves `turnBuffer` holding the answer while a stale
-      // `fullResponse` from an earlier turn must not shadow it.
-      fullResponse = turnBuffer || fullResponse;
+    if (!fullResponse) {
+      // No `result` event arrived (legacy daemon): settle from the buffer.
+      // After a `turn_start` the buffer holds only the current turn, so an
+      // empty buffer here correctly reports "" instead of an earlier turn.
+      fullResponse = turnBuffer;
+    } else if (!turnBuffer) {
+      // A `result` event with empty text cleared the buffer into
+      // fullResponse; keep the (empty) final turn authoritative: nothing
+      // streamed and nothing aggregated this turn means "" — do not fall
+      // back to any earlier text.
+      fullResponse = "";
     }
     // One-shot session id for the JSON callers (#1544): surface the
     // `shared_session_id` this run actually used (initParams echoes it)
@@ -338,9 +346,14 @@ export async function executeOneShot(
     return;
   } catch (err: any) {
     if (jsonMode) {
+      // The submitMessage RPC itself failed: no terminal `result` may have
+      // run, so `fullResponse` can still be empty while the current turn's
+      // streamed text sits in `turnBuffer`. Report what was actually
+      // streamed this turn (kept "turnBuffer || fullResponse" for
+      // back-compat with a completed result before the throw).
       emitJsonFailure(
         err?.message || String(err),
-        fullResponse,
+        turnBuffer || fullResponse,
         toolsUsed,
         stdinTruncated,
       );
