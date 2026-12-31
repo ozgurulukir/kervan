@@ -35,6 +35,7 @@ const CLI_SOURCE_MODULES = [
   "cli/completions.ts",
   "cli/helpText.ts",
   "cli/oneShot.ts",
+  "cli/oneShotStream.ts",
   "cli/voiceCommand.ts",
   "cli/pasteInput.ts",
   "cli/imageExtract.ts",
@@ -348,13 +349,13 @@ describe("one-shot --json failure reporting (#422)", () => {
     const code = readCliSource();
     // The old `Boolean(lastError && !fullResponse)` reported success for a
     // turn that streamed text and THEN failed.
-    assert.match(code, /const failed = Boolean\(lastError\);/);
+    assert.match(code, /const failed = Boolean\(streamState\.lastError\);/);
     assert.doesNotMatch(code, /Boolean\(lastError && !fullResponse\)/);
     // #1511: the error event can still be queued behind a permission
     // handler awaiting the control channel — flush before reading it.
     assert.match(
       code,
-      /await client\.flushNotifications\("stream\/event"\);[\s\S]*?const failed = Boolean\(lastError\);/,
+      /await client\.flushNotifications\("stream\/event"\);[\s\S]*?const failed = Boolean\(streamState\.lastError\);/,
     );
     // Partial text is preserved under its own field, never as `response`.
     assert.match(code, /emitJsonFailure\(/);

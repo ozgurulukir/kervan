@@ -92,6 +92,20 @@ function hasApiKey(): boolean {
   return resolveApiKey(loadConfig()) !== null;
 }
 
+// #1547: pre-dial --json failures carry the same meta as in-turn failures.
+function emitPreDialJsonFailure(
+  message: string,
+  meta: { session_id: string; resumed: boolean },
+): void {
+  emitJsonFailure(message, "", [], false, {
+    ...meta,
+    turns: 1,
+    model_calls: 1,
+    tool_calls: [],
+    denials: 0,
+  });
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Daemon launcher
 // ═══════════════════════════════════════════════════════════════
@@ -312,7 +326,10 @@ async function main() {
   if (sessionFlagMissingValue) {
     const msg = `${sessionFlagMissingValue} requires a session id. To fix, pass ${sessionFlagMissingValue} <id> or drop the flag for a fresh one-shot session.`;
     if (jsonMode) {
-      emitJsonFailure(msg, "", [], stdinTruncated);
+      emitPreDialJsonFailure(msg, {
+        session_id: `oneshot-${randomUUID()}`,
+        resumed: false,
+      });
     } else {
       console.error(`${FG_RED}${BOLD}Error:${RESET} ${msg}`);
     }
@@ -325,7 +342,10 @@ async function main() {
   if (requestedSession !== undefined && !SESSION_ID_RE.test(requestedSession)) {
     const msg = `--resume/--session '${requestedSession}' is invalid: use only letters, digits, '-' or '_' (max 128 chars). To fix, pass a valid id or drop the flag for a fresh one-shot session.`;
     if (jsonMode) {
-      emitJsonFailure(msg, "", [], stdinTruncated);
+      emitPreDialJsonFailure(msg, {
+        session_id: `oneshot-${randomUUID()}`,
+        resumed: false,
+      });
     } else {
       console.error(`${FG_RED}${BOLD}Error:${RESET} ${msg}`);
     }
@@ -336,7 +356,10 @@ async function main() {
   // Check API key
   if (!hasApiKey()) {
     if (jsonMode) {
-      emitJsonFailure("No API key found.", "", [], stdinTruncated);
+      emitPreDialJsonFailure("No API key found.", {
+        session_id: requestedSession ?? `oneshot-${randomUUID()}`,
+        resumed: false,
+      });
     } else {
       console.error(`${FG_RED}${BOLD}Error:${RESET} No API key found.`);
       console.error(
@@ -455,6 +478,7 @@ async function main() {
       jsonMode,
       autoApprove,
       stdinTruncated,
+      requestedSession !== undefined,
     );
     return;
   }
