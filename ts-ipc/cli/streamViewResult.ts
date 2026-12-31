@@ -100,9 +100,13 @@ export function handleResult(
       `\n${FG_GRAY}  ─${RESET} ${statsLine} ${FG_GRAY}─${RESET}\n`,
     );
 
-    // Token/cost status footer
+    // Token/cost status footer. `total_cost_usd` is per-query
+    // (`cost_tracker.total_cost()` reset in `reset_query`), so accumulate
+    // like `cumulativeInputTokens` in `handleTurnEnd` (#1512). The
+    // `queryStartTime > 0` guard above (reset below) keeps a duplicate
+    // `result` event from double-counting.
     if (result.total_cost_usd && result.total_cost_usd > 0) {
-      state.cumulativeCostUsd = result.total_cost_usd;
+      state.cumulativeCostUsd += result.total_cost_usd;
     }
     const pct = (
       (state.cumulativeInputTokens / state.CONTEXT_WINDOW) *
