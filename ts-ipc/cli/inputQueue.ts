@@ -10,6 +10,12 @@
  * bumps the generation, so the aborted turn's loop stops draining
  * and its `finally` cannot clear the processing flag a post-abort
  * input now owns.
+ *
+ * A handler that throws must not strand the queue behind it: the
+ * drain continues in submission order and the first error is
+ * rethrown to the caller only once the queue is empty (or the
+ * generation changed), so a later submission can never jump ahead
+ * of inputs the user already typed.
  */
 export class InputQueue {
   private queue: string[] = [];
@@ -45,16 +51,36 @@ export class InputQueue {
     }
     this.processing = true;
     const gen = this.generation;
+    let firstError: unknown;
+    let hasError = false;
     try {
-      await handler(input);
+      try {
+        await handler(input);
+      } catch (err) {
+        firstError = err;
+        hasError = true;
+      }
+      // Drain even after a throw: stranding queued inputs here would
+      // let the next submission run ahead of inputs already typed.
+      // A SIGINT discards them and bumps the generation instead.
       while (this.generation === gen && this.queue.length > 0) {
         const next = this.queue.shift()!;
-        await handler(next);
+        try {
+          await handler(next);
+        } catch (err) {
+          if (!hasError) {
+            firstError = err;
+            hasError = true;
+          }
+        }
       }
     } finally {
       if (this.generation === gen) {
         this.processing = false;
       }
+    }
+    if (hasError) {
+      throw firstError;
     }
   }
 }
