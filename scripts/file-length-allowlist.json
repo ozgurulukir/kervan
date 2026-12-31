@@ -720,8 +720,8 @@
     "reason": "watchdog/probe timeout sanitization (#1072)"
   },
   "ts-ipc/markdownRenderer.ts": {
-    "max": 309,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 311,
+    "reason": "single-pass inline tokenization replaces three sequential regexes (#1536)"
   },
   "ts-ipc/onboard.ts": {
     "max": 814,
