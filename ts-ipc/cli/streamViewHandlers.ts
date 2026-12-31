@@ -8,8 +8,12 @@
  * permission_request) over the explicit `StreamViewState` declared
  * here; `streamView.ts` owns state creation and the dispatch table.
  * This module holds only the state model plus the helpers every
- * family shares (`turnPrefix`, `formatTokens`, `resetDebugTimers`).
+ * family shares (`turnPrefix`, `flushStreamingText`, `formatTokens`,
+ * `resetDebugTimers`).
  */
+import { BOLD, FG_ORANGE, RESET } from "../colors.js";
+import { renderMarkdownWithSmartui } from "../markdownSmartui.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 import type { PermissionRequestEvent, StreamSink } from "./streamView.js";
 
 export interface TurnInfo {
@@ -47,6 +51,31 @@ export interface StreamViewState {
   cumulativeInputTokens: number;
   cumulativeCostUsd: number;
   CONTEXT_WINDOW: number;
+}
+
+/**
+ * Flush accumulated assistant text before a non-text event ends the
+ * streaming segment (#1507). Handlers that set `isStreaming = false`
+ * without flushing made later events (tool_use / result) skip the
+ * preamble entirely, since they only render when `isStreaming` — and
+ * `currentText` was then silently dropped. A thinking-only segment
+ * (whitespace-only `currentText`) keeps the old bare newline, so no
+ * stray "Kervan" header appears for text that was never written.
+ */
+export function flushStreamingText(state: StreamViewState): void {
+  if (!state.isStreaming) return;
+  state.isStreaming = false;
+  if (!state.currentText.trim()) {
+    state.sink.write("\n");
+    return;
+  }
+  state.sink.write(`\n${turnPrefix(state)}${FG_ORANGE}${BOLD}Kervan${RESET}\n`);
+  const renderedLines = renderMarkdownWithSmartui(
+    sanitizeTerminalText(state.currentText),
+  ).split("\n");
+  state.sink.write(renderedLines.map((l) => turnPrefix(state) + l).join("\n"));
+  state.sink.write("\n");
+  state.currentText = "";
 }
 
 export function turnPrefix(state: StreamViewState): string {
