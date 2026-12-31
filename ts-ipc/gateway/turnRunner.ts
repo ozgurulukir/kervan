@@ -31,14 +31,19 @@ interface PendingTurn<TKey> {
   resolve: (result: TurnResult) => void;
   accumulated: string;
   watchdog: WatchdogHandle | null;
+  /**
+   * In-flight watchdog probe for THIS turn, if any. Kept per-turn (not on
+   * the runner) so an overlapping fire() for the same turn can never reset
+   * the shared `probing`/`eventDuringProbe` state and let a stale probe
+   * settle a live turn (#1532).
+   */
+  probe: { eventDuringProbe: boolean } | null;
 }
 
 export class TurnRunner<TKey> {
   private pending: PendingTurn<TKey> | null = null;
   private seq = 0;
   private generation = 0;
-  private probing = false;
-  private eventDuringProbe = false;
   /** Abandons the in-flight `onSettled` wait on dispose (see run()). */
   private settleHookAbort: (() => void) | null = null;
 
@@ -65,6 +70,7 @@ export class TurnRunner<TKey> {
       resolve: resolveTurn,
       accumulated: "",
       watchdog: null,
+      probe: null,
     };
     this.pending = pending;
     this.schedule();
@@ -156,7 +162,7 @@ export class TurnRunner<TKey> {
     if (!pending) return; // late/foreign terminal or event for a settled turn
     // Every owned event is activity: reset the idle deadline. Remember an
     // arrival during a probe so fire() never settles a live turn (§4.4).
-    if (this.probing) this.eventDuringProbe = true;
+    if (pending.probe) pending.probe.eventDuringProbe = true;
     this.schedule();
     try {
       this.opts.onEvent?.(pending.key, event, pending.accumulated);
@@ -280,12 +286,22 @@ export class TurnRunner<TKey> {
         this.onFire(key);
       return;
     }
-    this.probing = true;
-    this.eventDuringProbe = false;
+    // One in-flight probe per turn: when watchdogMs < probeTimeoutMs the
+    // re-armed deadline fires while this probe is still running. Starting
+    // a second probe (or resetting the shared flags on it) let the first
+    // probe resolve false and settle a live turn (#1532). The in-flight
+    // probe's completion re-arms via schedule() below, so the second
+    // fire() is a no-op here.
+    if (pending.probe) return;
+    const probeState = { eventDuringProbe: false };
+    pending.probe = probeState;
     const busy = await this.probe(this.opts.isTurnBusy);
-    this.probing = false;
-    if (gen !== this.generation) return; // settled or re-armed while probing
-    if (busy || this.eventDuringProbe) {
+    // Clear only our own probe: a stale completion must not clobber a
+    // newer turn's (or this turn's restarted) probe state.
+    if (pending.probe === probeState) pending.probe = null;
+    if (gen !== this.generation) return; // settled while probing
+    if (this.pending !== pending) return;
+    if (busy || probeState.eventDuringProbe) {
       this.schedule(); // daemon still alive — reset the idle deadline
       return;
     }

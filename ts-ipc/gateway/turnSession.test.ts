@@ -603,6 +603,61 @@ describe("TurnSession concurrency protocol", () => {
     }
   });
 
+  test("overlapping watchdog probes cannot falsely settle a live turn (#1532)", async () => {
+    const probeResolvers: ((busy: boolean) => void)[] = [];
+    let probeCalls = 0;
+    let watchdogCalls = 0;
+    const { clock, gates, session } = harness({
+      // watchdogMs < probeTimeoutMs: the re-armed deadline fires while
+      // probe #1 is still in flight.
+      watchdogMs: 100,
+      probeTimeoutMs: 1_000,
+      isTurnBusy: () => {
+        probeCalls++;
+        return new Promise<boolean>((resolve) => {
+          probeResolvers.push(resolve);
+        });
+      },
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    clock.advance(100); // watchdog fires; probe #1 is in flight
+    await tick();
+    assert.equal(probeCalls, 1);
+    assert.equal(session.isProcessing, true);
+
+    // Activity during probe #1 re-arms the idle deadline.
+    session.handleStreamEvent(chunk("live"));
+    await tick();
+
+    clock.advance(100); // second deadline fires while probe #1 is in flight
+    await tick();
+    // The second fire must not start an overlapping probe that resets
+    // the activity seen during probe #1.
+    assert.equal(probeCalls, 1);
+
+    // Probe #1 resolves not-busy, but the chunk arrived during it: the
+    // live turn must survive and the watchdog must not fire.
+    probeResolvers[0](false);
+    await tick();
+    assert.equal(watchdogCalls, 0);
+    assert.equal(session.isProcessing, true);
+
+    // The turn then terminates normally.
+    session.handleStreamEvent(terminal());
+    gates.shift()!.resolve();
+    const result = await turn;
+    assert.equal(result.reason, "terminal");
+    assert.equal(result.text, "live");
+    assert.equal(clock.size, 0);
+  });
+
   test("dispose during an in-flight probe cannot settle a disposed turn", async () => {
     let resolveProbe!: (busy: boolean) => void;
     const probe = new Promise<boolean>((resolve) => {
