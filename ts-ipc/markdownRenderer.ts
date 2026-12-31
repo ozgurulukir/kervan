@@ -292,18 +292,20 @@ export function renderMarkdown(text: string): string {
   return output.join("\n");
 }
 
-/**
- * Render inline Markdown formatting (bold, inline code, links).
- */
+// One pass over the raw source: sequential replaces let a link `[` pair with
+// an inserted SGR `[`, corrupting escapes (#1536). Code first: markup in code
+// spans stays literal. Links keep only their visible text.
+const INLINE_TOKEN = /`[^`]+`|\*\*(?:[^*]|\*(?!\*))+\*\*|\[[^\]]+\]\([^)]+\)/g;
+/** Render inline Markdown (bold, code, links) in one left-to-right pass. */
 function renderInline(text: string): string {
-  // Bold: **text**
-  text = text.replace(/\*\*(.+?)\*\*/g, `${BOLD}$1${RESET}`);
-  // Inline code: `code`
-  text = text.replace(/`([^`]+)`/g, `${DIM}${BG_CODE} $1 ${RESET}`);
-  // Links: [text](url)
-  text = text.replace(
-    /\[([^\]]+)\]\(([^)]+)\)/g,
-    `${UNDERLINE}${FG_BLUE}$1${RESET}`,
-  );
-  return text;
+  return text.replace(INLINE_TOKEN, (token: string) => {
+    if (token.startsWith("**")) {
+      return `${BOLD}${renderInline(token.slice(2, -2))}${RESET}`;
+    }
+    if (token.startsWith("`")) {
+      return `${DIM}${BG_CODE} ${token.slice(1, -1)} ${RESET}`;
+    }
+    const label = token.slice(1, token.indexOf("]"));
+    return `${UNDERLINE}${FG_BLUE}${renderInline(label)}${RESET}`;
+  });
 }
