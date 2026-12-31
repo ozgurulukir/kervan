@@ -14,6 +14,10 @@ import {
   handleMeshScan,
   handleMeshStatus,
 } from "./cli/commands/meshActions.js";
+import {
+  handleMeshApprove,
+  handleMeshReject,
+} from "./cli/commands/meshPeerActions.js";
 import type { CliContext } from "./cli/types.js";
 import type { IpcClient } from "./client.js";
 
@@ -221,7 +225,7 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     assert.ok(headerLine.includes("cmd="));
   });
 
-  it("handleMeshStatus sanitizes a hostile tool-consent command_summary (#1011)", async () => {
+  it("handleMeshStatus sanitizes hostile tool-consent fields (#1011, #1520)", async () => {
     const loggedLines: string[] = [];
     const origLog = console.log;
     console.log = (...args: unknown[]) => {
@@ -244,8 +248,8 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
               pending_consent_count: 1,
               pending_tool_consents: [
                 {
-                  tool_name: "Bash",
-                  originating_node_id: "node-1",
+                  tool_name: `Bash${ESC}]52;c;AAAA\x07${ESC}[2J\u202e`,
+                  originating_node_id: `node-1${ESC}]52;c;BBBB\x07${ESC}[31m\u200b`,
                   risk_tier: "high",
                   command_summary: `${ESC}[2J\u202e forged prompt`,
                   request_id: "req-1",
@@ -261,7 +265,12 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
 
       const allOutput = loggedLines.join("\n");
       assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}]52`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}[31m`), allOutput);
       assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(!allOutput.includes("\u200b"), allOutput);
+      assert.ok(allOutput.includes("Bash"), allOutput);
+      assert.ok(allOutput.includes("node-1"), allOutput);
       assert.ok(allOutput.includes("forged prompt"), allOutput);
     } finally {
       console.log = origLog;
@@ -394,6 +403,49 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
       assert.ok(allOutput.includes("disabled"), allOutput);
       assert.ok(allOutput.includes("(unbound)"), allOutput);
       assert.ok(!allOutput.includes("undefined:undefined"), allOutput);
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("handleMeshApprove/handleMeshReject sanitize the peer tool_name echo (#1520)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const mkCtx = (method: string) =>
+        ({
+          startSpinner() {},
+          stopSpinner() {},
+          client: {
+            async call(m: string) {
+              assert.equal(m, method);
+              return {
+                tool_consent: {
+                  tool_name: `Bash${ESC}]52;c;AAAA\x07${ESC}[2J\u202e\u200b`,
+                  originating_node_id: "node-1",
+                  risk_tier: "high",
+                  command_summary: "",
+                  request_id: "req-1",
+                },
+              };
+            },
+          },
+        }) as unknown as CliContext;
+
+      await handleMeshApprove("node-1", "worker", mkCtx("meshApproveConsent"));
+      await handleMeshReject("node-1", mkCtx("meshRejectConsent"));
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}]52`), allOutput);
+      assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(!allOutput.includes("\u200b"), allOutput);
+      assert.match(allOutput, /Consent granted/);
+      assert.match(allOutput, /Consent denied/);
+      assert.ok(allOutput.includes("Bash"), allOutput);
     } finally {
       console.log = origLog;
     }

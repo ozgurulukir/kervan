@@ -88,7 +88,7 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
     );
     for (const req of toolConsents) {
       console.log(
-        `    ${FG_WHITE}${req.tool_name}${RESET} ${DIM}from ${req.originating_node_id} [${req.risk_tier}] ${sanitizeDetail(sanitizeTerminalText(req.command_summary))}${RESET}`,
+        `    ${FG_WHITE}${sanitizeDetail(sanitizeTerminalText(req.tool_name))}${RESET} ${DIM}from ${sanitizeDetail(sanitizeTerminalText(req.originating_node_id))} [${req.risk_tier}] ${sanitizeDetail(sanitizeTerminalText(req.command_summary))}${RESET}`,
       );
       console.log(
         `    ${DIM}Approve with:${RESET} /mesh approve ${req.request_id}`,
