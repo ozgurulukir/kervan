@@ -44,6 +44,11 @@ function makeView(opts?: { debugMode?: boolean }) {
   };
 }
 
+function nestingBarCount(segment: string, needle: string): number {
+  const line = segment.split("\n").find((l) => l.includes(needle)) ?? "";
+  return (line.match(/│ /g) ?? []).length;
+}
+
 test("assistant text renders on result with a stats footer, then state resets", () => {
   const { view, output, spinnerCalls } = makeView();
   view.beginTurn();
@@ -426,6 +431,231 @@ test("empty complete result shows the rephrase hint; stale result shows nothing"
   });
   assert.doesNotMatch(fresh.output(), /empty response/);
   assert.doesNotMatch(fresh.output(), /↑5 ↓5/);
+});
+
+test("aborted turn without turn_end does not corrupt the next turn's nesting (#1508)", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "x.ts" },
+      tool_use_id: "t1",
+    });
+    // Abort: the daemon sends only Result{Aborted} — no turn_end.
+    view.handleEvent({
+      type: "result",
+      status: "aborted",
+      num_turns: 1,
+      duration_ms: 10,
+      usage: { input_tokens: 0, output_tokens: 0 },
+      total_cost_usd: 0,
+    });
+
+    // A late tool_result for the aborted tool still renders (generic
+    // branch: clearTurnLifecycleState drops the pendingTools entry, so
+    // no file-read formatting applies), but unprefixed.
+    const beforeStale = output();
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "STALE TOOL OUTPUT",
+      is_error: false,
+    });
+    const staleLine = output().slice(beforeStale.length);
+    assert.match(staleLine, /STALE TOOL OUTPUT/);
+    assert.doesNotMatch(
+      staleLine,
+      /│ [^\n]*STALE TOOL OUTPUT/,
+      "late result must not render under the aborted turn's prefix",
+    );
+
+    // The next turn renders at depth 0, not under the aborted turn.
+    view.beginTurn();
+    const before = output();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 2,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "y.ts" },
+      tool_use_id: "t2",
+    });
+    const next = output().slice(before.length);
+    // Depth-1 rendering carries exactly one "│ " segment; the stale
+    // aborted entry would make it two.
+    assert.equal(
+      nestingBarCount(next, "read"),
+      1,
+      "next turn must not inherit the aborted turn's nesting level",
+    );
+
+    // …and its own turn_end still pops exactly its own entry.
+    view.handleEvent({
+      type: "turn_end",
+      turn_id: 2,
+      duration_ms: 100,
+      tool_count: 1,
+      input_tokens: 1,
+      output_tokens: 1,
+    });
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t2",
+      output: "FRESH TOOL OUTPUT",
+      is_error: false,
+    });
+    // Depth back to 0: a further bare tool_use carries no prefix either.
+    const beforeT3 = output();
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "z.ts" },
+      tool_use_id: "t3",
+    });
+    assert.equal(
+      nestingBarCount(output().slice(beforeT3.length), "read"),
+      0,
+      "turn_end must leave the stack empty, not pop a stale entry",
+    );
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
+test("error event clears turnStack and pendingTools (#1508)", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Bash",
+      input: { command: "ls" },
+      tool_use_id: "t1",
+    });
+    view.handleEvent({ type: "error", code: "E_MODEL", message: "boom" });
+
+    // The aborted turn's pending tool is gone: its late result renders
+    // via the generic branch, unprefixed — not the shell branch (which
+    // would also have printed "$"-less "(no output)" treatment).
+    const beforeStale = output();
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "STALE SHELL OUTPUT",
+      is_error: false,
+    });
+    const staleLine = output().slice(beforeStale.length);
+    assert.match(staleLine, /STALE SHELL OUTPUT/);
+    assert.doesNotMatch(
+      staleLine,
+      /│ [^\n]*STALE SHELL OUTPUT/,
+      "late result must not render under the errored turn's prefix",
+    );
+
+    view.beginTurn();
+    const before = output();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 2,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "y.ts" },
+      tool_use_id: "t2",
+    });
+    assert.equal(
+      nestingBarCount(output().slice(before.length), "read"),
+      1,
+      "error must clear the turn stack (depth would otherwise be 2)",
+    );
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
+test("resetTurnState clears turnStack and pendingTools (#1508)", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 1,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Bash",
+      input: { command: "ls" },
+      tool_use_id: "t1",
+    });
+    // Ctrl+C path: resetTurnState runs immediately; the daemon's late
+    // Result{Aborted} must not resurrect the abandoned turn either.
+    view.resetTurnState();
+    const beforeStale = output();
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "STALE SHELL OUTPUT",
+      is_error: false,
+    });
+    const staleLine = output().slice(beforeStale.length);
+    assert.match(staleLine, /STALE SHELL OUTPUT/);
+    assert.doesNotMatch(
+      staleLine,
+      /│ [^\n]*STALE SHELL OUTPUT/,
+      "late result must not render under the aborted turn's prefix",
+    );
+
+    view.beginTurn();
+    const before = output();
+    view.handleEvent({
+      type: "turn_start",
+      turn_id: 2,
+      parent_turn_id: null,
+      agent_label: null,
+    });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "y.ts" },
+      tool_use_id: "t2",
+    });
+    assert.equal(
+      nestingBarCount(output().slice(before.length), "read"),
+      1,
+      "resetTurnState must clear the turn stack (depth would be 2)",
+    );
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
 });
 
 test("tool_result at normal level suppresses success but shows errors", () => {

@@ -16,6 +16,7 @@ import { createThinkingStream } from "../markdownSmartui.js";
 import { FG_GRAY, RESET } from "../colors.js";
 import { setSpinnerMessage, startSpinner, stopSpinner } from "./spinner.js";
 import {
+  clearTurnLifecycleState,
   resetDebugTimers,
   type StreamViewState,
 } from "./streamViewHandlers.js";
@@ -193,12 +194,18 @@ export function createStreamView(options: StreamViewOptions): StreamView {
       state.isStreaming = false;
       state.toolCount = 0;
       state.queryStartTime = Date.now();
+      // A previous turn may have ended without turn_end (abort): never
+      // carry its stack or pending tools into the new turn (#1508).
+      clearTurnLifecycleState(state);
     },
     resetTurnState() {
       state.currentText = "";
       state.isStreaming = false;
       state.toolCount = 0;
       state.queryStartTime = 0;
+      // Abort path: drop the aborted turn's stack/pending tools now so
+      // the daemon's late terminal result cannot render under it (#1508).
+      clearTurnLifecycleState(state);
     },
     markSubmit() {
       if (state.debugMode && !state.firstQueryDone) {
