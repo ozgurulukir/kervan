@@ -175,6 +175,10 @@ describe("Gateway Formatters", () => {
         "user said &lt;b&gt;hello",
       );
       assert.equal(sanitizeTelegramHtml("plain <pre>x"), "plain &lt;pre&gt;x");
+      assert.equal(
+        sanitizeTelegramHtml('user said <code class="language-py">x = 1'),
+        "user said &lt;code class=&quot;language-py&quot;&gt;x = 1",
+      );
     });
 
     it("escapes a stray whitelist closing tag", () => {
