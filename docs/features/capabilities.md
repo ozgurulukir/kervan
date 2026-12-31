@@ -124,7 +124,7 @@ A closed learning loop:
 
 ### ⌨️ Keyboard Shortcuts
 
-- **Ctrl+C** during task → abort current task
+- **Ctrl+C** during task → abort current task (inputs queued behind it are discarded)
 - **Ctrl+C** when idle → hint to press again or `/quit`
 - **Ctrl+C × 2** → disconnect from daemon
 - **Tab** → autocomplete commands and file paths
