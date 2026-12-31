@@ -4,7 +4,11 @@
  * `streamViewHandlers.ts` over the explicit `StreamViewState`.
  */
 import { DIM, FG_GRAY, FG_ORANGE, RESET } from "../colors.js";
-import { formatTokens, type StreamViewState } from "./streamViewHandlers.js";
+import {
+  flushStreamingText,
+  formatTokens,
+  type StreamViewState,
+} from "./streamViewHandlers.js";
 import type { PermissionRequestEvent } from "./streamView.js";
 
 export function handleTurnStart(
@@ -63,10 +67,7 @@ export function handlePermissionRequest(
   event: Record<string, unknown>,
 ): void {
   state.stopSpinner();
-  if (state.isStreaming) {
-    state.sink.write("\n");
-    state.isStreaming = false;
-  }
+  flushStreamingText(state);
   const pr = event as unknown as PermissionRequestEvent;
 
   state.onPermissionRequest(pr);

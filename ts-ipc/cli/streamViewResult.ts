@@ -19,6 +19,7 @@ import {
   RESET,
 } from "../colors.js";
 import {
+  flushStreamingText,
   formatTokens,
   resetDebugTimers,
   type StreamViewState,
@@ -142,10 +143,7 @@ export function handleModelFallback(
   event: Record<string, unknown>,
 ): void {
   state.stopSpinner();
-  if (state.isStreaming) {
-    state.sink.write("\n");
-    state.isStreaming = false;
-  }
+  flushStreamingText(state);
   const fb = event as { from_model: string; to_model: string };
   state.sink.log("");
   state.sink.log(
@@ -160,10 +158,7 @@ export function handleError(
   event: Record<string, unknown>,
 ): void {
   state.stopSpinner();
-  if (state.isStreaming) {
-    state.sink.write("\n");
-    state.isStreaming = false;
-  }
+  flushStreamingText(state);
   const err = event as { code: string; message: string };
   state.sink.log(
     `\n  ${FG_RED}✗ ${BOLD}${err.code || "Error"}${RESET}${FG_RED}: ${err.message}${RESET}\n`,

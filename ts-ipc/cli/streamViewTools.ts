@@ -6,10 +6,12 @@
 import { getCliLogLevel } from "../logger.js";
 import { extractAndSaveImages } from "./imageExtract.js";
 import { formatToolResult, formatToolUse } from "./toolFormatting.js";
-import { renderMarkdownWithSmartui } from "../markdownSmartui.js";
-import { sanitizeTerminalText } from "../sanitize.js";
-import { BOLD, FG_CYAN, FG_ORANGE, RESET } from "../colors.js";
-import { turnPrefix, type StreamViewState } from "./streamViewHandlers.js";
+import { FG_CYAN, RESET } from "../colors.js";
+import {
+  flushStreamingText,
+  turnPrefix,
+  type StreamViewState,
+} from "./streamViewHandlers.js";
 
 export function handleToolUse(
   state: StreamViewState,
@@ -27,20 +29,7 @@ export function handleToolUse(
       state.debugThinkingEndTime = Date.now();
     }
     // Flush accumulated text before showing tool use
-    if (state.currentText.trim()) {
-      state.sink.write(
-        `\n${turnPrefix(state)}${FG_ORANGE}${BOLD}Kervan${RESET}\n`,
-      );
-      const renderedLines = renderMarkdownWithSmartui(
-        sanitizeTerminalText(state.currentText),
-      ).split("\n");
-      state.sink.write(
-        renderedLines.map((l) => turnPrefix(state) + l).join("\n"),
-      );
-      state.sink.write("\n");
-      state.currentText = "";
-    }
-    state.isStreaming = false;
+    flushStreamingText(state);
   }
   state.toolCount++;
   const tu = event as {

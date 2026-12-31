@@ -145,6 +145,84 @@ test("permission_request forwards to the injected prompt handler", () => {
   assert.equal(permissions[0]?.tool_name, "Bash");
 });
 
+test("permission_request flushes the assistant preamble it interrupts (#1507)", () => {
+  const { view, output, permissions } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "PREAMBLE TEXT" });
+  view.handleEvent({
+    type: "permission_request",
+    tool_name: "Bash",
+    input: { command: "ls" },
+    tool_use_id: "tu-1",
+  });
+  // The preamble must already be on screen, exactly once, and consumed.
+  const atPrompt = output();
+  assert.match(atPrompt, /PREAMBLE TEXT/);
+  assert.equal(
+    atPrompt.split("PREAMBLE TEXT").length - 1,
+    1,
+    "preamble rendered once at the permission prompt",
+  );
+  assert.equal(view.currentText, "");
+  assert.equal(view.isStreaming, false);
+  assert.equal(permissions.length, 1);
+
+  // …and the rest of the turn must not re-render it.
+  view.handleEvent({
+    type: "tool_use",
+    tool_name: "Read",
+    input: { path: "x.ts" },
+    tool_use_id: "t1",
+  });
+  view.handleEvent({
+    type: "tool_result",
+    tool_use_id: "t1",
+    output: "file contents",
+    is_error: false,
+  });
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 50,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    total_cost_usd: 0,
+  });
+  assert.equal(
+    output().split("PREAMBLE TEXT").length - 1,
+    1,
+    "preamble not duplicated by tool_use/result",
+  );
+});
+
+test("permission_request after thinking only prints no assistant header (#1507)", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "thinking_chunk", content: "pondering" });
+  view.handleEvent({
+    type: "permission_request",
+    tool_name: "Bash",
+    input: { command: "ls" },
+    tool_use_id: "tu-2",
+  });
+  assert.doesNotMatch(output(), /Kervan/);
+  assert.equal(view.currentText, "");
+});
+
+test("permission_request drops a whitespace-only assistant buffer (#1507)", () => {
+  const { view } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "  \n " });
+  view.handleEvent({
+    type: "permission_request",
+    tool_name: "Bash",
+    input: { command: "ls" },
+    tool_use_id: "tu-3",
+  });
+  assert.equal(view.currentText, "");
+  assert.equal(view.isStreaming, false);
+});
+
 test("turn_start and turn_end render nested turn banners", () => {
   const { view, output } = makeView();
   view.handleEvent({
@@ -252,6 +330,47 @@ test("model_fallback announces the switch", () => {
   });
   assert.match(output(), /Model fallback: model-a → model-b/);
   assert.deepEqual(spinnerCalls, ["stop", "start:model-b…"]);
+});
+
+test("model_fallback flushes the assistant preamble before announcing (#1507)", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({
+    type: "assistant_chunk",
+    content: "PREAMBLE ON FALLBACK",
+  });
+  view.handleEvent({
+    type: "model_fallback",
+    from_model: "model-a",
+    to_model: "model-b",
+  });
+  const out = output();
+  assert.match(out, /PREAMBLE ON FALLBACK/);
+  assert.match(out, /Model fallback: model-a → model-b/);
+  assert.ok(
+    out.indexOf("PREAMBLE ON FALLBACK") < out.indexOf("Model fallback"),
+    "preamble renders before the fallback announcement",
+  );
+  assert.equal(view.currentText, "");
+  assert.equal(view.isStreaming, false);
+});
+
+test("error flushes the partial assistant text before the error line (#1507)", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({
+    type: "assistant_chunk",
+    content: "PARTIAL BEFORE ERROR",
+  });
+  view.handleEvent({ type: "error", code: "E_MODEL", message: "boom" });
+  const out = output();
+  assert.match(out, /PARTIAL BEFORE ERROR/);
+  assert.match(out, /E_MODEL/);
+  assert.ok(
+    out.indexOf("PARTIAL BEFORE ERROR") < out.indexOf("E_MODEL"),
+    "partial text renders before the error line",
+  );
+  assert.equal(view.currentText, "");
 });
 
 test("wake_result prints the preview and re-prompts", () => {
