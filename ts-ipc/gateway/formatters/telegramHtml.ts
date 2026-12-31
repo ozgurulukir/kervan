@@ -29,8 +29,12 @@ const TAG_OR_BARE = /<\/?[A-Za-z][^<>]*>|<|>|&(?!amp;|lt;|gt;|quot;)/g;
  * well-formed anchor or tag smuggled in from that text would otherwise parse
  * and render as live markup — a spoofable link in the operator's chat (the
  * streaming path escapes everything up front for the same reason, #471).
- * Only the formatter's own tags survive: every other `<...>` run has its
- * brackets escaped so it renders literally, and bare `<`, `>` and `&` are
+ * Only the formatter's own tags survive, and only as balanced, properly
+ * nested pairs: a whitelisted tag from daemon text with no matching close
+ * (or a mismatched close crossing another open tag) is escaped too, since
+ * Telegram rejects the whole reply over one unbalanced tag. Every other
+ * `<...>` run has its brackets escaped so it renders literally, and bare
+ * `<`, `>` and `&` are
  * escaped so Telegram's parser never chokes on them (no plain-text fallback
  * for ordinary daemon text). The entities `escapeHtml` generates are left
  * alone — re-encoding them would double-escape the formatter's own output,
@@ -38,11 +42,42 @@ const TAG_OR_BARE = /<\/?[A-Za-z][^<>]*>|<|>|&(?!amp;|lt;|gt;|quot;)/g;
  * the character it names.
  */
 export function sanitizeTelegramHtml(text: string): string {
-  return text.replace(TAG_OR_BARE, (token) =>
-    token.startsWith("<") && FORMATTER_TAG.test(token)
-      ? token
-      : escapeHtml(token),
-  );
+  const parts: string[] = [];
+  // Open whitelist tags awaiting a matching close, as indices into `parts`
+  // plus their tag name. A tag survives only when its matching close is the
+  // next pending close (proper nesting) — a lone `<b>` from daemon text has
+  // no partner and is escaped like any other non-formatter tag, so Telegram
+  // never rejects the whole reply for a missing end tag.
+  const open: { name: string; part: number }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(TAG_OR_BARE)) {
+    const token = match[0];
+    parts.push(text.slice(last, match.index));
+    last = match.index + token.length;
+    if (!token.startsWith("<") || !FORMATTER_TAG.test(token)) {
+      parts.push(escapeHtml(token));
+      continue;
+    }
+    if (token.startsWith("</")) {
+      const name = token.slice(2, -1);
+      const top = open[open.length - 1];
+      if (top?.name === name) {
+        open.pop();
+        parts.push(token);
+      } else {
+        parts.push(escapeHtml(token));
+      }
+      continue;
+    }
+    const name = token.slice(1).split(/[\s>]/, 1)[0];
+    open.push({ name, part: parts.length });
+    parts.push(token);
+  }
+  parts.push(text.slice(last));
+  for (const pending of open) {
+    parts[pending.part] = escapeHtml(parts[pending.part]);
+  }
+  return parts.join("");
 }
 
 /**
