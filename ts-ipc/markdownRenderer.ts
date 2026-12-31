@@ -2,6 +2,7 @@
  * Terminal Markdown renderer using ANSI escape codes.
  * Renders Markdown text with syntax highlighting, tables, lists, etc.
  */
+import { terminalColumns } from "./terminalWidth.js";
 
 const ESC = "\x1b[";
 const RESET = `${ESC}0m`;
@@ -135,8 +136,7 @@ function highlightCodeLine(line: string): string {
  * Render a code block with syntax highlighting.
  */
 function renderCodeBlock(lines: string[], lang: string): string {
-  const cols = process.stdout.columns || 80;
-  const width = Math.min(cols - 4, 100);
+  const width = Math.max(0, Math.min(terminalColumns(80) - 4, 100));
   const topBar = lang
     ? `${DIM}${FG_GRAY}╭─ ${lang} ${"─".repeat(Math.max(0, width - lang.length - 4))}╮${RESET}`
     : `${DIM}${FG_GRAY}╭${"─".repeat(width)}╮${RESET}`;
@@ -236,8 +236,8 @@ export function renderMarkdown(text: string): string {
 
     // Horizontal rule
     if (/^(\s*)(---+|===+|\*\*\*+)\s*$/.test(line)) {
-      const cols = process.stdout.columns || 80;
-      output.push(`${FG_GRAY}${"─".repeat(Math.min(cols - 2, 70))}${RESET}`);
+      const hr = "─".repeat(Math.max(0, Math.min(terminalColumns(80) - 2, 70)));
+      output.push(`${FG_GRAY}${hr}${RESET}`);
       i++;
       continue;
     }
