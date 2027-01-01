@@ -21,6 +21,8 @@ use crate::engine::stream_watchdog::StreamTiming;
 use crate::engine::telemetry::types::{ToolCallRecord, TurnMetrics, TurnOutcome};
 use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_tool_uses};
 
+use unresolved_failures::UnresolvedFailures;
+
 mod promise_guard_types;
 mod telemetry_exit;
 pub(crate) mod telemetry_record;
@@ -30,6 +32,7 @@ mod token_budget;
 mod turn_metrics;
 mod turn_retry_state;
 mod turn_retry_state_budget;
+mod unresolved_failures;
 
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
@@ -218,6 +221,12 @@ pub async fn run_query_loop(
     // turn — a tool turn stamps retry_had_tool_call = true, a text-only
     // finish stamps false.
     let mut pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord> = None;
+    // Last-result-per-attempt-key tool failures (#1548): re-stated to the
+    // model at the summary step and reflected as `partial` when unresolved.
+    let mut unresolved = UnresolvedFailures::new();
+    // Failure note already injected (#1548): bounds re-injection. A failure
+    // recorded after it still reports `partial`; only the prose is stale.
+    let mut unresolved_note_injected = false;
     // Per-logical-turn TTFT/attempt metrics (#1167), reset when a row is written.
     let mut turn_metrics = TurnMetricsTracker::default();
 
@@ -853,6 +862,22 @@ pub async fn run_query_loop(
                 return;
             }
 
+            // Unresolved-failure note (#1548): the last result for some
+            // attempt was an error/refusal. Re-state it right before the
+            // summary step asks for the final answer — one injection per
+            // summary step, mirroring the promise guard's one-shot. Grace
+            // turns already carry the exhaustion handoff, so skip there.
+            let unresolved_note = if state.grace_active() || unresolved_note_injected {
+                None
+            } else {
+                unresolved.render()
+            };
+            if let Some(note) = unresolved_note {
+                warn!("Injecting unresolved tool failures into the final summary step (#1548)");
+                inject_system_note(messages, note, false);
+                unresolved_note_injected = true;
+            }
+
             // Promise-without-tool guard (see `apply_promise_nudge`). On a
             // firing, the pending record rides the NEXT turn's telemetry
             // row (#1058) — `retry_had_tool_call` is stamped there.
@@ -902,6 +927,7 @@ pub async fn run_query_loop(
                 stop_reason,
                 pending_nudge.take(),
                 turn_metrics.snapshot(),
+                !unresolved.is_empty(),
             )
             .await;
             return;
@@ -919,26 +945,26 @@ pub async fn run_query_loop(
             &total_usage,
         )
         .await;
-        state.note_tool_turn_had_error(
-            execute_tool_turn(
-                messages,
-                &tool_uses,
-                &config,
-                &tx,
-                &mut transcript_writer,
-                &total_usage,
-                &mut traj_actions,
-                turn_id_counter,
-                turn_start_time,
-                turn_input_tokens_at_start,
-                turn_output_tokens_at_start,
-                // This tool turn IS the guard's retry turn when one is
-                // pending: stamp retry_had_tool_call = true (#1058).
-                pending_nudge.take(),
-                turn_metrics.snapshot(),
-            )
-            .await,
-        );
+        let outcome = execute_tool_turn(
+            messages,
+            &tool_uses,
+            &config,
+            &tx,
+            &mut transcript_writer,
+            &total_usage,
+            &mut traj_actions,
+            turn_id_counter,
+            turn_start_time,
+            turn_input_tokens_at_start,
+            turn_output_tokens_at_start,
+            // This tool turn IS the guard's retry turn when one is
+            // pending: stamp retry_had_tool_call = true (#1058).
+            pending_nudge.take(),
+            turn_metrics.snapshot(),
+            &mut unresolved,
+        )
+        .await;
+        state.note_tool_turn_had_error(outcome.had_error);
 
         turn_count += 1;
         turn_metrics.reset();
@@ -1060,6 +1086,7 @@ async fn finish_query_without_tools(
     stop_reason: Option<String>,
     pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
     metrics: TurnMetrics,
+    has_unresolved_failures: bool,
 ) {
     record_assistant_turn(
         assistant_msg,
@@ -1127,13 +1154,21 @@ async fn finish_query_without_tools(
     )
     .await;
     maybe_spawn_session_memory_update(messages, config);
+    // Unresolved failures (#1548): the run finished, but its last results
+    // for some operations were errors/refusals — report `partial` so
+    // headless consumers never read a refused write as done.
+    let status = if has_unresolved_failures {
+        QueryStatus::Partial
+    } else {
+        QueryStatus::Complete
+    };
     send_terminal_result(
         tx,
         start_time,
         cost_tracker,
         total_usage,
         turn_count,
-        QueryStatus::Complete,
+        status,
         None,
         text,
         stop_reason,
@@ -1360,6 +1395,23 @@ fn is_trivial_opener(user_text: Option<&str>, reply_text: Option<&str>) -> bool 
     user_chars <= 32 && reply_text.is_some_and(reply_ends_with_question)
 }
 
+/// Push a system note as a user-role message (meta flag mirrors the other
+/// query-loop injections: budget exhaustion, promise guard, #1548 note).
+fn inject_system_note(messages: &mut Vec<Message>, text: String, is_meta: bool) {
+    messages.push(Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::String(text),
+            },
+            is_meta,
+            tool_use_result: None,
+        },
+    });
+}
+
 /// Push the one-shot correction for a text-only turn that promised action
 /// ("I'll investigate…") without any tool call. The query loop would
 /// otherwise read that turn as completion and the user has to spend a
@@ -1522,10 +1574,17 @@ async fn record_assistant_turn(
         .await;
 }
 
+/// Outcome of one executed tool turn (#1548): whether any result was an
+/// error (promise-guard input). The turn's results are folded into the
+/// unresolved-failure ledger inside `execute_tool_turn` itself.
+struct ToolTurnOutcome {
+    had_error: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Execute one tool-call turn: emit ToolUse events, run the tools, emit
 /// ToolResult events, append the tool-result message, and emit TurnEnd.
-/// Returns true when any tool result in the turn was an error.
+/// Returns whether any tool result in the turn was an error.
 async fn execute_tool_turn(
     messages: &mut Vec<Message>,
     tool_uses: &[ToolUseRequest],
@@ -1540,7 +1599,8 @@ async fn execute_tool_turn(
     turn_output_tokens_at_start: u64,
     pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
     metrics: TurnMetrics,
-) -> bool {
+    unresolved: &mut UnresolvedFailures,
+) -> ToolTurnOutcome {
     let mut turn_tool_count: u32 = 0;
 
     // Emit ToolUse events
@@ -1703,6 +1763,10 @@ async fn execute_tool_turn(
     }
 
     let had_error = tool_results.iter().any(|r| r.is_error);
+    // Fold this turn into the unresolved-failure ledger (#1548) before the
+    // results are consumed below; the caller re-states survivors at the
+    // summary step.
+    unresolved.note_turn(tool_uses, &tool_results);
 
     // Collect per-tool actions for the query trajectory.
     //
@@ -1788,7 +1852,7 @@ async fn execute_tool_turn(
         }
     }
 
-    had_error
+    ToolTurnOutcome { had_error }
 }
 
 use crate::engine::session_memory_bg::maybe_spawn_session_memory_update;

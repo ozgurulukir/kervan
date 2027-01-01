@@ -61,6 +61,11 @@ export function handleResult(
       usage?: { input_tokens: number; output_tokens: number };
       total_cost_usd?: number;
     };
+    if (result.status === "partial") {
+      state.sink.log(
+        `\n${FG_YELLOW}${BOLD}Partial${RESET}${FG_YELLOW}: run finished with unresolved tool failures — see the final answer${RESET}\n`,
+      );
+    }
     const elapsed = Date.now() - state.queryStartTime;
     const elapsedStr =
       elapsed >= 60000

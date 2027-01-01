@@ -978,3 +978,39 @@ test("cumulative cost footer sums per-query costs across turns (#1512)", () => {
     "third footer proves the duplicate did not add $0.0200",
   );
 });
+
+test("partial result warns about unresolved tool failures before the stats footer (#1548)", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({
+    type: "result",
+    status: "partial",
+    num_turns: 2,
+    duration_ms: 120,
+    usage: { input_tokens: 10, output_tokens: 5 },
+    total_cost_usd: 0.01,
+  });
+
+  const out = output();
+  assert.match(out, /Partial/);
+  assert.match(out, /unresolved tool failures/);
+  // The stats footer still renders below the warning.
+  assert.match(out, /↑10 ↓5/);
+});
+
+test("complete result prints no partial warning (#1548)", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 100,
+    usage: { input_tokens: 10, output_tokens: 5 },
+    total_cost_usd: 0.01,
+  });
+
+  const out = output();
+  assert.doesNotMatch(out, /Partial/);
+  assert.doesNotMatch(out, /unresolved tool failures/);
+});

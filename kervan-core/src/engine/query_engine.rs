@@ -236,6 +236,12 @@ pub struct QueryResult {
 pub enum QueryStatus {
     #[serde(rename = "complete")]
     Complete,
+    /// Finished, but the last result for some operation was an error or a
+    /// refusal that no later success resolved (#1548): the summary must not
+    /// claim that work succeeded, and headless consumers must not read the
+    /// run as fully done.
+    #[serde(rename = "partial")]
+    Partial,
     #[serde(rename = "max_turns")]
     MaxTurns,
     #[serde(rename = "aborted")]
@@ -1392,6 +1398,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(QueryStatus::Complete).unwrap(),
             json!("complete")
+        );
+        assert_eq!(
+            serde_json::to_value(QueryStatus::Partial).unwrap(),
+            json!("partial")
         );
         assert_eq!(
             serde_json::to_value(QueryStatus::MaxTurns).unwrap(),
