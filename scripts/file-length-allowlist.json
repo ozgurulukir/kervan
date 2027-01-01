@@ -236,16 +236,16 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2844,
-    "reason": "EngineServices locality fields (#1389)"
+    "max": 2854,
+    "reason": "QueryStatus::Partial variant (#1548)"
   },
   "kervan-core/src/engine/query_engine/loop_config.rs": {
     "max": 408,
     "reason": "QueryLoopConfig locality and caller_node_urn fields (#1389)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1917,
-    "reason": "whole-file cap for query_loop.rs, covering #1117 question-trailer tolerance and the #1074 promise-guard evidence module registration; the growth past 1914 lines is a deliberate override (#1074)"
+    "max": 1981,
+    "reason": "unresolved-failure ledger wiring at summary step (#1548)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,

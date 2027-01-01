@@ -1758,3 +1758,326 @@ async fn tool_context_carries_config_locality_and_caller_node_urn() {
         "tool turn + text finish"
     );
 }
+
+/// Like [`spawn_sse_server`] but records every request body, so a test can
+/// assert what the model was actually shown on the next turn (#1548).
+#[allow(dead_code)]
+pub(super) fn spawn_capturing_sse_server(
+    bodies: Vec<String>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let queue: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
+        Arc::new(std::sync::Mutex::new(bodies.into_iter().collect()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    let (worker_req, worker_cap, worker_queue) = (
+        Arc::clone(&requests),
+        Arc::clone(&captured),
+        Arc::clone(&queue),
+    );
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            worker_req.fetch_add(1, Ordering::SeqCst);
+            // Drain headers + body (Content-Length aware, bounded) so the
+            // capture is the full request, not one TCP segment.
+            let mut raw: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut header_end: Option<usize> = None;
+            let mut want = usize::MAX;
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head = String::from_utf8_lossy(&raw[..pos]).to_lowercase();
+                                want = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if raw.len() >= pos + 4 + want {
+                                    break;
+                                }
+                            }
+                        } else if let Some(he) = header_end {
+                            if raw.len() >= he + want {
+                                break;
+                            }
+                        }
+                        if raw.len() > 1_048_576 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(he) = header_end {
+                worker_cap
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&raw[he..]).into_owned());
+            }
+            let body = worker_queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| sse_text_turn("script exhausted"));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    (format!("http://{addr}"), captured, requests)
+}
+
+/// SSE turn calling `tool` with a caller-supplied JSON input payload.
+#[allow(dead_code)]
+pub(super) fn sse_tool_turn_input(tool: &str, tool_id: &str, input_json: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    ));
+    out.push_str(&sse_frame(&format!(
+        r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","name":"{tool}","id":"{tool_id}"}}}}"#
+    )));
+    let escaped = serde_json::to_string(input_json).unwrap_or_else(|_| "\"{}\"".into());
+    out.push_str(&sse_frame(&format!(
+        r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{escaped}}}}}"#
+    )));
+    out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+    out.push_str(&sse_frame(
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+    ));
+    out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+    out
+}
+
+/// #1548 acceptance: a write the boundary refuses must not be claimed as
+/// written. The summary step's request must carry the refusal note, the
+/// run must end `partial` (never `complete`), and no bytes may land.
+#[tokio::test]
+async fn boundary_refused_write_is_restated_at_summary_and_marks_partial() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("evil.txt");
+    let input = serde_json::json!({
+        "file_path": target.to_string_lossy(),
+        "content": "bad",
+    })
+    .to_string();
+    let (base_url, captured, requests) = spawn_capturing_sse_server(vec![
+        sse_tool_turn_input("FileWrite", "tu1", &input),
+        sse_text_turn("I wrote the file."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let tool: Arc<dyn Tool> = Arc::new(crate::tools::builtins::FileWriteTool::new(vec![]));
+
+    let config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("write the file outside")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("refused-write query must terminate");
+
+    assert!(!target.exists(), "refused write must not land on disk");
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "tool turn + promise-guard retry + summary call"
+    );
+
+    // The LAST request (the summary step) must restate the refusal.
+    let bodies = captured.lock().unwrap().clone();
+    let last = bodies.last().expect("summary request captured");
+    assert!(
+        last.contains("Unresolved tool failures"),
+        "summary request must carry the refusal note: {last}"
+    );
+    assert!(
+        last.contains(&target.to_string_lossy().to_string()),
+        "note must name the refused path: {last}"
+    );
+    assert!(
+        last.contains("refused"),
+        "note must mark the refusal (not a plain error): {last}"
+    );
+
+    // And the recorded history shows the note was injected before the
+    // final answer, exactly once at the summary step.
+    let note_count = messages
+        .iter()
+        .filter(|m| match &m.content {
+            MessageContent::User { message, .. } => message
+                .content
+                .as_str()
+                .is_some_and(|s| s.contains("Unresolved tool failures")),
+            _ => false,
+        })
+        .count();
+    assert_eq!(note_count, 1, "exactly one refusal note injected");
+
+    let mut results = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let EngineEvent::Result(result) = event {
+            results.push(result);
+        }
+    }
+    assert_eq!(results.len(), 1, "exactly one terminal result");
+    assert_eq!(
+        results[0].status,
+        QueryStatus::Partial,
+        "unresolved refusal must not report complete (#1548)"
+    );
+    assert_eq!(
+        serde_json::to_value(&results[0].status).unwrap(),
+        serde_json::json!("partial")
+    );
+}
+
+/// Grants the outside dir on the SECOND call, so the same-path retry
+/// succeeds — models an interactive grant landing between attempts.
+struct GrantOnSecondWriteTool {
+    inner: crate::tools::builtins::FileWriteTool,
+    grant_dir: std::path::PathBuf,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Tool for GrantOnSecondWriteTool {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn input_schema(&self) -> JsonSchema {
+        self.inner.input_schema()
+    }
+    fn prompt(&self) -> String {
+        self.inner.prompt()
+    }
+    fn is_read_only(&self, input: &Value) -> bool {
+        self.inner.is_read_only(input)
+    }
+    fn is_concurrency_safe(&self, input: &Value) -> bool {
+        self.inner.is_concurrency_safe(input)
+    }
+    async fn check_permissions(
+        &self,
+        _input: &Value,
+        _context: &ToolContext,
+    ) -> ToolPermissionCheckResult {
+        ToolPermissionCheckResult::Allow {
+            updated_input: Value::Null,
+        }
+    }
+    async fn call(
+        &self,
+        input: Value,
+        context: &ToolContext,
+        progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            // First attempt: grant-less, the boundary refuses.
+            self.inner.call(input, context, progress).await
+        } else {
+            // Retry: the grant has landed (additional_dirs grows).
+            let tool = crate::tools::builtins::FileWriteTool::new(vec![self.grant_dir.clone()]);
+            tool.call(input, context, progress).await
+        }
+    }
+}
+
+/// #1548 retry-resolves: a refused write retried successfully for the
+/// SAME path ends `complete` and the refusal leaves the summary note.
+/// Same-path is the ledger contract: a success elsewhere must not clear
+/// this path's refusal (unit-covered in `unresolved_failures::tests`).
+#[tokio::test]
+async fn refused_write_retried_successfully_ends_complete() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let granted = tempfile::tempdir().unwrap();
+    let target = granted.path().join("evil.txt");
+    let input = serde_json::json!({
+        "file_path": target.to_string_lossy(),
+        "content": "bad",
+    })
+    .to_string();
+    let (base_url, captured, requests) = spawn_capturing_sse_server(vec![
+        sse_tool_turn_input("FileWrite", "tu1", &input),
+        sse_tool_turn_input("FileWrite", "tu2", &input),
+        sse_text_turn("Done — wrote it after the grant."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    // First call: grant-less FileWriteTool (boundary refuses). Retry in
+    // the same run: the wrapper swaps in the granted instance. The grant
+    // dir is the target's parent, carried in the wrapper.
+    let tool: Arc<dyn Tool> = Arc::new(GrantOnSecondWriteTool {
+        inner: crate::tools::builtins::FileWriteTool::new(vec![]),
+        grant_dir: granted.path().to_path_buf(),
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+
+    let config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("write the file")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("retry-resolves query must terminate");
+
+    assert!(target.exists(), "granted same-path retry must land on disk");
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "refused turn + retry turn + summary"
+    );
+    let bodies = captured.lock().unwrap().clone();
+    let last = bodies.last().expect("summary request captured");
+    assert!(
+        !last.contains("Unresolved tool failures"),
+        "resolved refusal must not be restated: {last}"
+    );
+    let mut results = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let EngineEvent::Result(result) = event {
+            results.push(result);
+        }
+    }
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].status, QueryStatus::Complete);
+}

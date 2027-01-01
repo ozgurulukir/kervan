@@ -4,8 +4,8 @@
     "reason": "ignore commands addressed to another @botname (#1316)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
-    "max": 770,
-    "reason": "blocking compact_no_progress terminal path in run_query_loop (#1166)"
+    "max": 793,
+    "reason": "unresolved-failure note injection at summary step (#1548)"
   },
   "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
     "max": 392,
