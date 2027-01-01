@@ -11,8 +11,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
-import { createPrivateVoiceWavPath } from "./voiceCommand.js";
+import { createPrivateVoiceWavPath } from "./voiceTempPath.js";
 
 const isWin = process.platform === "win32";
 
@@ -146,23 +148,122 @@ describe("createPrivateVoiceWavPath (#1516)", () => {
   );
 
   test(
-    "refuses to overwrite a pre-existing leaf in a hostile dir (O_EXCL)",
+    "refuses to open a planted leaf in a hostile dir (O_EXCL, victim untouched)",
     { skip: isWin },
     () => {
       // Defence in depth: even if an attacker could get a leaf planted
-      // inside the would-be private dir, O_EXCL must refuse it rather
-      // than truncate through it. Simulated by occupying the fixed leaf
-      // name in a directory we control: mkdtemp always returns a fresh
-      // dir, so the observable contract is that the returned leaf is a
-      // brand-new regular file owned by us — never an existing symlink.
-      const { wavPath, dir } = createPrivateVoiceWavPath();
+      // inside the would-be private dir, O_EXCL|O_NOFOLLOW must refuse
+      // it rather than truncate through it. mkdtemp always returns a
+      // fresh dir, so force the branch via the injected fsImpl seam:
+      // mkdtempSync is shadowed to return a dir we control with a
+      // symlink planted at the fixed leaf name. The helper must throw
+      // EEXIST and leave the victim untouched (the pre-existing
+      // "happy path" assertion only proved the returned leaf is ours,
+      // never that the open refuses).
+      const sandbox = fs.mkdtempSync(
+        path.join(os.tmpdir(), "kervan-voice-hostile-"),
+      );
       try {
-        const st = fs.lstatSync(wavPath);
-        assert.ok(st.isFile() && !st.isSymbolicLink());
-        assert.equal(st.size, 0);
+        const victim = path.join(sandbox, "victim.txt");
+        fs.writeFileSync(victim, "victim-owned secret");
+        const hostileDir = path.join(sandbox, "hostile");
+        fs.mkdirSync(hostileDir);
+        fs.symlinkSync(victim, path.join(hostileDir, "recording.wav"));
+
+        const hostileFs = {
+          ...fs,
+          mkdtempSync: () => hostileDir,
+        } as unknown as typeof fs;
+        // Keep the real openSync/closeSync/rmSync from the module.
+        hostileFs.openSync = fs.openSync.bind(fs);
+        hostileFs.closeSync = fs.closeSync.bind(fs);
+        hostileFs.rmSync = fs.rmSync.bind(fs);
+        assert.throws(
+          () => createPrivateVoiceWavPath(sandbox, hostileFs),
+          (err: unknown) => (err as NodeJS.ErrnoException).code === "EEXIST",
+          "O_EXCL must refuse the planted symlink leaf",
+        );
+        assert.equal(fs.readFileSync(victim, "utf-8"), "victim-owned secret");
+        // The helper's failure cleanup removed the hostile dir itself
+        // (it believes it created it) — that is fine; what matters is
+        // the victim was never opened through the symlink.
       } finally {
-        cleanup(dir);
+        cleanup(sandbox);
       }
     },
   );
+
+  test("does not leak the fresh private dir when the leaf open fails", () => {
+    // Failure injection via the fsImpl seam: a throwing openSync
+    // (ENOSPC/EACCES) after a successful mkdtemp must clean up the dir
+    // it just created instead of leaving an empty kervan-voice-* dir
+    // behind on every failure.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-voice-root-"));
+    try {
+      const before = fs
+        .readdirSync(root)
+        .filter((n) => n.startsWith("kervan-voice-"));
+      const failingFs = {
+        ...fs,
+        openSync: () => {
+          throw new Error("ENOSPC injected");
+        },
+      } as unknown as typeof fs;
+      assert.throws(
+        () => createPrivateVoiceWavPath(root, failingFs),
+        /ENOSPC injected/,
+      );
+      const after = fs
+        .readdirSync(root)
+        .filter((n) => n.startsWith("kervan-voice-"));
+      assert.deepEqual(
+        after,
+        before,
+        "a failed leaf open must not leave an empty private dir behind",
+      );
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  test("runVoiceInput actually calls createPrivateVoiceWavPath (wiring pin)", () => {
+    // Behavioral tests above pin the helper; this AST pin (the
+    // failedSubmitWiring.test.ts pattern) fails if a refactor drops
+    // the call site and runVoiceInput silently reverts to a
+    // predictable path while the helper tests stay green.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const cmdPath = path.join(here, "voiceCommand.ts");
+    const source = ts.createSourceFile(
+      cmdPath,
+      fs.readFileSync(cmdPath, "utf-8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const calls: ts.CallExpression[] = [];
+    const walk = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "createPrivateVoiceWavPath"
+      ) {
+        calls.push(node);
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(source);
+    assert.ok(
+      calls.length >= 1,
+      "runVoiceInput must call createPrivateVoiceWavPath() to build the recording path",
+    );
+    // And it must import it from the helper module, not shadow it locally.
+    const importsHelper = source.statements.some(
+      (s) =>
+        ts.isImportDeclaration(s) &&
+        s.moduleSpecifier.getText(source) === '"./voiceTempPath.js"',
+    );
+    assert.ok(
+      importsHelper,
+      "voiceCommand.ts must import createPrivateVoiceWavPath from ./voiceTempPath.js",
+    );
+  });
 });

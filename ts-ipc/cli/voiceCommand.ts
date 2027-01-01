@@ -8,7 +8,6 @@
 import * as readline from "readline";
 import * as path from "path";
 import * as fs from "fs";
-import * as os from "os";
 import { execFileSync } from "child_process";
 import type { IpcClient } from "../client.js";
 import {
@@ -27,37 +26,7 @@ import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
 
-/**
- * Create the recording target inside a fresh owner-only (0700) temp
- * directory and pre-create it empty with mode 0600 (#1516).
- *
- * The old `kervan-voice-${Date.now()}.wav` directly in `os.tmpdir()` was
- * predictable to the millisecond, so a local attacker on a shared /tmp
- * could pre-plant a symlink there pointing at a victim file (e.g.
- * `~/.kervan/config.json`) and the recorder's `O_CREAT|O_TRUNC` open
- * would follow it and clobber the target. `mkdtempSync` generates an
- * unguessable 0700 directory (mode 0700 regardless of umask) that other
- * users cannot traverse; inside it the leaf name is fixed and
- * unguessable-by-containment, and `O_EXCL|O_NOFOLLOW` refuses any leaf
- * planted there. Pre-creating the empty file means the recorder opens an
- * existing owner-only regular file inside the private dir instead of
- * creating one at a predictable public path.
- */
-export function createPrivateVoiceWavPath(tmpRoot: string = os.tmpdir()): {
-  wavPath: string;
-  dir: string;
-} {
-  const dir = fs.mkdtempSync(path.join(tmpRoot, "kervan-voice-"));
-  const wavPath = path.join(dir, "recording.wav");
-  const flags =
-    fs.constants.O_WRONLY |
-    fs.constants.O_CREAT |
-    fs.constants.O_EXCL |
-    (fs.constants.O_NOFOLLOW ?? 0);
-  const fd = fs.openSync(wavPath, flags, 0o600);
-  fs.closeSync(fd);
-  return { wavPath, dir };
-}
+import { createPrivateVoiceWavPath } from "./voiceTempPath.js";
 
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
