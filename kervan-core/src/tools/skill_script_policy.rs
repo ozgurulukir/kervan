@@ -36,7 +36,22 @@ pub(crate) const SKILL_SCRIPT_FORBIDDEN: [&str; 17] = [
 /// scan in [`skill_script_path_tokens`]: an activated script invocation has
 /// no quoted SQL argument to protect, so there the conservative superset is
 /// the right default.
+///
+/// Platform dialect matters: Windows runs the command through
+/// `pwsh -Command` ([`crate::tools::builtins::bash_env::direct_shell_command`]),
+/// where a backslash is literal and the escape character is the backtick.
+/// Consuming `\"` as an escaped quote there would let
+/// `git status "a\"; calc; "` read as one quoted argument while pwsh
+/// executes the chain — so on Windows the backslash pair is never
+/// consumed and the quote closes at the `"`, matching pwsh. Backtick
+/// already trips fail-closed in both dialects.
 pub(crate) fn contains_shell_control(command: &str) -> bool {
+    contains_shell_control_in(command, cfg!(windows))
+}
+
+/// Scan with an explicit Windows-pwsh dialect flag so tests can pin both
+/// dialects on any host. `windows` selects PowerShell quoting rules.
+pub(crate) fn contains_shell_control_in(command: &str, windows: bool) -> bool {
     let chars: Vec<char> = command.chars().collect();
     let mut quote: Option<char> = None;
     let mut i = 0;
@@ -48,8 +63,13 @@ pub(crate) fn contains_shell_control(command: &str) -> bool {
                 // `` ` ``, `"`, `\` and newline — and the escaped char is then
                 // literal, so skip the pair (`\$5` stays a price, not a
                 // substitution; `\\$(...)` still trips on the unescaped `$`
-                // that follows the consumed pair).
-                if c == '\\' && matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n')) {
+                // that follows the consumed pair). On Windows/pwsh a
+                // backslash is literal, so never consume the pair: the
+                // following `"` closes the string exactly as pwsh sees it.
+                if !windows
+                    && c == '\\'
+                    && matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n'))
+                {
                     i += 2;
                     continue;
                 }

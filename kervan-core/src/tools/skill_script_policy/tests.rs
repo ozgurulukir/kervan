@@ -99,3 +99,42 @@ fn unquoted_and_expanding_operators_still_trip_shell_control() {
         assert!(contains_shell_control(cmd), "control must trip: {cmd}");
     }
 }
+
+/// BLOCKING regression for the pwsh dialect: on Windows the executed shell
+/// is `pwsh -Command`, where `\` is literal and `` ` `` is the escape
+/// character. Consuming `\"` as an escaped quote (correct POSIX reading)
+/// makes pwsh's string close invisible to the scanner, so
+/// `git status "a\"; calc; "` would read as one quoted argument while pwsh
+/// runs the chain. The Windows dialect scan must therefore never consume a
+/// backslash pair — the quote closes at the `"`, exactly as pwsh sees it.
+/// POSIX behavior is pinned side by side so the dialects cannot drift.
+#[test]
+fn pwsh_backslash_before_quote_does_not_hide_chaining() {
+    // `"a\"` in pwsh is the literal text `a\` followed by a closing quote;
+    // the `; calc;` after it is a real second statement.
+    let chained = r#"git status "a\"; calc; "b""#;
+    assert!(contains_shell_control_in(chained, true));
+    // Same bytes on POSIX: `\"` is an escaped quote inside the string, so
+    // the `;` is literal text and the command stays a single statement.
+    assert!(!contains_shell_control_in(chained, false));
+
+    // `\$` is literal in POSIX double quotes but a live subexpression in
+    // pwsh (`$(...)` expands inside a pwsh double-quoted string).
+    let subexpression = r#"echo "\$(id)""#;
+    assert!(contains_shell_control_in(subexpression, true));
+    assert!(!contains_shell_control_in(subexpression, false));
+
+    // Plain quoted SQL stays inert in the pwsh dialect too — the fix must
+    // not re-break #1549 on Windows for backslash-free arguments.
+    assert!(!contains_shell_control_in(
+        "sqlite3 db \"SELECT COUNT(*) FROM t\"",
+        true
+    ));
+    assert!(!contains_shell_control_in("echo \"a;b\"", true));
+
+    // Unquoted operators trip in both dialects.
+    for cmd in ["git status; calc", "echo `id`", "echo $(id)"] {
+        assert!(contains_shell_control_in(cmd, true));
+        assert!(contains_shell_control_in(cmd, false));
+    }
+}
