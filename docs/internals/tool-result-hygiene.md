@@ -38,4 +38,14 @@ truncates the JSONL transcript and writes a fresh snapshot, while
 long-term memory files (`{id}.memory.md`, the shared memory store) stay
 intact.
 
+## Terminal Query Status
+
+A finished run reports exactly one terminal `QueryStatus` wire value:
+`complete`, `partial`, `max_turns`, `aborted`, or `error`. `partial` means
+the run ended while the last result for at least one tool attempt was still
+an error or a refusal that no later same-attempt success resolved — the
+final answer must not claim that work succeeded, and headless consumers
+must not read the run as fully done. The loop re-states those failures to
+the model at the summary step before reporting `partial`.
+
 Previous: [Data Flow Summary](data-flow.md) | [Index](./README.md) | Next: [Tool Execution Pipeline](tool-execution.md)

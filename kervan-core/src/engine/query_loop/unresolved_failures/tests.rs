@@ -173,6 +173,69 @@ fn pathless_calls_key_on_tool_name() {
     assert!(note.contains("exit 1"), "note: {note}");
 }
 
+/// Regression (review B1): a pathless success must not clear a refusal
+/// from an unrelated call of the same tool — only an identical-input
+/// success resolves it. A refused Shell write followed by a successful
+/// unrelated Shell call stays owed.
+#[test]
+fn unrelated_pathless_success_does_not_clear_refusal() {
+    let uses = vec![
+        use_req(
+            "tu1",
+            "Shell",
+            serde_json::json!({"command": "cat > /etc/evil.txt"}),
+        ),
+        use_req("tu2", "Shell", serde_json::json!({"command": "echo hi"})),
+    ];
+    let mut ledger = UnresolvedFailures::new();
+    ledger.note_turn(&uses, &[refused("tu1", "Shell", "outside boundary")]);
+    ledger.note_turn(&uses, &[ok("tu2", "Shell")]);
+    let note = ledger
+        .render()
+        .expect("unrelated success must not clear the refusal");
+    assert!(note.contains("Shell"), "still owed: {note}");
+    assert!(
+        note.contains("outside boundary"),
+        "refusal reason kept: {note}"
+    );
+
+    // An identical-input success does resolve it.
+    ledger.note_turn(&uses, &[ok("tu1", "Shell")]);
+    assert!(ledger.is_empty(), "identical-input success resolves");
+}
+
+/// Errors keyed by full pathless input: two distinct failing pathless
+/// calls both stay owed, and key order is field-order independent.
+#[test]
+fn distinct_pathless_failures_are_both_listed() {
+    let uses = vec![
+        use_req("tu1", "Shell", serde_json::json!({"command": "rm x"})),
+        use_req("tu2", "Shell", serde_json::json!({"command": "rm y"})),
+    ];
+    let mut ledger = UnresolvedFailures::new();
+    ledger.note_turn(
+        &uses,
+        &[
+            error("tu1", "Shell", "exit 1: rm x"),
+            error("tu2", "Shell", "exit 1: rm y"),
+        ],
+    );
+    let note = ledger.render().expect("both failures owed");
+    assert!(note.contains("exit 1: rm x"), "first listed: {note}");
+    assert!(note.contains("exit 1: rm y"), "second listed: {note}");
+
+    // Same input with reordered JSON fields is the same attempt.
+    let reordered = vec![use_req(
+        "tu3",
+        "Shell",
+        serde_json::json!({"command": "rm x"}),
+    )];
+    ledger.note_turn(&reordered, &[ok("tu3", "Shell")]);
+    let note = ledger.render().expect("rm y still owed");
+    assert!(!note.contains("exit 1: rm x"), "resolved: {note}");
+    assert!(note.contains("exit 1: rm y"), "other still owed: {note}");
+}
+
 /// Details are secret-masked before the cap, never leaked raw (#1548:
 /// the injected note travels to the model and the transcript).
 #[test]

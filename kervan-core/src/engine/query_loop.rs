@@ -224,8 +224,8 @@ pub async fn run_query_loop(
     // Last-result-per-attempt-key tool failures (#1548): re-stated to the
     // model at the summary step and reflected as `partial` when unresolved.
     let mut unresolved = UnresolvedFailures::new();
-    // Failure note already injected at a summary step (#1548): the promise
-    // guard fires at most once per query, so this bounds re-injection too.
+    // Failure note already injected (#1548): bounds re-injection. A failure
+    // recorded after it still reports `partial`; only the prose is stale.
     let mut unresolved_note_injected = false;
     // Per-logical-turn TTFT/attempt metrics (#1167), reset when a row is written.
     let mut turn_metrics = TurnMetricsTracker::default();

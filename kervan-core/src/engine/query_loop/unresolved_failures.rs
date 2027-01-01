@@ -4,12 +4,13 @@
 //! (#1548): the refusal rides in the tool-result turn, but nothing re-states
 //! it at the summary step, and the terminal result reports `complete`. This
 //! module keeps the LAST error/refusal per attempt key (path when the call
-//! carries one, else tool name), clears a key only when a later call with
-//! the same key succeeds, and renders the survivors as a system note the
-//! loop injects before asking for the final answer. While any survivor
-//! remains the run ends `partial` (a synthetic outcome handled by the loop,
-//! not stored); only a same-key success clears it — a success on a
-//! different path does not.
+//! carries one, else tool name + the whole normalized input), clears a key
+//! only when a later call with the same key succeeds, and renders the
+//! survivors as a system note the loop injects before asking for the final
+//! answer. While any survivor remains the run ends `partial` (a synthetic
+//! outcome handled by the loop, not stored); only a same-key success
+//! clears it — a success on a different path, or an unrelated pathless
+//! call, does not.
 
 use std::collections::BTreeMap;
 
@@ -119,13 +120,49 @@ impl UnresolvedFailures {
 }
 
 /// Attempt key + human label for one call: the target path when the input
-/// carries one, else the tool name. A path-keyed retry that later succeeds
-/// clears exactly its own failure (#1548 retry-resolves case).
+/// carries one, else the tool name plus the whole normalized input. A
+/// path-keyed retry that later succeeds clears exactly its own failure
+/// (#1548 retry-resolves case); the pathless arm must key on the input so
+/// an unrelated success of the same tool (a Shell `echo hi` after a refused
+/// shell write) never clears a refusal it did not resolve.
 fn attempt_key(tool_name: &str, input: Option<&Value>) -> (String, String) {
-    if let Some(path) = input.and_then(path_of) {
-        (format!("{tool_name}:{path}"), path)
-    } else {
-        (tool_name.to_string(), tool_name.to_string())
+    match input.and_then(path_of) {
+        Some(path) => (format!("{tool_name}:{path}"), path),
+        None => (
+            format!("{tool_name}:{}", normalized_input(input)),
+            tool_name.to_string(),
+        ),
+    }
+}
+
+/// Order-insensitive rendering of one call's input for keying: object
+/// fields sorted recursively, arrays kept in order. Secrets in the input
+/// never reach the note (only failures render, and labels stay the tool
+/// name); the key intentionally keeps the whole input — hashing would
+/// collide distinct commands into a false clear.
+fn normalized_input(input: Option<&Value>) -> String {
+    match input {
+        None => String::new(),
+        Some(value) => canonical(value),
+    }
+}
+
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut fields: Vec<(&String, &Value)> = map.iter().collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            let inner: Vec<String> = fields
+                .into_iter()
+                .map(|(k, v)| format!("{k}:{}", canonical(v)))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(canonical).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
     }
 }
 
