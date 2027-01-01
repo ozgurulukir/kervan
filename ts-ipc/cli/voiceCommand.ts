@@ -8,7 +8,6 @@
 import * as readline from "readline";
 import * as path from "path";
 import * as fs from "fs";
-import * as os from "os";
 import { execFileSync } from "child_process";
 import type { IpcClient } from "../client.js";
 import {
@@ -26,6 +25,8 @@ import { resolveWhisperModel } from "../voiceModel.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
+
+import { createPrivateVoiceWavPath } from "./voiceTempPath.js";
 
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
@@ -114,7 +115,20 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     return;
   }
 
-  const tmpWav = path.join(os.tmpdir(), `kervan-voice-${Date.now()}.wav`);
+  // #1516: owner-only temp dir + pre-created 0600 file, never a
+  // predictable name directly in the shared temp root (symlink clobber).
+  let voiceTmp: { wavPath: string; dir: string };
+  try {
+    voiceTmp = createPrivateVoiceWavPath();
+  } catch (err) {
+    console.log(
+      `\n${FG_RED}Cannot create a private voice recording file: ${err}${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
+  const tmpWav = voiceTmp.wavPath;
+  const tmpDir = voiceTmp.dir;
 
   console.log(
     `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
@@ -128,6 +142,9 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     console.log(
       `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
     );
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
     deps.prompt();
     return;
   }
@@ -158,7 +175,7 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   if (!fs.existsSync(tmpWav) || fs.statSync(tmpWav).size < 100) {
     console.log(`${FG_YELLOW}Recording too short or failed.${RESET}\n`);
     try {
-      fs.unlinkSync(tmpWav);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
     deps.prompt();
     return;
@@ -235,9 +252,9 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     console.error(`${FG_RED}Transcription failed: ${err}${RESET}`);
   }
 
-  // Cleanup
+  // Cleanup the whole private dir (wav + whisper's .txt sidecar).
   try {
-    fs.unlinkSync(tmpWav);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   } catch {}
 
   deps.prompt();
