@@ -10,6 +10,9 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { scriptDirFromModuleUrl } from "../../coreBinary.js";
+
+export { scriptDirFromModuleUrl };
 
 export interface TelegramGatewayScriptOptions {
   homeDir: string;

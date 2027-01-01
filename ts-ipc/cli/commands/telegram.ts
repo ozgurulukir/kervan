@@ -14,7 +14,10 @@ import {
 import { kervanHomeOpt } from "../../config.js";
 import type { CliCommand, CliContext } from "../types.js";
 import { verifyCoreBinary } from "../../coreBinary.js";
-import { selectTelegramGatewayScript } from "./telegramGatewayScript.js";
+import {
+  scriptDirFromModuleUrl,
+  selectTelegramGatewayScript,
+} from "./telegramGatewayScript.js";
 import { telegramGatewayCmdlineVerified } from "./telegramStopTarget.js";
 
 export const telegramCommands: CliCommand[] = [
@@ -44,9 +47,7 @@ export const telegramCommands: CliCommand[] = [
       const tgLogFile = path.join(homeDir, "telegram-gateway.log");
       // The helper keeps cwd checkouts out of the default candidate list
       // (#1192); the chosen script is verified before spawn below.
-      const scriptDir = path.dirname(
-        new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
-      );
+      const scriptDir = scriptDirFromModuleUrl(import.meta.url);
       const gatewayScript = selectTelegramGatewayScript({ homeDir, scriptDir });
 
       if (subCmd === "start") {

@@ -8,13 +8,16 @@
  */
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CoreBinaryError,
   type BinaryStat,
   type StatFn,
   requireCoreBinary,
   resolveCoreBinary,
+  scriptDirFromModuleUrl,
   selectCoreBinary,
   verifyCoreBinary,
 } from "./coreBinary.js";
@@ -251,6 +254,26 @@ describe("requireCoreBinary throws the refusal, not a bare name (#712)", () => {
       () => requireCoreBinary(selection),
       /writable by group or others/,
     );
+  });
+});
+
+describe("scriptDirFromModuleUrl (#1524)", () => {
+  it("decodes percent-encoded characters in the module path", () => {
+    // URL.pathname keeps %20/%23/%25, so an install under such a directory
+    // resolved a scriptDir that never exists on disk.
+    const installDir = path.resolve("My Projects", "kervan#100%", "ts-ipc");
+    const moduleUrl = pathToFileURL(path.join(installDir, "coreBinary.ts"));
+    assert.equal(scriptDirFromModuleUrl(moduleUrl), installDir);
+    assert.equal(scriptDirFromModuleUrl(moduleUrl.href), installDir);
+  });
+
+  it("wires scriptDirOfThisPackage through the decoded helper", () => {
+    const source = fs.readFileSync(
+      fileURLToPath(new URL("./coreBinary.ts", import.meta.url)),
+      "utf8",
+    );
+    assert.match(source, /scriptDirFromModuleUrl\(import\.meta\.url\)/);
+    assert.doesNotMatch(source, /\.pathname/);
   });
 });
 

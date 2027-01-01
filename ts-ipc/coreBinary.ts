@@ -22,6 +22,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** The filesystem facts we assert on a resolved binary. */
 export interface BinaryStat {
@@ -70,9 +71,21 @@ const defaultStat: StatFn = (candidate) => {
   }
 };
 
+/**
+ * Directory of a module, decoded from its URL (#1524).
+ *
+ * The URL pathname percent-encodes spaces, `#` and `%`, so an install under
+ * such a directory resolved a scriptDir that never exists on disk;
+ * `fileURLToPath` decodes (and strips the leading `/` off a Windows drive
+ * letter) the way the filesystem expects.
+ */
+export function scriptDirFromModuleUrl(moduleUrl: string | URL): string {
+  return path.dirname(fileURLToPath(moduleUrl));
+}
+
 function scriptDirOfThisPackage(): string {
   try {
-    return path.dirname(new URL(import.meta.url).pathname);
+    return scriptDirFromModuleUrl(import.meta.url);
   } catch {
     return "";
   }
