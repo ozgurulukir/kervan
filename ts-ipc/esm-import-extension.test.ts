@@ -174,7 +174,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli/status.ts": ["node:fs"],
   "cli/daemonStopTarget.ts": ["node:fs", "node:path"],
   "cli/commands/telegram.ts": ["node:child_process", "node:fs", "node:path"],
-  "cli/commands/telegramGatewayScript.ts": ["node:fs", "node:path", "node:url"],
+  "cli/commands/telegramGatewayScript.ts": ["node:fs", "node:path"],
   "cli/telegramGatewayScript.ts": ["node:fs", "node:path"],
   "cli/commands/telegramStopTarget.ts": ["node:fs", "node:path"],
   "cli/telemetryRunner.ts": ["node:fs"],
