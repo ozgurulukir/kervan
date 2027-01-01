@@ -56,6 +56,15 @@ docs/plans/
 .kervan/catalog-events.db*
 .kervan/catalog.jsonl
 .kervan/memory.jsonl
+# Memory store sidecars are all written BESIDE memory.jsonl (project store =
+# <cwd>/.kervan/), so every machine-local copy lands in the checkout:
+#   audit trail (#1362), idle-time proposals (#1369), archive (decay),
+#   two-file recovery journal (#1245), and the pid+counter rewrite temp.
+.kervan/memory_audit.jsonl
+.kervan/memory_proposals.jsonl
+.kervan/memory_archive.jsonl
+.kervan/memory_two_file.journal.json
+.kervan/memory.jsonl.tmp.*
 .kervan/worktrees/
 # verify-all receipt (#1553): machine-local proof of a green run, never tracked.
 .kervan/verify-receipt
