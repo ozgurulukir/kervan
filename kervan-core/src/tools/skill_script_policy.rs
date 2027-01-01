@@ -24,10 +24,57 @@ pub(crate) const SKILL_SCRIPT_FORBIDDEN: [&str; 17] = [
 /// expand a second command (chaining, piping, substitution, redirection,
 /// brace expansion, escaping, or a second line). Shared with the permission
 /// rule matcher so an allow glob can never authorize a compound command.
+///
+/// Quote-aware (#1549): operators and parentheses inside single quotes are
+/// literal text, so a quoted SQL argument such as
+/// `sqlite3 db "SELECT COUNT(*) FROM t"` (or `'a;b'`) does not read as a
+/// subshell/chain. Inside double quotes the same literal characters are
+/// ignored EXCEPT the sequences that still expand there — `$(`, `` ` `` and
+/// `$` itself, which can introduce a substitution.
+///
+/// The skill-script allowance keeps the cruder [`SKILL_SCRIPT_FORBIDDEN`]
+/// scan in [`skill_script_path_tokens`]: an activated script invocation has
+/// no quoted SQL argument to protect, so there the conservative superset is
+/// the right default.
 pub(crate) fn contains_shell_control(command: &str) -> bool {
-    SKILL_SCRIPT_FORBIDDEN
-        .iter()
-        .any(|needle| command.contains(needle))
+    let chars: Vec<char> = command.chars().collect();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if q == '"' {
+                // Inside POSIX double quotes a backslash escapes only `$`,
+                // `` ` ``, `"`, `\` and newline — and the escaped char is then
+                // literal, so skip the pair (`\$5` stays a price, not a
+                // substitution; `\\$(...)` still trips on the unescaped `$`
+                // that follows the consumed pair).
+                if c == '\\' && matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n')) {
+                    i += 2;
+                    continue;
+                }
+                if c == '$' || c == '`' {
+                    return true;
+                }
+            }
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                i += 1;
+            }
+            '\\' => return true,
+            '$' | '`' => return true,
+            ';' | '|' | '&' | '>' | '<' | '(' | ')' | '{' | '}' | '\n' | '\r' => return true,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// Allowlisted script interpreters permitted as token 0 when invoking a bundled
@@ -230,60 +277,4 @@ pub(crate) fn emit_skill_script_allowed(audit: Option<(std::path::PathBuf, Strin
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::collections::HashSet;
-    use std::sync::{Arc, RwLock};
-    use tempfile::tempdir;
-
-    fn bash_input(cmd: &str) -> Value {
-        json!({ "command": cmd })
-    }
-
-    #[test]
-    fn rejects_arbitrary_commands_and_inline_eval_flags() {
-        let tmp = tempdir().unwrap();
-        let skill_dir = tmp.path().join("my-skill");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        let script = skill_dir.join("script.sh");
-        std::fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
-        let script_str = script.display().to_string();
-
-        let cell = Arc::new(RwLock::new(HashSet::from([skill_dir.clone()])));
-        let dirs = Some(&cell);
-
-        // Must reject inline-eval flags and arbitrary commands
-        for cmd in [
-            format!("ruby -e 'system \"id\"' {script_str}"),
-            format!("perl -E 'say 1' {script_str}"),
-            format!("node --eval 'process.exit()' {script_str}"),
-            format!("python3 -m http.server {script_str}"),
-            format!("rm -rf {script_str}"),
-            format!("cat {script_str}"),
-            format!("env sh {script_str}"),
-        ] {
-            assert_eq!(
-                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
-                None,
-                "must reject command: {cmd}"
-            );
-        }
-
-        // Must allow direct absolute executable or allowlisted interpreter with script as token 1
-        assert!(
-            skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&script_str)).is_some(),
-            "direct absolute script must be allowed"
-        );
-        assert!(
-            skill_script_dir_allowed(
-                true,
-                dirs,
-                "Bash",
-                &bash_input(&format!("python3 {script_str} --flag"))
-            )
-            .is_some(),
-            "allowlisted interpreter with script as token 1 must be allowed"
-        );
-    }
-}
+mod tests;

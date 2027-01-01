@@ -196,6 +196,31 @@ fn shell_usage_non_alnum_program_dropped() {
 }
 
 #[test]
+fn shell_usage_quoted_sql_parentheses_not_subshell() {
+    // #1549: parentheses inside a quoted SQL argument are literal text.
+    for cmd in [
+        "sqlite3 db \"SELECT COUNT(*) FROM t\"",
+        "sqlite3 db 'SELECT COUNT(*) FROM t'",
+        "sqlite3 db \"SELECT * FROM t WHERE a IN (SELECT x FROM y)\"",
+    ] {
+        let (programs, mask) = shell_usage_of(cmd);
+        assert_eq!(programs, ["sqlite3"], "programs for {cmd:?}");
+        assert_eq!(mask & SHAPE_SUBSHELL, 0, "no subshell for {cmd:?}");
+        assert_eq!(mask & SHAPE_SUBST, 0, "no substitution for {cmd:?}");
+    }
+}
+
+#[test]
+fn shell_usage_unquoted_subshell_and_subst_still_flagged() {
+    let (_, mask) = shell_usage_of("(cd /tmp && ls)");
+    assert_ne!(mask & SHAPE_SUBSHELL, 0);
+    let (_, mask) = shell_usage_of("echo $(git rev-parse HEAD)");
+    assert_ne!(mask & SHAPE_SUBST, 0);
+    let (_, mask) = shell_usage_of("sqlite3 db SELECT COUNT(*) FROM t");
+    assert_ne!(mask & SHAPE_SUBSHELL, 0, "unquoted parens still flag");
+}
+
+#[test]
 fn shell_usage_control_keyword_after_leading_space() {
     // `first_word` must trim leading whitespace so a control keyword that opens
     // a later segment (`a; if …`) is still detected.
