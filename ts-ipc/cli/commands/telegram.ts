@@ -112,9 +112,14 @@ export const telegramCommands: CliCommand[] = [
           tsxCandidates.find((p) => fs.existsSync(p)) ||
           path.join(path.dirname(process.execPath), "tsx");
 
-        // Spawn gateway as detached background process
-        const logFd = fs.openSync(tgLogFile, "a");
+        // Spawn gateway as detached background process. The log open and
+        // spawn setup stay inside the try (#1525): a state root that does
+        // not exist or is not writable must print an error and re-prompt,
+        // not escape `execute` as an unhandled rejection that kills the
+        // REPL (registry/cli.ts/pasteInput never catch it).
+        let logFd: number | undefined;
         try {
+          logFd = fs.openSync(tgLogFile, "a");
           const child = spawn(process.execPath, [tsxPath, gatewayScript], {
             cwd: homeDir,
             stdio: ["ignore", logFd, logFd],
@@ -132,8 +137,18 @@ export const telegramCommands: CliCommand[] = [
           );
           console.log(`${DIM}  Log: ${tgLogFile}${RESET}`);
           console.log(`${DIM}  PID file: ${tgPidFile}${RESET}\n`);
+        } catch (err) {
+          console.error(
+            `\n${FG_RED}Failed to start Telegram gateway: ${err}${RESET}\n`,
+          );
+          ctx.printPrompt();
+          return;
         } finally {
-          fs.closeSync(logFd);
+          if (logFd !== undefined) {
+            try {
+              fs.closeSync(logFd);
+            } catch {}
+          }
         }
       } else if (subCmd === "stop") {
         if (!fs.existsSync(tgPidFile)) {
