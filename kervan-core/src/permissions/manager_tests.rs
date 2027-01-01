@@ -150,6 +150,39 @@ fn canonical_shell_field_ignores_a_chained_command() {
 }
 
 #[test]
+fn canonical_shell_field_treats_quoted_sql_parens_as_literal() {
+    // #1549: `COUNT(*)` inside a quoted argument is not a subshell, so a
+    // `sqlite3 *` allow glob still authorizes it; an unquoted or genuinely
+    // substituting command behind the same prefix does not ride the rule.
+    let rule = PermissionRule {
+        tool_name: "Bash".to_string(),
+        rule_content: Some("sqlite3 *".to_string()),
+    };
+    let sql = serde_json::json!({ "command": "sqlite3 db \"SELECT COUNT(*) FROM t\"" }).to_string();
+    assert!(matches_rule(
+        &rule,
+        "Bash",
+        Some(&sql),
+        InputMatchScope::CanonicalField("command")
+    ));
+    let subshell =
+        serde_json::json!({ "command": "sqlite3 db \"SELECT 1\"; (rm -rf /)" }).to_string();
+    assert!(!matches_rule(
+        &rule,
+        "Bash",
+        Some(&subshell),
+        InputMatchScope::CanonicalField("command")
+    ));
+    let subst = serde_json::json!({ "command": "sqlite3 \"$(id)\"" }).to_string();
+    assert!(!matches_rule(
+        &rule,
+        "Bash",
+        Some(&subst),
+        InputMatchScope::CanonicalField("command")
+    ));
+}
+
+#[test]
 fn allow_rule_ignores_decoy_fields_when_canonical_field_is_declared() {
     // CronTool's canonical action field is `operation`. An allow rule for
     // `list` must NOT auto-approve a destructive `remove` that merely
