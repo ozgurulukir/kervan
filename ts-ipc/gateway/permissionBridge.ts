@@ -114,6 +114,20 @@ export class BasePermissionManager<
   protected lastResolved = new Map<TKey, number>();
 
   /**
+   * Drop `lastResolved` entries older than the late-reply grace window. A
+   * long-running gateway sees unbounded distinct chat/phone keys, so without
+   * a periodic prune the map grows for the life of the process. Called from
+   * the register/resolve paths so pruning rides normal traffic and needs no
+   * timer of its own. (Entries at or inside the window are kept: a decision
+   * keyword arriving within the grace is still recognised as a late reply.)
+   */
+  protected pruneLastResolved(now: number = Date.now()): void {
+    for (const [key, at] of this.lastResolved) {
+      if (now - at >= LATE_REPLY_GRACE_MS) this.lastResolved.delete(key);
+    }
+  }
+
+  /**
    * Register a new pending permission request for a channel key.
    * If a previous request was pending, it is superseded and its timer cancelled.
    */
@@ -123,6 +137,7 @@ export class BasePermissionManager<
     onExpire: PermissionExpireCallback<TKey>,
     timeoutMs: number = PERMISSION_TIMEOUT_MS,
   ): void {
+    this.pruneLastResolved();
     const existing = this.pending.get(key);
     const oldTimer = this.timers.get(key);
     if (oldTimer) {
@@ -212,6 +227,7 @@ export class BasePermissionManager<
     target: PermissionRpcTarget,
     ruleOverride?: string,
   ): Promise<{ decision: PermissionDecision; delivered: boolean } | null> {
+    this.pruneLastResolved();
     const current = this.pending.get(key);
     if (!current) return null;
 

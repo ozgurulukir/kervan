@@ -186,8 +186,14 @@ export class TurnSession<TKey> {
           this.retryWaiting();
         }
         // An enqueue racing the final empty-check must not strand its message.
-        if (this.active === null && this.queues.get(key)?.length)
+        // Once empty, release the per-key queue entry so a long-running
+        // gateway does not retain every chat/phone key forever; a later
+        // submit() recreates the queue (and its own drain) on demand.
+        if (this.active === null && this.queues.get(key)?.length) {
           void this.drain(key);
+        } else if (!this.queues.get(key)?.length) {
+          this.queues.delete(key);
+        }
       }
     }
   }
