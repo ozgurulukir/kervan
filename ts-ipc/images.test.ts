@@ -1,16 +1,30 @@
-import { describe, it, afterEach } from "node:test";
+import { describe, it, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   saveBase64Image,
   ensureImageDir,
   IMAGE_DIR,
+  imageDir,
   imageFileExt,
 } from "./images.js";
 
+const isWin = process.platform === "win32";
+
 describe("images.ts - image saving and directory management", () => {
   const testFilesToClean: string[] = [];
+  let sandbox: string | undefined;
+  let prevEnv: string | undefined;
+
+  beforeEach(() => {
+    prevEnv = process.env.KERVAN_IMAGE_DIR;
+    // Hermetic: every write lands in a per-test sandbox under the OS
+    // temp root, never the real image directory.
+    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-images-test-"));
+    process.env.KERVAN_IMAGE_DIR = path.join(sandbox, "kervan-images");
+  });
 
   afterEach(() => {
     for (const file of testFilesToClean) {
@@ -21,13 +35,36 @@ describe("images.ts - image saving and directory management", () => {
       }
     }
     testFilesToClean.length = 0;
+    if (prevEnv === undefined) delete process.env.KERVAN_IMAGE_DIR;
+    else process.env.KERVAN_IMAGE_DIR = prevEnv;
+    if (sandbox) {
+      try {
+        fs.rmSync(sandbox, { recursive: true, force: true });
+      } catch {}
+    }
+    sandbox = undefined;
   });
 
   it("ensureImageDir creates the directory if it does not exist", () => {
-    // If directory exists, we don't necessarily want to remove it if it contains other files,
-    // but ensureImageDir should execute without error either way.
     ensureImageDir();
-    assert.equal(fs.existsSync(IMAGE_DIR), true);
+    assert.equal(fs.existsSync(imageDir()), true);
+  });
+
+  it("imageDir defaults under os.tmpdir(), never a hardcoded /tmp literal (#1497)", () => {
+    delete process.env.KERVAN_IMAGE_DIR;
+    const derived = imageDir();
+    assert.ok(derived.startsWith(path.resolve(os.tmpdir())));
+    assert.ok(derived.endsWith(path.join("kervan-images")));
+    // The env override wins when absolute...
+    if (sandbox) {
+      process.env.KERVAN_IMAGE_DIR = path.join(sandbox, "x");
+      assert.equal(imageDir(), path.join(sandbox, "x"));
+    }
+    // ...but a relative override is ignored rather than redirected into cwd.
+    process.env.KERVAN_IMAGE_DIR = "relative-evil";
+    assert.ok(imageDir().startsWith(path.resolve(os.tmpdir())));
+    // IMAGE_DIR remains an absolute snapshot for existing readers.
+    assert.ok(path.isAbsolute(IMAGE_DIR));
   });
 
   it("saveBase64Image decodes base64 string data and writes binary content to file", () => {
@@ -39,14 +76,68 @@ describe("images.ts - image saving and directory management", () => {
     testFilesToClean.push(savedPath);
 
     assert.equal(fs.existsSync(savedPath), true);
-    // saveBase64Image resolves IMAGE_DIR, so compare against the resolved
-    // form ("/tmp/..." is a cwd-drive-relative path on Windows).
-    assert.ok(savedPath.startsWith(path.resolve(IMAGE_DIR)));
+    assert.ok(savedPath.startsWith(path.resolve(imageDir())));
     assert.ok(savedPath.endsWith(".png"));
 
     const writtenBuffer = fs.readFileSync(savedPath);
     assert.equal(writtenBuffer.toString("utf-8"), rawContent);
   });
+
+  it("saveBase64Image writes files owner-only (0600) and resolves unpredictable names (#1497)", () => {
+    const a = saveBase64Image(
+      Buffer.from("one").toString("base64"),
+      "image/png",
+    );
+    const b = saveBase64Image(
+      Buffer.from("two").toString("base64"),
+      "image/png",
+    );
+    testFilesToClean.push(a, b);
+    // Two saves inside the same second must not collide on a predictable name.
+    assert.notEqual(a, b);
+    assert.match(path.basename(a), /^kervan-[0-9a-f-]{36}\.png$/);
+    if (!isWin) {
+      assert.equal(fs.statSync(a).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(b).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(imageDir()).mode & 0o777, 0o700);
+    }
+  });
+
+  it(
+    "ensureImageDir tightens a pre-existing permissive directory to 0700 (#1497)",
+    { skip: isWin },
+    () => {
+      const dir = imageDir();
+      fs.mkdirSync(dir, { recursive: true });
+      fs.chmodSync(dir, 0o755);
+      ensureImageDir();
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    },
+  );
+
+  it(
+    "ensureImageDir refuses a symlinked image directory instead of following it (#1497)",
+    { skip: isWin },
+    () => {
+      const target = path.join(sandbox ?? os.tmpdir(), "elsewhere");
+      fs.mkdirSync(target, { recursive: true });
+      fs.symlinkSync(target, imageDir(), "dir");
+      assert.throws(() => ensureImageDir(), /not a plain directory/);
+      assert.throws(
+        () => saveBase64Image(Buffer.from("x").toString("base64"), "image/png"),
+        /not a plain directory/,
+      );
+    },
+  );
+
+  it(
+    "ensureImageDir refuses an image path that is a regular file (#1497)",
+    { skip: isWin },
+    () => {
+      fs.writeFileSync(imageDir(), "planted");
+      assert.throws(() => ensureImageDir(), /not a plain directory/);
+    },
+  );
 
   it("saveBase64Image normalizes jpeg to jpg extension", () => {
     const base64Data = Buffer.from("fake jpeg payload").toString("base64");
@@ -92,7 +183,7 @@ describe("images.ts - image saving and directory management", () => {
     testFilesToClean.push(savedPath);
 
     assert.ok(
-      path.resolve(savedPath).startsWith(path.resolve(IMAGE_DIR) + path.sep),
+      path.resolve(savedPath).startsWith(path.resolve(imageDir()) + path.sep),
     );
     assert.ok(savedPath.endsWith(".png"));
   });
