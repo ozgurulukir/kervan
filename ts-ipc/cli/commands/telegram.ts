@@ -15,6 +15,7 @@ import { kervanHomeOpt } from "../../config.js";
 import type { CliCommand, CliContext } from "../types.js";
 import { verifyCoreBinary } from "../../coreBinary.js";
 import { selectTelegramGatewayScript } from "./telegramGatewayScript.js";
+import { telegramGatewayCmdlineVerified } from "./telegramStopTarget.js";
 
 export const telegramCommands: CliCommand[] = [
   {
@@ -146,24 +147,10 @@ export const telegramCommands: CliCommand[] = [
                 fs.unlinkSync(tgPidFile);
               } catch {}
             } else {
-              // Verify process identity (check cmdline on Linux)
-              let verified = true;
-              if (process.platform === "linux") {
-                try {
-                  const cmdline = fs.readFileSync(
-                    `/proc/${pid}/cmdline`,
-                    "utf-8",
-                  );
-                  if (
-                    !cmdline.includes("telegram") &&
-                    !cmdline.includes("gateway")
-                  ) {
-                    verified = false;
-                  }
-                } catch {
-                  verified = false;
-                }
-              }
+              // Verify process identity by exact argv (#1522): a substring
+              // cmdline check would SIGTERM a recycled pid whose argv merely
+              // contains "gateway". Off Linux the helper defers (true).
+              const verified = telegramGatewayCmdlineVerified(pid);
 
               if (!verified) {
                 console.log(
