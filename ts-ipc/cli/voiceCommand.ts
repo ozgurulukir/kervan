@@ -27,6 +27,38 @@ import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
 
+/**
+ * Create the recording target inside a fresh owner-only (0700) temp
+ * directory and pre-create it empty with mode 0600 (#1516).
+ *
+ * The old `kervan-voice-${Date.now()}.wav` directly in `os.tmpdir()` was
+ * predictable to the millisecond, so a local attacker on a shared /tmp
+ * could pre-plant a symlink there pointing at a victim file (e.g.
+ * `~/.kervan/config.json`) and the recorder's `O_CREAT|O_TRUNC` open
+ * would follow it and clobber the target. `mkdtempSync` generates an
+ * unguessable 0700 directory (mode 0700 regardless of umask) that other
+ * users cannot traverse; inside it the leaf name is fixed and
+ * unguessable-by-containment, and `O_EXCL|O_NOFOLLOW` refuses any leaf
+ * planted there. Pre-creating the empty file means the recorder opens an
+ * existing owner-only regular file inside the private dir instead of
+ * creating one at a predictable public path.
+ */
+export function createPrivateVoiceWavPath(tmpRoot: string = os.tmpdir()): {
+  wavPath: string;
+  dir: string;
+} {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, "kervan-voice-"));
+  const wavPath = path.join(dir, "recording.wav");
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(wavPath, flags, 0o600);
+  fs.closeSync(fd);
+  return { wavPath, dir };
+}
+
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
   client: IpcClient;
@@ -114,7 +146,20 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     return;
   }
 
-  const tmpWav = path.join(os.tmpdir(), `kervan-voice-${Date.now()}.wav`);
+  // #1516: owner-only temp dir + pre-created 0600 file, never a
+  // predictable name directly in the shared temp root (symlink clobber).
+  let voiceTmp: { wavPath: string; dir: string };
+  try {
+    voiceTmp = createPrivateVoiceWavPath();
+  } catch (err) {
+    console.log(
+      `\n${FG_RED}Cannot create a private voice recording file: ${err}${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
+  const tmpWav = voiceTmp.wavPath;
+  const tmpDir = voiceTmp.dir;
 
   console.log(
     `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
@@ -128,6 +173,9 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     console.log(
       `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
     );
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
     deps.prompt();
     return;
   }
@@ -158,7 +206,7 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   if (!fs.existsSync(tmpWav) || fs.statSync(tmpWav).size < 100) {
     console.log(`${FG_YELLOW}Recording too short or failed.${RESET}\n`);
     try {
-      fs.unlinkSync(tmpWav);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
     deps.prompt();
     return;
@@ -235,9 +283,9 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
     console.error(`${FG_RED}Transcription failed: ${err}${RESET}`);
   }
 
-  // Cleanup
+  // Cleanup the whole private dir (wav + whisper's .txt sidecar).
   try {
-    fs.unlinkSync(tmpWav);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   } catch {}
 
   deps.prompt();
