@@ -10,6 +10,19 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Directory of the calling module, decoded from its URL (#1524).
+ *
+ * `URL.pathname` percent-encodes spaces, `#` and `%`, so an install under
+ * such a directory resolved a scriptDir that never exists on disk;
+ * `fileURLToPath` decodes (and strips the leading `/` off a Windows drive
+ * letter) the way the filesystem expects.
+ */
+export function scriptDirFromModuleUrl(moduleUrl: string | URL): string {
+  return path.dirname(fileURLToPath(moduleUrl));
+}
 
 export interface TelegramGatewayScriptOptions {
   homeDir: string;

@@ -3,13 +3,14 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CoreBinaryError,
   type BinaryStat,
   verifyCoreBinary,
 } from "../../coreBinary.js";
 import {
+  scriptDirFromModuleUrl,
   selectTelegramGatewayScript,
   telegramGatewayCandidates,
 } from "./telegramGatewayScript.js";
@@ -94,12 +95,29 @@ describe("telegram gateway script candidate gating (#1192)", () => {
     assert.equal(selected, HOME_SCRIPT);
   });
 
+  it("decodes percent-encoded characters in the module path (#1524)", () => {
+    // URL.pathname keeps %20/%23/%25, so an install under such a directory
+    // resolved a scriptDir that never exists on disk.
+    const installDir = path.resolve(
+      "My Projects",
+      "kervan#100%",
+      "ts-ipc",
+      "cli",
+      "commands",
+    );
+    const moduleUrl = pathToFileURL(path.join(installDir, "telegram.ts"));
+    assert.equal(scriptDirFromModuleUrl(moduleUrl), installDir);
+    assert.equal(scriptDirFromModuleUrl(moduleUrl.href), installDir);
+  });
+
   it("wires the helper and the pre-spawn verification into the command", () => {
     const source = fs.readFileSync(
       fileURLToPath(new URL("./telegram.ts", import.meta.url)),
       "utf8",
     );
     assert.match(source, /selectTelegramGatewayScript\(/);
+    assert.match(source, /scriptDirFromModuleUrl\(import\.meta\.url\)/);
+    assert.doesNotMatch(source, /\.pathname/);
     assert.match(source, /verifyCoreBinary\(gatewayScript\)/);
     assert.doesNotMatch(source, /process\.cwd\(\), "gateways"/);
   });
