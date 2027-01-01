@@ -306,6 +306,29 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal(session.queueLength("a"), 0);
   });
 
+  test("a drained queue key is released instead of retained", async () => {
+    const { gates, session } = harness();
+
+    assert.equal(session.submit("a", "m1"), true);
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+
+    assert.equal(session.isProcessing, false);
+    assert.equal(session.queueLength("a"), 0);
+    const queues = (session as unknown as { queues: Map<string, string[]> })
+      .queues;
+    assert.equal(queues.has("a"), false);
+
+    // The released key stays fully reusable.
+    assert.equal(session.submit("a", "m2"), true);
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+    assert.equal(queues.has("a"), false);
+  });
+
   test("a throwing onEvent hook cannot corrupt accumulation or the settle", async () => {
     let hookCalls = 0;
     const { gates, session } = harness({

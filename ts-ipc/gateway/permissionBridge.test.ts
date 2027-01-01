@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import {
   BasePermissionManager,
+  LATE_REPLY_GRACE_MS,
   parsePermissionReply,
   formatPermissionRequest,
 } from "./permissionBridge.js";
@@ -125,5 +126,48 @@ describe("Gateway PermissionBridge", () => {
       /123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/,
     );
     assert.match(joined, /REDACTED/);
+  });
+
+  it("prunes stale lastResolved entries on resolve and register", async () => {
+    const originalNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+      const target = {
+        async request() {
+          return { delivered: true };
+        },
+      };
+      const pm = new BasePermissionManager<string>();
+      const lastResolved = (
+        pm as unknown as { lastResolved: Map<string, number> }
+      ).lastResolved;
+
+      pm.registerPending(
+        "chat-old",
+        { tool_use_id: "tu-old", tool_name: "bash" },
+        () => {},
+        10,
+      );
+      await pm.resolvePending("chat-old", "allow", target);
+      assert.deepEqual([...lastResolved.keys()], ["chat-old"]);
+
+      // Past the late-reply grace window, registering chat-new prunes
+      // chat-old instead of retaining it indefinitely.
+      now += LATE_REPLY_GRACE_MS + 1;
+      pm.registerPending(
+        "chat-new",
+        { tool_use_id: "tu-new", tool_name: "bash" },
+        () => {},
+        10,
+      );
+      assert.equal(lastResolved.has("chat-old"), false);
+
+      await pm.resolvePending("chat-new", "allow", target);
+      assert.deepEqual([...lastResolved.keys()], ["chat-new"]);
+      pm.cleanup();
+    } finally {
+      Date.now = originalNow;
+    }
   });
 });
