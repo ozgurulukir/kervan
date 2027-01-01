@@ -21,6 +21,7 @@ import {
   RESET,
 } from "../colors.js";
 import { startVoiceRecorder } from "./voiceRecorder.js";
+import { waitForEnterToStop } from "./voiceStopWait.js";
 import { resolveWhisperModel } from "../voiceModel.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
@@ -31,8 +32,28 @@ import { createPrivateVoiceWavPath } from "./voiceTempPath.js";
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
   client: IpcClient;
-  /** Re-prompt the REPL (rl.prompt()). */
+  /**
+   * The REPL's own readline interface. The stop-recording wait must run on
+   * it: a second interface on the same stdin pauses the shared stream when
+   * closed and never resumes it (#1499).
+   */
+  rl: readline.Interface;
+  /**
+   * Re-prompt the REPL (rl.prompt()). Must be a no-op once the interface is
+   * closed: prompt() after close throws "readline was closed", so the wired
+   * seam guards on the rl `close` event instead of trusting call timing.
+   */
   prompt(): void;
+  /**
+   * Whether a permission (or /voice) question is already pending on the
+   * shared rl. A second `rl.question()` does NOT queue on Node 24: it
+   * replaces the pending callback, silently dropping the first answer —
+   * for a permission prompt that misroutes `y`/`a`/`n` semantics. The stop
+   * wait refuses to start while this reports true.
+   */
+  isQuestionPending(): boolean;
+  /** Mark the voice stop wait pending so permission prompts defer. */
+  setVoiceStopPending(pending: boolean): void;
   /** Reset render state and arm the spinner for a new turn. */
   beginTurn(): void;
   /// Failed-submit teardown (#1509): stop the spinner/stream and idle
@@ -46,8 +67,11 @@ export interface VoiceCommandDeps {
   takePendingAttachments(): Array<Record<string, unknown>>;
 }
 
-/**
- * Submit a voice transcript as an interactive turn.
+// Re-exported so existing imports/tests keep one seam; the implementation
+// lives in ./voiceStopWait.ts (#1499 review: keep this file under the cap).
+export { isRlClosed, waitForEnterToStop } from "./voiceStopWait.js";
+
+/** Submit a voice transcript as an interactive turn.
  *
  * The turn ceiling is passed explicitly: `IpcClient.request` otherwise applies
  * its 30 s default, so any voice turn that runs longer than 30 s rejects with a
@@ -63,6 +87,19 @@ export async function submitVoiceTurn(
 
 export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const { client } = deps;
+  // A permission question owns the shared rl right now: a second question()
+  // would replace its callback and silently drop the pending answer, whose
+  // parse includes allow/allow_always (#1499 review B2). Refuse /voice until
+  // it clears; the daemon request stays pending server-side (deny is its
+  // timeout path), so nothing is auto-answered. prompt() is the no-op-safe
+  // seam, so this is also the closed-interface path.
+  if (deps.isQuestionPending()) {
+    console.log(
+      `\n${FG_YELLOW}Finish answering the pending prompt first, then run /voice again.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
   // Voice input: record audio via arecord, transcribe via whisper-cli
   const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
   // State root, with a read-only fallback to the pre-#705 real-home model and
@@ -150,18 +187,16 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   }
   const recProc = recorderProc;
 
-  // Wait for Enter to stop recording
-  await new Promise<void>((resolve) => {
-    const stopRl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-    stopRl.once("line", () => {
-      stopRl.close();
-      recProc.kill("SIGTERM");
-      resolve();
-    });
-  });
+  // Wait for Enter to stop recording — on the REPL's own interface, never a
+  // second one on the shared stdin (#1499). Defer permission prompts until
+  // this settles so neither side's question() replaces the other's callback.
+  deps.setVoiceStopPending(true);
+  try {
+    await waitForEnterToStop(deps.rl);
+  } finally {
+    deps.setVoiceStopPending(false);
+  }
+  recProc.kill("SIGTERM");
 
   // Wait for process to exit
   await new Promise<void>((resolve) => {

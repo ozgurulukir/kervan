@@ -28,7 +28,7 @@
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636); panic hook installation at process entry (#777); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 811,
-    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
+    "max": 829,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052); shared-rl question gate: voiceStopPending deferral, safePrompt, permission drain (#1499)"
   }
 }

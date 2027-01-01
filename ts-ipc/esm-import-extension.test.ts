@@ -184,6 +184,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli/imageExtract.ts": [],
   "cli/daemonStartup.ts": ["child_process"],
   "cli/voiceCommand.ts": ["readline", "path", "fs", "child_process"],
+  "cli/voiceStopWait.ts": ["readline"],
   "cli/voiceTempPath.ts": ["path", "fs", "os"],
   "cli/pasteInput.ts": ["readline"],
   "cli/voiceRecorder.ts": ["node:child_process"],
