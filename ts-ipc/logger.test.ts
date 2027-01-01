@@ -131,6 +131,27 @@ test("masks bare Telegram tokens of real 33/34/36-char lengths (#1496)", () => {
   }
 });
 
+test("masks bot-prefixed Telegram tokens in API URLs (#1496 follow-up)", () => {
+  const suffix34 = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+  for (const line of [
+    `https://api.telegram.org/file/bot123456789:${suffix34}/doc.pdf`,
+    `https://api.telegram.org/bot123456789:${suffix34}/getMe`,
+  ]) {
+    const out = redactSensitiveText(line);
+    assert.ok(!out.includes(suffix34), out);
+    assert.ok(!out.includes("123456789"), out);
+  }
+  // The optional `bot` prefix must not widen the bare shape: a token-shaped
+  // run embedded in a longer word, or with a 7/11-digit id, stays untouched.
+  for (const line of [
+    `robot123456789:${suffix34}`,
+    `bot1234567:${suffix34}`,
+    `bot12345678901:${suffix34}`,
+  ]) {
+    assert.equal(redactSensitiveText(line), line, `over-masked ${line}`);
+  }
+});
+
 test("masks a bare PEM header without a body", () => {
   const out = redactSensitiveText(
     "cert dump: -----BEGIN OPENSSH PRIVATE KEY----- end",
