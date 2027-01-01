@@ -16,7 +16,9 @@ describe("imageExtract.ts - multiple images in one tool result (#1513)", () => {
     prevEnv = process.env.KERVAN_IMAGE_DIR;
     // Hermetic: every write lands in a per-test sandbox under the OS
     // temp root, never the real image directory.
-    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-images-test-"));
+    // Space in the prefix pins the savedPaths() parser against tmpdirs
+    // whose paths contain spaces (e.g. Windows profiles).
+    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "kervan images test-"));
     process.env.KERVAN_IMAGE_DIR = path.join(sandbox, "kervan-images");
     printed = [];
     prevLog = console.log;
@@ -38,10 +40,16 @@ describe("imageExtract.ts - multiple images in one tool result (#1513)", () => {
   });
 
   function savedPaths(): string[] {
-    return printed
-      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""))
-      .map((line) => line.match(/Image saved: (\S+)/)?.[1])
-      .filter((p): p is string => typeof p === "string" && p.length > 0);
+    return (
+      printed
+        .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""))
+        // Space-tolerant: the path (which may contain spaces) runs to its
+        // extension, followed by whitespace (optional prompt) or end of line.
+        .map(
+          (line) => line.match(/Image saved: (.+?\.[A-Za-z0-9]+)(?:\s|$)/)?.[1],
+        )
+        .filter((p): p is string => typeof p === "string" && p.length > 0)
+    );
   }
 
   it("saves two distinct base64 images in one content array to distinct files without overwriting", () => {
@@ -114,6 +122,7 @@ describe("imageExtract.ts - multiple images in one tool result (#1513)", () => {
   it("handles top-level and MCP image shapes without colliding across calls", () => {
     // Top-level and MCP shapes require >100 base64 chars, so pad payloads.
     const topPayload = "TOP-" + "x".repeat(100);
+    const mcpTopPayload = "MCPTOP-" + "z".repeat(100);
     const mcpPayload = "MCP-" + "y".repeat(100);
     const topLevel = {
       type: "image",
@@ -122,6 +131,12 @@ describe("imageExtract.ts - multiple images in one tool result (#1513)", () => {
         media_type: "image/png",
         data: Buffer.from(topPayload).toString("base64"),
       },
+    };
+    // Case 2: top-level MCP image { type: "image", data, mimeType }.
+    const mcpTopLevel = {
+      type: "image",
+      mimeType: "image/png",
+      data: Buffer.from(mcpTopPayload).toString("base64"),
     };
     const mcp = {
       content: [
@@ -134,12 +149,14 @@ describe("imageExtract.ts - multiple images in one tool result (#1513)", () => {
     };
 
     assert.equal(extractAndSaveImages(topLevel), 1);
+    assert.equal(extractAndSaveImages(mcpTopLevel), 1);
     assert.equal(extractAndSaveImages(mcp), 1);
 
     const paths = savedPaths();
-    assert.equal(paths.length, 2);
-    assert.notEqual(paths[0], paths[1]);
+    assert.equal(paths.length, 3);
+    assert.equal(new Set(paths).size, 3);
     assert.equal(fs.readFileSync(paths[0], "utf-8"), topPayload);
-    assert.equal(fs.readFileSync(paths[1], "utf-8"), mcpPayload);
+    assert.equal(fs.readFileSync(paths[1], "utf-8"), mcpTopPayload);
+    assert.equal(fs.readFileSync(paths[2], "utf-8"), mcpPayload);
   });
 });
