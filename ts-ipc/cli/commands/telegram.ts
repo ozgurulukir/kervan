@@ -56,11 +56,23 @@ export const telegramCommands: CliCommand[] = [
             const pidData = JSON.parse(fs.readFileSync(tgPidFile, "utf-8"));
             try {
               process.kill(pidData.pid, 0);
+              // Identity check (#1523): raw liveness is not enough — a
+              // recycled pid must not block startup forever ("already
+              // running"). Verify the exact gateway argv like `stop` does;
+              // on mismatch, drop the stale pid file and fall through.
+              if (telegramGatewayCmdlineVerified(pidData.pid)) {
+                console.log(
+                  `\n${FG_YELLOW}Telegram gateway already running (pid=${pidData.pid}, @${pidData.bot_username || "?"}).${RESET}\n`,
+                );
+                ctx.printPrompt();
+                return;
+              }
               console.log(
-                `\n${FG_YELLOW}Telegram gateway already running (pid=${pidData.pid}, @${pidData.bot_username || "?"}).${RESET}\n`,
+                `\n${FG_YELLOW}Stale PID file: pid=${pidData.pid} is not the Telegram gateway (recycled PID). Cleaning up.${RESET}\n`,
               );
-              ctx.printPrompt();
-              return;
+              try {
+                fs.unlinkSync(tgPidFile);
+              } catch {}
             } catch {
               /* dead process, continue */
             }
@@ -195,7 +207,14 @@ export const telegramCommands: CliCommand[] = [
               process.kill(pidData.pid, 0);
               alive = true;
             } catch {}
+            // Identity check (#1523): a recycled pid staying live must not
+            // be reported as the gateway. Unverified liveness is painted
+            // stale so the same cleanup path below discards the pid file.
+            let verified = false;
             if (alive) {
+              verified = telegramGatewayCmdlineVerified(pidData.pid);
+            }
+            if (alive && verified) {
               console.log(
                 `\n${FG_GREEN}${BOLD}Telegram gateway is running${RESET}`,
               );
@@ -215,7 +234,7 @@ export const telegramCommands: CliCommand[] = [
               console.log();
             } else {
               console.log(
-                `\n${FG_YELLOW}Telegram gateway is not running (stale PID file).${RESET}\n`,
+                `\n${FG_YELLOW}Telegram gateway is not running (stale PID file${alive ? `: pid=${pidData.pid} was recycled` : ""}).${RESET}\n`,
               );
               try {
                 fs.unlinkSync(tgPidFile);
