@@ -774,6 +774,7 @@ async function main() {
     const cmd_voice = async (): Promise<void> => {
       await runVoiceInput({
         client,
+        rl,
         prompt: () => rl.prompt(),
         beginTurn: () => {
           streamView.beginTurn();

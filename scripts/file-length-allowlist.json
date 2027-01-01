@@ -660,8 +660,8 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 930,
-    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052); #1547 pre-dial --json meta helper"
+    "max": 931,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052); #1547 pre-dial --json meta helper; forward main rl into runVoiceInput deps (#1499)"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,

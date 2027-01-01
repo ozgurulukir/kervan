@@ -31,6 +31,12 @@ import { createPrivateVoiceWavPath } from "./voiceTempPath.js";
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
   client: IpcClient;
+  /**
+   * The REPL's own readline interface. The stop-recording wait must run on
+   * it: a second interface on the same stdin pauses the shared stream when
+   * closed and never resumes it (#1499).
+   */
+  rl: readline.Interface;
   /** Re-prompt the REPL (rl.prompt()). */
   prompt(): void;
   /** Reset render state and arm the spinner for a new turn. */
@@ -47,7 +53,36 @@ export interface VoiceCommandDeps {
 }
 
 /**
- * Submit a voice transcript as an interactive turn.
+ * Wait until the operator presses Enter to stop recording.
+ *
+ * Runs on the REPL's own interface via `rl.question()`: while a question is
+ * pending readline suppresses rl's own `line` event, so the stop line is not
+ * also submitted as a chat message (the paste handler's 50 ms accumulator
+ * would otherwise swallow and submit it), and no second interface ever
+ * pauses the shared stdin. A concurrent `rl.question()` throws, so callers
+ * must not run this while another question is pending.
+ *
+ * The promise also settles on the interface's `close` (stdin EOF during
+ * recording) and `SIGINT`, instead of hanging forever with the recorder
+ * still running.
+ */
+export function waitForEnterToStop(rl: readline.Interface): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const settle = (): void => {
+      if (settled) return;
+      settled = true;
+      rl.removeListener("close", settle);
+      rl.removeListener("SIGINT", settle);
+      resolve();
+    };
+    rl.once("close", settle);
+    rl.once("SIGINT", settle);
+    rl.question("", () => settle());
+  });
+}
+
+/** Submit a voice transcript as an interactive turn.
  *
  * The turn ceiling is passed explicitly: `IpcClient.request` otherwise applies
  * its 30 s default, so any voice turn that runs longer than 30 s rejects with a
@@ -150,18 +185,10 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   }
   const recProc = recorderProc;
 
-  // Wait for Enter to stop recording
-  await new Promise<void>((resolve) => {
-    const stopRl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-    stopRl.once("line", () => {
-      stopRl.close();
-      recProc.kill("SIGTERM");
-      resolve();
-    });
-  });
+  // Wait for Enter to stop recording — on the REPL's own interface, never a
+  // second one on the shared stdin (#1499).
+  await waitForEnterToStop(deps.rl);
+  recProc.kill("SIGTERM");
 
   // Wait for process to exit
   await new Promise<void>((resolve) => {
