@@ -21,6 +21,7 @@ import {
   RESET,
 } from "../colors.js";
 import { startVoiceRecorder } from "./voiceRecorder.js";
+import { waitForEnterToStop } from "./voiceStopWait.js";
 import { resolveWhisperModel } from "../voiceModel.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
@@ -37,8 +38,22 @@ export interface VoiceCommandDeps {
    * closed and never resumes it (#1499).
    */
   rl: readline.Interface;
-  /** Re-prompt the REPL (rl.prompt()). */
+  /**
+   * Re-prompt the REPL (rl.prompt()). Must be a no-op once the interface is
+   * closed: prompt() after close throws "readline was closed", so the wired
+   * seam guards on the rl `close` event instead of trusting call timing.
+   */
   prompt(): void;
+  /**
+   * Whether a permission (or /voice) question is already pending on the
+   * shared rl. A second `rl.question()` does NOT queue on Node 24: it
+   * replaces the pending callback, silently dropping the first answer —
+   * for a permission prompt that misroutes `y`/`a`/`n` semantics. The stop
+   * wait refuses to start while this reports true.
+   */
+  isQuestionPending(): boolean;
+  /** Mark the voice stop wait pending so permission prompts defer. */
+  setVoiceStopPending(pending: boolean): void;
   /** Reset render state and arm the spinner for a new turn. */
   beginTurn(): void;
   /// Failed-submit teardown (#1509): stop the spinner/stream and idle
@@ -52,35 +67,9 @@ export interface VoiceCommandDeps {
   takePendingAttachments(): Array<Record<string, unknown>>;
 }
 
-/**
- * Wait until the operator presses Enter to stop recording.
- *
- * Runs on the REPL's own interface via `rl.question()`: while a question is
- * pending readline suppresses rl's own `line` event, so the stop line is not
- * also submitted as a chat message (the paste handler's 50 ms accumulator
- * would otherwise swallow and submit it), and no second interface ever
- * pauses the shared stdin. A concurrent `rl.question()` throws, so callers
- * must not run this while another question is pending.
- *
- * The promise also settles on the interface's `close` (stdin EOF during
- * recording) and `SIGINT`, instead of hanging forever with the recorder
- * still running.
- */
-export function waitForEnterToStop(rl: readline.Interface): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const settle = (): void => {
-      if (settled) return;
-      settled = true;
-      rl.removeListener("close", settle);
-      rl.removeListener("SIGINT", settle);
-      resolve();
-    };
-    rl.once("close", settle);
-    rl.once("SIGINT", settle);
-    rl.question("", () => settle());
-  });
-}
+// Re-exported so existing imports/tests keep one seam; the implementation
+// lives in ./voiceStopWait.ts (#1499 review: keep this file under the cap).
+export { isRlClosed, waitForEnterToStop } from "./voiceStopWait.js";
 
 /** Submit a voice transcript as an interactive turn.
  *
@@ -98,6 +87,19 @@ export async function submitVoiceTurn(
 
 export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const { client } = deps;
+  // A permission question owns the shared rl right now: a second question()
+  // would replace its callback and silently drop the pending answer, whose
+  // parse includes allow/allow_always (#1499 review B2). Refuse /voice until
+  // it clears; the daemon request stays pending server-side (deny is its
+  // timeout path), so nothing is auto-answered. prompt() is the no-op-safe
+  // seam, so this is also the closed-interface path.
+  if (deps.isQuestionPending()) {
+    console.log(
+      `\n${FG_YELLOW}Finish answering the pending prompt first, then run /voice again.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
   // Voice input: record audio via arecord, transcribe via whisper-cli
   const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
   // State root, with a read-only fallback to the pre-#705 real-home model and
@@ -186,8 +188,14 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const recProc = recorderProc;
 
   // Wait for Enter to stop recording — on the REPL's own interface, never a
-  // second one on the shared stdin (#1499).
-  await waitForEnterToStop(deps.rl);
+  // second one on the shared stdin (#1499). Defer permission prompts until
+  // this settles so neither side's question() replaces the other's callback.
+  deps.setVoiceStopPending(true);
+  try {
+    await waitForEnterToStop(deps.rl);
+  } finally {
+    deps.setVoiceStopPending(false);
+  }
   recProc.kill("SIGTERM");
 
   // Wait for process to exit

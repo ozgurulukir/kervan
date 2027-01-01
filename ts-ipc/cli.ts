@@ -555,11 +555,17 @@ async function main() {
   // terminal-mode readlines on the same stdin echo every keypress twice and
   // leak the answer into the REPL's line buffer (submitted as a chat
   // message). While a question is pending, readline suppresses rl's own
-  // 'line' event; a concurrent request queues until the current one is
-  // answered.
+  // 'line' event. Exactly one question may be pending: Node 24 REPLACES the
+  // pending callback on a concurrent question() (no FIFO, no throw), silently
+  // dropping the first answer — /voice and this prompt gate on the flags.
   let permissionPromptActive = false;
+  let voiceStopPending = false;
   const permissionQueue: PermissionRequestEvent[] = [];
   const showPermissionPrompt = (pr: PermissionRequestEvent) => {
+    if (permissionPromptActive || voiceStopPending) {
+      permissionQueue.push(pr);
+      return;
+    }
     permissionPromptActive = true;
     const { headerLine, optionsLine, safeToolName } =
       formatPermissionPromptLines(pr.tool_name, pr.input);
@@ -599,8 +605,22 @@ async function main() {
         startSpinner(`Running ${safeToolName}...`);
       }
       const next = permissionQueue.shift();
-      if (next) showPermissionPrompt(next);
+      if (next) showPermissionPrompt(next); // no-op while /voice holds the rl
     });
+  };
+
+  // prompt() after close throws "readline was closed" (EOF teardown); the
+  // interface `close` event flips this so post-EOF re-prompts are no-ops.
+  let rlClosed = false;
+  const safePrompt = () => {
+    if (!rlClosed) rl.prompt();
+  };
+  // Drain after the voice stop wait releases the rl (see setVoiceStopPending).
+  const drainPermissionQueue = () => {
+    if (!permissionPromptActive && !voiceStopPending) {
+      const next = permissionQueue.shift();
+      if (next) showPermissionPrompt(next);
+    }
   };
 
   const streamView = createStreamView({
@@ -616,7 +636,7 @@ async function main() {
         showPermissionPrompt(pr);
       }
     },
-    reprompt: () => rl.prompt(),
+    reprompt: () => safePrompt(),
   });
 
   client.onNotification("stream/event", (params: unknown) => {
@@ -764,7 +784,7 @@ async function main() {
       stageAttachment: (attachment: Record<string, unknown>) => {
         pendingAttachments.push(attachment);
       },
-      printPrompt: () => rl.prompt(),
+      printPrompt: () => safePrompt(),
     };
 
     if (await modularRegistry.execute(input, cliCtx)) {
@@ -775,7 +795,12 @@ async function main() {
       await runVoiceInput({
         client,
         rl,
-        prompt: () => rl.prompt(),
+        prompt: safePrompt,
+        setVoiceStopPending: (p: boolean) => {
+          voiceStopPending = p;
+          drainPermissionQueue();
+        },
+        isQuestionPending: () => permissionPromptActive || voiceStopPending,
         beginTurn: () => {
           streamView.beginTurn();
           startSpinner("Thinking...");
@@ -912,6 +937,7 @@ async function main() {
   }
 
   rl.on("close", async () => {
+    rlClosed = true;
     streamView.stopTurnStream();
     console.log(`\n${DIM}Disconnected (daemon stays running).${RESET}`);
     await control.close().catch(() => {});
