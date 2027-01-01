@@ -95,6 +95,10 @@ impl Tool for BashTool {
         vec!["Bash", "sh", "pwsh"]
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("command")
+    }
+
     fn input_schema(&self) -> JsonSchema {
         let (command_desc, tool_desc) = if cfg!(windows) {
             (

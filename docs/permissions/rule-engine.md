@@ -103,7 +103,13 @@ Three details the snippet simplifies:
     "persist no rule" value: recording it for an unscopable input granted every
     future invocation of the tool.
 - The glob is matched against the tool's full serialized input JSON
-  (`serde_json::to_string(&request.input)`), not a human-readable description.
+  (`serde_json::to_string(&request.input)`), not a human-readable description —
+  unless the tool declares a canonical `permission_field()`, in which case
+  allow/ask/headless rules scope to that field's value only (deny rules stay
+  unrestricted). `Shell` declares `command`, so a rule written as the plain
+  command (`git status`) or a plain-command glob (`git *`) matches the
+  `command` field; an exact interactive grant still re-approves the
+  byte-identical serialized input.
 
 ### API methods
 
