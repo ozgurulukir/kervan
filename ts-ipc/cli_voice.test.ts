@@ -423,7 +423,7 @@ describe("voice stop wait shares the REPL readline (#1499)", () => {
     );
     assert.match(
       cliText,
-      /voiceStopPending = p; drainPermissionQueue\(\)/,
+      /voiceStopPending = p;\s*\n\s*drainPermissionQueue\(\)/,
       "setVoiceStopPending(false) must release the deferred queue",
     );
     // M2 wiring: post-EOF re-prompts go through the closed-guarded seam.
