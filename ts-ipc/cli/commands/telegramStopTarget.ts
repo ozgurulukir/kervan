@@ -6,8 +6,10 @@
  * recycled to e.g. `node /srv/app/gateway.js` passed and received SIGTERM.
  * This mirrors `cli/daemonStopTarget.ts`: parse argv (NUL-separated) and
  * require an exact match — argv[0] must be a JS runtime (or tsx), and some
- * later argument must be exactly `gateway.ts`/`gateway.js` under an exact
- * `telegram`/`kervan-telegram` path segment.
+ * later bare-path argument must be exactly `gateway.ts`/`gateway.js`
+ * under an exact `telegram`/`kervan-telegram` path segment. A flag-form
+ * argument (`--script=<path>`) never qualifies — the gateway is spawned
+ * as a bare positional path.
  *
  * On non-Linux hosts there is no `/proc` cmdline to verify against, so this
  * returns `true` — the caller keeps the pre-existing non-Linux behavior and
@@ -26,6 +28,10 @@ export interface TelegramStopProbeOptions {
 const RUNTIMES = new Set(["node", "tsx", "bun"]);
 
 function isGatewayScriptArg(arg: string): boolean {
+  // Bare script path only: a flag value (`--script=<path>`) or flag must
+  // never identify the gateway. The spawn passes the script as a bare
+  // positional argument.
+  if (arg.startsWith("-") || arg.includes("=")) return false;
   const segments = arg.split(/[\\/]+/).filter(Boolean);
   const base = segments[segments.length - 1] ?? "";
   if (base !== "gateway.ts" && base !== "gateway.js") return false;

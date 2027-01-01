@@ -68,6 +68,14 @@ describe("telegram stop identity check (#1522)", () => {
         "/home/u/.kervan/gateways/telegram/src/gateway.ts",
       ]);
       assert.equal(telegramGatewayCmdlineVerified(FAKE_PID, opts), false);
+      // Flag-form argument: the gateway path as a flag value, not a bare
+      // positional script argument.
+      plantedCmdline(dir, [
+        "node",
+        "/srv/app/main.js",
+        "--script=/home/u/.kervan/gateways/telegram/src/gateway.ts",
+      ]);
+      assert.equal(telegramGatewayCmdlineVerified(FAKE_PID, opts), false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
