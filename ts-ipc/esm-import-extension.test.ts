@@ -153,7 +153,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "colors.ts": [],
   "controlChannel.ts": [],
   "daemon.ts": ["fs", "path"],
-  "images.ts": ["fs", "path"],
+  "images.ts": ["node:fs", "node:os", "node:path", "node:crypto"],
   "logger.ts": ["fs"],
   "mcp.ts": [],
   "platform.ts": ["node:crypto", "node:fs", "node:net", "node:os", "node:path"],
