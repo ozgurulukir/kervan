@@ -40,7 +40,8 @@ exclusions, `kervan-core/target/**` scope exclusion).
 
 **images.ts mediaType traversal** (`ts-ipc/images.ts:20` HIGH): the saved-image
 extension was derived from model/API-supplied `mediaType`, so a crafted value
-could escape `/tmp/kervan-images`. **Fixed** in `9ccb7a2`: `imageFileExt`
+could escape the image directory (then the hardcoded `/tmp/kervan-images`,
+now derived from `os.tmpdir()` — #1497). **Fixed** in `9ccb7a2`: `imageFileExt`
 whitelist + fail-closed `resolve(root, name)` / `startsWith(root + path.sep)`
 gate; `displayIterm2Image` now requires an image extension. Regression tests in
 `ts-ipc/images.test.ts`. The scanner dropped this finding entirely after the

@@ -67,6 +67,46 @@ describe("images.ts - image saving and directory management", () => {
     assert.ok(path.isAbsolute(IMAGE_DIR));
   });
 
+  it(
+    "imageDir ignores an override pointing outside os.tmpdir() (#1497)",
+    { skip: isWin },
+    () => {
+      // A sandboxed temp root under cwd is, by construction, outside
+      // os.tmpdir(); a crafted override must be ignored (and its parent
+      // cleaned up) rather than accepted and chmodded to 0700.
+      const outside = fs.mkdtempSync(
+        path.join(process.cwd(), "klim1497-outside-"),
+      );
+      try {
+        const expected = path.join(path.resolve(os.tmpdir()), "kervan-images");
+        process.env.KERVAN_IMAGE_DIR = path.join(outside, "kervan-images");
+        assert.equal(imageDir(), expected);
+        assert.equal(fs.existsSync(path.join(outside, "kervan-images")), false);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    "imageDir ignores an override whose existing ancestor symlinks outside os.tmpdir() (#1497)",
+    { skip: isWin },
+    () => {
+      const outside = fs.mkdtempSync(
+        path.join(process.cwd(), "klim1497-target-"),
+      );
+      try {
+        const link = path.join(sandbox ?? os.tmpdir(), "link");
+        fs.symlinkSync(outside, link, "dir");
+        const expected = path.join(path.resolve(os.tmpdir()), "kervan-images");
+        process.env.KERVAN_IMAGE_DIR = path.join(link, "kervan-images");
+        assert.equal(imageDir(), expected);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("saveBase64Image decodes base64 string data and writes binary content to file", () => {
     const rawContent = "Hello, Kervan image test!";
     const base64Data = Buffer.from(rawContent, "utf-8").toString("base64");
@@ -127,6 +167,8 @@ describe("images.ts - image saving and directory management", () => {
         () => saveBase64Image(Buffer.from("x").toString("base64"), "image/png"),
         /not a plain directory/,
       );
+      // Nothing may be written through the symlink into the target.
+      assert.deepEqual(fs.readdirSync(target), []);
     },
   );
 

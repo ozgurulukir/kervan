@@ -3,21 +3,66 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 
+/** True when `target` equals `root` or lives strictly underneath it. */
+function isWithinRoot(target: string, root: string): boolean {
+  return target === root || target.startsWith(root + path.sep);
+}
+
+/**
+ * Resolve `target` with the existing prefix realpath'd, so a symlink planted
+ * in an ancestor component cannot smuggle the path outside the temp root
+ * even though the leaf itself does not exist yet.
+ */
+function resolveThroughExisting(target: string): string {
+  let prefix = path.resolve(target);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(prefix);
+      return path.resolve(real, ...missing.reverse());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      const parent = path.dirname(prefix);
+      if (parent === prefix) return path.resolve(target);
+      missing.push(path.basename(prefix));
+      prefix = parent;
+    }
+  }
+}
+
 /**
  * Owner-only image scratch directory under the OS temp area (#1082, #1497):
  * derived from `os.tmpdir()` (honouring TMPDIR) instead of a hardcoded
  * `/tmp/...` literal, which is world-traversable on POSIX and resolves to a
  * drive-relative outside-tmpdir path on Windows. `KERVAN_IMAGE_DIR` is the
- * hermetic-test seam, pinned to an absolute path so a crafted relative value
- * cannot redirect writes into the process cwd.
+ * hermetic-test seam: it is honoured only when absolute AND contained in
+ * `os.tmpdir()` (after resolving existing ancestors, so a symlinked ancestor
+ * cannot escape). An outside-tmpdir override is ignored in favour of the
+ * default, so a crafted env value can neither redirect writes into the cwd
+ * nor point the 0700 chmod at an unrelated directory such as `~/.ssh`.
+ * Controlling the env means controlling the process, so this is defence in
+ * depth on the trust boundary, not a privilege check.
  */
 export function imageDir(): string {
+  const fallback = path.join(path.resolve(os.tmpdir()), "kervan-images");
   const override = process.env.KERVAN_IMAGE_DIR;
-  if (override && path.isAbsolute(override)) return path.resolve(override);
-  return path.join(os.tmpdir(), "kervan-images");
+  if (!override || !path.isAbsolute(override)) return fallback;
+  // Containment is judged on the fully-resolved path, but the lexical
+  // override is what callers use: a symlinked leaf therefore still reaches
+  // ensureImageDir and is refused there instead of being silently
+  // redirected to its target.
+  const candidate = path.resolve(override);
+  const resolved = resolveThroughExisting(candidate);
+  const tmpRoot = fs.realpathSync(os.tmpdir());
+  return isWithinRoot(resolved, tmpRoot) ? candidate : fallback;
 }
 
-/** Absolute image directory captured at module load (kept for existing readers; writers resolve `imageDir()` per call). */
+/**
+ * Absolute image directory captured at module load (kept for existing
+ * readers; writers resolve `imageDir()` per call). A later env change
+ * therefore does NOT move an `IMAGE_DIR` reader — new code must call
+ * `imageDir()` instead of reading this snapshot.
+ */
 export const IMAGE_DIR: string = imageDir();
 
 const IMAGE_DIR_MODE = 0o700;
@@ -48,20 +93,48 @@ function ensureOwnedDir(dir: string): void {
     // EEXIST from a concurrent creator: fall through to verification.
     if (code !== "EEXIST") throw err;
   }
-  const st = fs.lstatSync(dir);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (err) {
+    // The leaf vanished between mkdir and verification (concurrent cleanup):
+    // recreate once and re-verify instead of leaking a raw ENOENT.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    fs.mkdirSync(dir, { recursive: true, mode: IMAGE_DIR_MODE });
+    st = fs.lstatSync(dir);
+  }
   if (!st.isDirectory() || st.isSymbolicLink()) {
     throw new Error(
       `Cannot use image directory because it is not a plain directory: ${dir}. To fix, remove it and retry.`,
     );
   }
   if (process.platform === "win32") return;
-  if (st.uid !== process.getuid?.()) {
-    throw new Error(
-      `Cannot use image directory because it is owned by another user: ${dir}. To fix, remove it and retry.`,
-    );
-  }
-  if ((st.mode & 0o777) !== IMAGE_DIR_MODE) {
-    fs.chmodSync(dir, IMAGE_DIR_MODE);
+  // Verify and tighten through an open directory fd: opening with O_NOFOLLOW
+  // refuses a leaf swapped for a symlink after the lstat above, and fstat /
+  // fchmod on the fd cannot be redirected at a different inode than the one
+  // we checked — closing the lstat→chmod race. Windows has no fd chmod and
+  // no O_NOFOLLOW, so the lstat check above stands on its own there.
+  const fd = fs.openSync(
+    dir,
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isDirectory()) {
+      throw new Error(
+        `Cannot use image directory because it is not a plain directory: ${dir}. To fix, remove it and retry.`,
+      );
+    }
+    if (fst.uid !== process.getuid?.()) {
+      throw new Error(
+        `Cannot use image directory because it is owned by another user: ${dir}. To fix, remove it and retry.`,
+      );
+    }
+    if ((fst.mode & 0o777) !== IMAGE_DIR_MODE) {
+      fs.fchmodSync(fd, IMAGE_DIR_MODE);
+    }
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
