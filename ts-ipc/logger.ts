@@ -41,7 +41,7 @@ const SHAPE_RULES: RegExp[] = [
   // PEM private-key header plus its base64 body lines (a bare header matches).
   /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----(?:\s[A-Za-z0-9+/=]{16,})*/gi,
   // Chat bot tokens (Telegram-style `id:token`).
-  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+  /\b\d{8,10}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])/g,
   // Chat app tokens (three-segment base64).
   /\b[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}\b/g,
 ];

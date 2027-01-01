@@ -114,6 +114,23 @@ test("masks bare chat bot tokens by shape without a keyword prefix (TS-only rule
   assert.ok(!telegram.includes("AAHdqTcv"), telegram);
 });
 
+test("masks bare Telegram tokens of real 33/34/36-char lengths (#1496)", () => {
+  // The real token suffix is 34 chars (as in mask.test.ts); 33 and 36+ also
+  // occur. The old `{35}\b` shape missed every length except exactly 35.
+  const suffix34 = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+  assert.equal(suffix34.length, 34);
+  for (const suffix of [
+    suffix34.slice(0, 33),
+    suffix34,
+    suffix34 + "X",
+    suffix34 + "Xy9_-AbCdEfA",
+  ]) {
+    const out = redactSensitiveText(`auth as 123456789:${suffix} failed`);
+    assert.ok(!out.includes(suffix), out);
+    assert.ok(!out.includes("AAHdqTcv"), out);
+  }
+});
+
 test("masks a bare PEM header without a body", () => {
   const out = redactSensitiveText(
     "cert dump: -----BEGIN OPENSSH PRIVATE KEY----- end",
