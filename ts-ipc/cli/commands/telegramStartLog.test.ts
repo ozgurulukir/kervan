@@ -8,9 +8,9 @@
  *
  * Each case plants a valid gateway script under the temp home so
  * `verifyCoreBinary` passes and execution actually reaches the log open,
- * then makes that open fail deterministically (log path is a directory, or a
- * read-only file): `execute` must resolve, print the failure, and prompt
- * exactly once.
+ * then makes that open fail deterministically (log path is a directory, a
+ * read-only file, or a state root that does not exist at all): `execute`
+ * must resolve, print the failure, and prompt exactly once.
  */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -71,7 +71,38 @@ function removeHome(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/**
+ * Never-created state root under a temp parent, so the log open fails with
+ * ENOENT — the issue's named repro. The gateway script is reachable via the
+ * scriptDir candidate in this checkout (and, in a packaged install, not at
+ * all: then `verifyCoreBinary` refuses first and the ENOENT assertion fails
+ * loudly rather than silently passing on the wrong error).
+ */
+function makeMissingHome(): { parent: string; homeDir: string } {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-enoent-"));
+  // homeDir is the never-created sibling under the temp parent.
+  const homeDir = path.join(parent, "missing-home");
+  return { parent, homeDir };
+}
+
 describe("/telegram start log-open failure (#1525)", () => {
+  it("prints the error and re-prompts when the state root does not exist (ENOENT)", async () => {
+    const { parent, homeDir } = makeMissingHome();
+    try {
+      const run = await runStart(homeDir);
+      assert.match(run.output, /Failed to start Telegram gateway/);
+      assert.match(run.output, /ENOENT/);
+      assert.equal(run.prompted, 1, "REPL must re-prompt exactly once");
+      assert.equal(
+        fs.existsSync(homeDir),
+        false,
+        "start must not create the missing state root as a side effect",
+      );
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it("prints the error and re-prompts when the log path is a directory", async () => {
     const homeDir = makeHome();
     try {
