@@ -361,6 +361,11 @@ describe("scriptDirFromModuleUrl (#1524, #1504)", () => {
       `;
       const out = execFileSync("npx", ["tsx", "--eval", probe], {
         cwd: sourceDir,
+        // Pin the parent env explicitly so the child's hermeticity is
+        // self-evident: the probe injects every input resolveCoreBinary
+        // reads, but an inherited KERVAN_CORE_BIN etc. would still be a
+        // host-dependent reachability surprise if that ever changed.
+        env: { ...process.env },
         encoding: "utf8",
         timeout: 60_000,
       });
