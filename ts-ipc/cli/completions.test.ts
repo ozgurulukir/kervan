@@ -51,6 +51,22 @@ describe("CLI file completions (#1514)", () => {
     });
   });
 
+  it("completes nested and mixed-separator backslash paths", () => {
+    withTempTree(() => {
+      fs.writeFileSync(path.join("src", "sub", "config.ts"), "");
+      fs.writeFileSync(path.join("src", "sub", "nested.txt"), "");
+      assert.deepEqual(getFileCompletions("src\\sub\\co"), [
+        "src/sub/config.ts",
+      ]);
+      assert.deepEqual(getFileCompletions("src/sub\\ne"), [
+        "src/sub/nested.txt",
+      ]);
+      assert.deepEqual(getFileCompletions("src\\sub/co"), [
+        "src/sub/config.ts",
+      ]);
+    });
+  });
+
   it("keeps forward-slash completion working", () => {
     withTempTree(() => {
       assert.deepEqual(getFileCompletions("src/co"), ["src/config.ts"]);

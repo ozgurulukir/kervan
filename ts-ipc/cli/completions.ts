@@ -38,7 +38,10 @@ export function getFileCompletions(partial: string): string[] {
       partial.lastIndexOf("/"),
       partial.lastIndexOf("\\"),
     );
-    const dir = slashAt >= 0 ? partial.slice(0, slashAt) || path.sep : ".";
+    const dir =
+      slashAt >= 0
+        ? partial.slice(0, slashAt).replace(/\\/g, "/") || path.sep
+        : ".";
     const prefix = slashAt >= 0 ? partial.slice(slashAt + 1) : partial;
 
     const dirPath = path.resolve(process.cwd(), dir);
