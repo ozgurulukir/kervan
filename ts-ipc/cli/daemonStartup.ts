@@ -9,10 +9,17 @@ import { spawn } from "child_process";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { verifyCoreBinary } from "../coreBinary.js";
 
+export interface StartNewDaemonOptions {
+  /** Startup wait ceiling; defaults to 60s. Test seam for the timeout path. */
+  startupTimeoutMs?: number;
+}
+
 export async function startNewDaemon(
   binaryPath: string,
   sandboxMode?: string,
+  options: StartNewDaemonOptions = {},
 ): Promise<string> {
+  const startupTimeoutMs = options.startupTimeoutMs ?? 60000;
   startSpinner("Starting Kervan engine...");
   try {
     // Re-check immediately before spawn to narrow the TOCTOU window (#462).
@@ -48,7 +55,7 @@ export async function startNewDaemon(
       const timer = setTimeout(() => {
         child.kill();
         reject(new Error(`Timeout waiting for engine startup.\n${stderr}`));
-      }, 60000);
+      }, startupTimeoutMs);
 
       child.on("exit", (code) => {
         // Attached to the unref'd child, so the exit is observed (reaped)
