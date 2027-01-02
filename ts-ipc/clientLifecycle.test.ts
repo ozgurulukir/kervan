@@ -314,6 +314,39 @@ describe("IpcClient connection lifecycle (#1191)", () => {
     assert.equal(disconnects, 1);
   });
 
+  test("reentrant disconnect() inside a handler does not re-fire (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+      // Fire-and-forget: the handler cannot await its own disconnect.
+      void client.disconnect();
+    });
+    const connecting = client.connect("a.sock");
+    sockets[0].complete();
+    await connecting;
+    sockets[0].fail(new Error("Connection closed"));
+    assert.equal(disconnects, 1);
+    await client.disconnect();
+    assert.equal(disconnects, 1);
+  });
+
+  test("disconnect() after an oversized frame does not re-fire (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+    });
+    const connecting = client.connect("a.sock");
+    sockets[0].complete();
+    await connecting;
+    // One newline-free chunk larger than the 64 MiB frame cap.
+    sockets[0].emit("data", Buffer.alloc(64 * 1024 * 1024 + 1, 0x61));
+    assert.equal(disconnects, 1, "oversized frame must fire handlers once");
+    await client.disconnect();
+    assert.equal(disconnects, 1);
+  });
+
   test("two explicit disconnects fire handlers once (#1191 review)", async () => {
     const { client, sockets } = harness();
     let disconnects = 0;
