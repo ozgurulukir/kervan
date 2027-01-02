@@ -281,6 +281,43 @@ test("resolveApiKey resolves profile key > legacy config key > provider env vars
   }
 });
 
+test("resolveApiKey does not fall back to the other provider's env var (#1505)", () => {
+  const origAnthropic = process.env.ANTHROPIC_API_KEY;
+  const origOpenAI = process.env.OPENAI_API_KEY;
+
+  try {
+    const cfg = createDefaultConfig();
+    cfg.api_key = null;
+    cfg.model_profiles = {
+      openai_profile: {
+        model: "gpt-4o",
+        api_type: "openai",
+        api_key: null,
+      },
+      anthropic_profile: {
+        model: "claude-sonnet",
+        api_type: "anthropic",
+        api_key: null,
+      },
+    };
+
+    // Only the other provider's key is set: must not leak across providers.
+    delete process.env.OPENAI_API_KEY;
+    process.env.ANTHROPIC_API_KEY = "sk-env-anthropic";
+    assert.strictEqual(resolveApiKey(cfg, "openai_profile"), null);
+
+    delete process.env.ANTHROPIC_API_KEY;
+    process.env.OPENAI_API_KEY = "sk-env-openai";
+    assert.strictEqual(resolveApiKey(cfg, "anthropic_profile"), null);
+  } finally {
+    if (origAnthropic !== undefined)
+      process.env.ANTHROPIC_API_KEY = origAnthropic;
+    else delete process.env.ANTHROPIC_API_KEY;
+    if (origOpenAI !== undefined) process.env.OPENAI_API_KEY = origOpenAI;
+    else delete process.env.OPENAI_API_KEY;
+  }
+});
+
 test("maskSecretValues recursively redacts tokens, secrets, and passwords without mangling short or non-secret fields", () => {
   const payload = {
     model: "claude-3-opus",
