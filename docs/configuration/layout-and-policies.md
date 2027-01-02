@@ -59,6 +59,22 @@ The pre-#371 `$HOME`-derived roots stay as a **legacy fallback**, scanned _after
 
 When `KERVAN_HOME` is unset and a user home resolves, the brand home _is_ `~/.kervan`, so the two roots are the same directory and are scanned exactly once (deduped by canonical path); with neither set there is no user root at all (#669): no duplicate catalog entries, no spurious shadow warning, and byte-identical behaviour to before #371.
 
+## Plugin Lifecycle
+
+Plugins use a **directory-scan model** with no package manager, registry, or install/uninstall CLI commands. Any subdirectory under a user plugin root (`$KERVAN_HOME/plugins/`, plus legacy `~/.kervan/plugins/` when distinct) or a project root (`<project>/.kervan/plugins/`) is discovered as a plugin.
+
+- **Manifest (`plugin.json`):** Optional. When present and valid JSON, it supplies `name`, `version`, and `description`; otherwise the directory name is used as `name`. The `version` field is **informational metadata only** — it is displayed by `/plugins` (`listPlugins`) and indexed in the catalog, with no semver parsing or compatibility gating against the daemon version.
+- **No plugin-level enable/disable:** There is no `enabled`/`disabled` flag in `plugin.json` or `config.json`. Every directory under `plugins/` is active. To disable a single MCP server shipped by a plugin without removing the plugin, set `"disabled": true` on that server entry in the plugin's `mcp.json` (see [MCP Servers](mcp-servers.md)). Project-scope plugin skills and MCP servers remain subject to the workspace trust gate (`trust_gate` / `mcp_allow_project_scope`).
+- **Uninstall and refresh timing:** Remove or move the plugin directory to uninstall it. Changes take effect as follows:
+  - `/plugins` (`listPlugins`), `Skill` tool activation, and `kervan-team catalog sync` re-scan the filesystem on every call (deleted catalog entries report as `Missing` on freshness checks).
+  - Running plugin MCP servers and the daemon's cached skill catalog prompt update live on `kervan config reload` (removed MCP servers are stopped and their tools withdrawn) or on daemon restart.
+  - The `Skill` tool's schema `enum` and sub-agent kit prompt are startup snapshots refreshed on daemon restart; because activation re-scans on every call, a removed plugin's skills cannot be loaded even before restart.
+- **Cross-scope collisions (same plugin or asset name in user and project roots):**
+  - `/plugins` (`listPlugins`) performs **no deduplication** — user roots are scanned first, then project roots, and both entries are returned with their respective `source` (`"user"` / `"project"`).
+  - **Catalog (`PluginMcpLayer`):** deduplicates **first-wins** by `plugin-<name>` URN, so user scope wins over project scope.
+  - **Plugin skills (`plugins/*/skills/`):** never deduplicated against personal roots or across plugins.
+  - **Plugin MCP servers (`plugins/*/mcp.json`):** deduplicated **first-wins** (case-insensitive by server name, plugin directories sorted lexicographically) in scan order: per user root (`$KERVAN_HOME`, then legacy `~/.kervan` when distinct): `mcp.json` → `plugins/*/mcp.json`, then project `mcp.json` → project `plugins/*/mcp.json` → `mcp.local.json`, so user-scope plugin servers shadow same-named project-scope ones.
+
 ## Skill Script Execution Policy
 
 Directory-format skills may ship executable scripts next to `SKILL.md`. Inside a `read-only` trusted workspace the trust scope denies mutating tools — `Shell` (aliases `Bash`/`sh`/`pwsh`) included — so those scripts are unreachable by default. `trust_gate.allow_skill_scripts` is the operator's opt-in escape hatch for exactly that one denial (issue #334, policy B):
