@@ -57,8 +57,8 @@ export class IpcClient {
   private socket: IpcSocketLike | null = null;
   /** Generation whose disconnect handlers have already fired, if any. */
   private disconnectedGeneration = -1;
-  /** An explicit disconnect fires handlers once, even if called twice (#1191 review). */
-  private explicitlyDisconnected = false;
+  /** Handlers fired (any path) since the last connect(); disconnect() must not re-fire (#1503). */
+  private disconnectNotified = false;
   private buffer = "";
   // Raw chunks awaiting a newline: joining only when a frame completes
   // avoids O(n^2) copying while a large frame streams in (#1190 review).
@@ -109,7 +109,7 @@ export class IpcClient {
         this.connectLifecycle.fail(failed, error);
         this.handleDisconnect(error, failed.generation);
       };
-      this.explicitlyDisconnected = false;
+      this.disconnectNotified = false;
       attempt = this.connectLifecycle.begin({
         timeoutMs: this.connectTimeoutMs,
         timers: this.timers,
@@ -279,7 +279,7 @@ export class IpcClient {
 
   /**
    * Register a handler invoked when the connection closes (remote close or
-   * error, including a failed connect). Fires at most once per generation.
+   * error, including a failed connect). Fires at most once per connection.
    * @returns An unsubscribe function, mirroring `onNotification`.
    */
   onDisconnect(handler: DisconnectHandler): () => void {
@@ -305,10 +305,9 @@ export class IpcClient {
     const generation = this.connectLifecycle.generation;
     const socket = this.socket;
     this.socket = null;
-    // `supersede` mints a fresh generation on every call, so the per-generation
-    // guard alone cannot dedupe two explicit disconnects (#1191 review).
-    if (!this.explicitlyDisconnected) {
-      this.explicitlyDisconnected = true;
+    // `supersede` mints a new generation per call, so the per-generation guard
+    // cannot dedupe repeat disconnects nor disconnect() after a remote close (#1503).
+    if (!this.disconnectNotified) {
       this.handleDisconnect(new Error("Client disconnected"), generation);
     }
     if (!socket) return;
@@ -480,6 +479,7 @@ export class IpcClient {
   private handleDisconnect(error: Error, generation: number): void {
     if (this.disconnectedGeneration === generation) return;
     this.disconnectedGeneration = generation;
+    this.disconnectNotified = true;
     this.rejectPendingRequests(error);
 
     // Snapshot: an unsubscribing handler must not skip the next one.

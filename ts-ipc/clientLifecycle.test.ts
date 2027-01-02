@@ -218,6 +218,102 @@ describe("IpcClient connection lifecycle (#1191)", () => {
     assert.equal(disconnects, 1);
   });
 
+  test("disconnect() after a remote close does not re-fire handlers (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+    });
+    const connecting = client.connect("a.sock");
+    sockets[0].complete();
+    await connecting;
+    assert.equal(client.connected, true);
+
+    // Server destroys the socket: close fires handlers once.
+    sockets[0].fail(new Error("Connection closed"));
+    assert.equal(client.connected, false);
+    assert.equal(disconnects, 1, "remote close must fire handlers once");
+
+    await client.disconnect();
+    assert.equal(
+      disconnects,
+      1,
+      "disconnect() after a remote close must not re-fire handlers",
+    );
+    await client.disconnect();
+    assert.equal(disconnects, 1);
+  });
+
+  test("disconnect() after a failed connect does not re-fire handlers (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+    });
+    const pending = client.connect("dead.sock");
+    const rejection = assert.rejects(
+      bounded(pending, "failed connect"),
+      /boom/,
+    );
+    sockets[0].fail(new Error("boom"));
+    await rejection;
+    assert.equal(disconnects, 1);
+
+    await client.disconnect();
+    assert.equal(
+      disconnects,
+      1,
+      "disconnect() after a failed connect must not re-fire handlers",
+    );
+  });
+
+  test("handlers fire again on a fresh connection after disconnect (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+    });
+    const first = client.connect("a.sock");
+    sockets[0].complete();
+    await first;
+    sockets[0].fail(new Error("Connection closed"));
+    assert.equal(disconnects, 1);
+    await client.disconnect();
+    assert.equal(disconnects, 1);
+
+    const second = client.connect("a.sock");
+    sockets[1].complete();
+    await second;
+    sockets[1].fail(new Error("Connection closed"));
+    assert.equal(
+      disconnects,
+      2,
+      "a reconnect must re-arm handlers for the new connection",
+    );
+    await client.disconnect();
+    assert.equal(disconnects, 2);
+  });
+
+  test("disconnect() during an in-flight connect fires exactly once (#1503)", async () => {
+    const { client, sockets } = harness();
+    let disconnects = 0;
+    client.onDisconnect(() => {
+      disconnects++;
+    });
+    const pending = client.connect("a.sock");
+    const settled = pending.catch((error: Error) => error);
+    await client.disconnect();
+    await bounded(settled, "in-flight connect");
+    assert.equal(sockets[0].destroyed, true);
+    assert.equal(
+      disconnects,
+      1,
+      "the destroyed in-flight socket's close must not re-fire handlers",
+    );
+    await client.disconnect();
+    assert.equal(disconnects, 1);
+  });
+
   test("two explicit disconnects fire handlers once (#1191 review)", async () => {
     const { client, sockets } = harness();
     let disconnects = 0;
