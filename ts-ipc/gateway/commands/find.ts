@@ -7,6 +7,25 @@ import {
 import type { IpcTarget } from "../commandBridge.js";
 import type { ChannelFormatter } from "../formatters/index.js";
 
+/** Matches `UnifiedSearchTool` daemon clamp (`1..=20`, default `5`). */
+export const MAX_FIND_LIMIT = 20;
+
+const FIND_USAGE =
+  "/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]";
+
+/**
+ * Parse a `/find --limit` argument strictly (#1528): accepts only base-10
+ * positive safe integers and clamps to `MAX_FIND_LIMIT` so negative numbers,
+ * zero, trailing junk (`5abc`), floats (`5.9`), missing values, and unsafe
+ * integers never reach the daemon's `usize` deserializer.
+ */
+export function parseFindLimit(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  return Math.min(parsed, MAX_FIND_LIMIT);
+}
+
 /** Keyed-only receiver (#998): params drift fails typecheck. */
 export type FindRpcClient = IpcTarget;
 
@@ -18,14 +37,11 @@ export async function handleGatewayFind(
 ): Promise<string> {
   const trimmed = args.trim();
   if (!trimmed) {
-    return formatError(
-      "Missing query",
-      `Usage: ${fmt.code("/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]")}`,
-    );
+    return formatError("Missing query", `Usage: ${fmt.code(FIND_USAGE)}`);
   }
 
   let scope = "all";
-  let meshScope: string | undefined = undefined;
+  let meshScope: string | undefined;
   let crossProject = false;
   let limit = 5;
 
@@ -44,12 +60,17 @@ export async function handleGatewayFind(
       meshScope = p.slice("--mesh=".length);
     } else if (p === "--cross-project" || p === "--fleet") {
       crossProject = true;
-    } else if (p === "--limit" && i + 1 < parts.length) {
-      const parsed = parseInt(parts[++i], 10);
-      if (!isNaN(parsed)) limit = parsed;
-    } else if (p.startsWith("--limit=")) {
-      const parsed = parseInt(p.slice("--limit=".length), 10);
-      if (!isNaN(parsed)) limit = parsed;
+    } else if (p === "--limit" || p.startsWith("--limit=")) {
+      const raw =
+        p === "--limit" ? (parts[++i] ?? "") : p.slice("--limit=".length);
+      const parsed = parseFindLimit(raw);
+      if (parsed === null) {
+        return formatError(
+          "Invalid --limit",
+          `Usage: ${fmt.code(FIND_USAGE)} — N must be a positive integer (1-${MAX_FIND_LIMIT}).`,
+        );
+      }
+      limit = parsed;
     } else {
       queryParts.push(p);
     }

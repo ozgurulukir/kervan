@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { MAX_FIND_LIMIT, parseFindLimit } from "../../gateway/commands/find.js";
 import {
   sanitizeAlias,
   sanitizeDetail,
@@ -33,7 +34,7 @@ export const findCommand: CliCommand = {
     }
 
     let scope = "all";
-    let meshScope: string | undefined = undefined;
+    let meshScope: string | undefined;
     let crossProject = false;
     let limit = 5;
 
@@ -52,12 +53,18 @@ export const findCommand: CliCommand = {
         meshScope = p.slice("--mesh=".length);
       } else if (p === "--cross-project" || p === "--fleet") {
         crossProject = true;
-      } else if (p === "--limit" && i + 1 < parts.length) {
-        const parsed = parseInt(parts[++i], 10);
-        if (!isNaN(parsed)) limit = parsed;
-      } else if (p.startsWith("--limit=")) {
-        const parsed = parseInt(p.slice("--limit=".length), 10);
-        if (!isNaN(parsed)) limit = parsed;
+      } else if (p === "--limit" || p.startsWith("--limit=")) {
+        const raw =
+          p === "--limit" ? (parts[++i] ?? "") : p.slice("--limit=".length);
+        const parsed = parseFindLimit(raw);
+        if (parsed === null) {
+          console.log(
+            `\n${FG_RED}Invalid --limit: N must be a positive integer (1-${MAX_FIND_LIMIT}).${RESET}\n${FG_YELLOW}Usage: /find <query> [--scope all|memory|deliverable|decision|incident|mesh] [--mesh] [--cross-project] [--limit N]${RESET}\n`,
+          );
+          ctx.rl.prompt();
+          return;
+        }
+        limit = parsed;
       } else {
         queryParts.push(p);
       }
