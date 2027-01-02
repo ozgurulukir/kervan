@@ -155,7 +155,9 @@ export interface MeshMethodMap {
   };
   meshScan: {
     params:
-      void | { probe?: boolean; timeout_ms?: number } | Record<string, unknown>;
+      | void
+      | { probe?: boolean; timeout_ms?: number }
+      | Record<string, unknown>;
     result: MeshScanResult;
   };
   meshPair: { params: { endpoint: string }; result: MeshPairResult };

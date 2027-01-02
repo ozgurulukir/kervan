@@ -98,7 +98,9 @@ export function openModal(
 
 export function returnFocus(doc: Document): void {
   const input = byId(doc, "input") as
-    HTMLTextAreaElement | HTMLInputElement | null;
+    | HTMLTextAreaElement
+    | HTMLInputElement
+    | null;
   if (input && !input.disabled) {
     input.focus();
     return;

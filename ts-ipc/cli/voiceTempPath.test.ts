@@ -102,96 +102,90 @@ describe("createPrivateVoiceWavPath (#1516)", () => {
     }
   });
 
-  test(
-    "a pre-planted symlink at the leaf name inside the temp root is never used (#1516 repro)",
-    { skip: isWin },
-    () => {
-      // The attack: plant a symlink at the predictable old path pointing
-      // at a victim file, then run /voice. The fix must not resolve to
-      // (and the recorder must never open) that predictable path, so the
-      // victim survives untouched.
-      const sandbox = fs.mkdtempSync(
-        path.join(os.tmpdir(), "kervan-voice-attack-"),
-      );
+  test("a pre-planted symlink at the leaf name inside the temp root is never used (#1516 repro)", {
+    skip: isWin,
+  }, () => {
+    // The attack: plant a symlink at the predictable old path pointing
+    // at a victim file, then run /voice. The fix must not resolve to
+    // (and the recorder must never open) that predictable path, so the
+    // victim survives untouched.
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan-voice-attack-"),
+    );
+    try {
+      const root = path.join(sandbox, "tmp");
+      fs.mkdirSync(root);
+      const victim = path.join(sandbox, "victim.txt");
+      fs.writeFileSync(victim, "victim-owned secret");
+
+      const predictable = path.join(root, `kervan-voice-${Date.now()}.wav`);
+      fs.symlinkSync(victim, predictable);
+
+      const { wavPath, dir } = createPrivateVoiceWavPath(root);
       try {
-        const root = path.join(sandbox, "tmp");
-        fs.mkdirSync(root);
-        const victim = path.join(sandbox, "victim.txt");
-        fs.writeFileSync(victim, "victim-owned secret");
-
-        const predictable = path.join(root, `kervan-voice-${Date.now()}.wav`);
-        fs.symlinkSync(victim, predictable);
-
-        const { wavPath, dir } = createPrivateVoiceWavPath(root);
-        try {
-          assert.notEqual(wavPath, predictable);
-          assert.equal(
-            fs.lstatSync(wavPath).isSymbolicLink(),
-            false,
-            "created wav must not be the planted symlink",
-          );
-          // Realpath of the result stays inside the private dir.
-          assert.ok(
-            fs
-              .realpathSync(wavPath)
-              .startsWith(fs.realpathSync(dir) + path.sep),
-          );
-        } finally {
-          cleanup(dir);
-        }
-        assert.equal(fs.readFileSync(victim, "utf-8"), "victim-owned secret");
-        assert.equal(fs.readlinkSync(predictable), victim);
-      } finally {
-        cleanup(sandbox);
-      }
-    },
-  );
-
-  test(
-    "refuses to open a planted leaf in a hostile dir (O_EXCL, victim untouched)",
-    { skip: isWin },
-    () => {
-      // Defence in depth: even if an attacker could get a leaf planted
-      // inside the would-be private dir, O_EXCL|O_NOFOLLOW must refuse
-      // it rather than truncate through it. mkdtemp always returns a
-      // fresh dir, so force the branch via the injected fsImpl seam:
-      // mkdtempSync is shadowed to return a dir we control with a
-      // symlink planted at the fixed leaf name. The helper must throw
-      // EEXIST and leave the victim untouched (the pre-existing
-      // "happy path" assertion only proved the returned leaf is ours,
-      // never that the open refuses).
-      const sandbox = fs.mkdtempSync(
-        path.join(os.tmpdir(), "kervan-voice-hostile-"),
-      );
-      try {
-        const victim = path.join(sandbox, "victim.txt");
-        fs.writeFileSync(victim, "victim-owned secret");
-        const hostileDir = path.join(sandbox, "hostile");
-        fs.mkdirSync(hostileDir);
-        fs.symlinkSync(victim, path.join(hostileDir, "recording.wav"));
-
-        const hostileFs = {
-          ...fs,
-          mkdtempSync: () => hostileDir,
-        } as unknown as typeof fs;
-        // Keep the real openSync/closeSync/rmSync from the module.
-        hostileFs.openSync = fs.openSync.bind(fs);
-        hostileFs.closeSync = fs.closeSync.bind(fs);
-        hostileFs.rmSync = fs.rmSync.bind(fs);
-        assert.throws(
-          () => createPrivateVoiceWavPath(sandbox, hostileFs),
-          (err: unknown) => (err as NodeJS.ErrnoException).code === "EEXIST",
-          "O_EXCL must refuse the planted symlink leaf",
+        assert.notEqual(wavPath, predictable);
+        assert.equal(
+          fs.lstatSync(wavPath).isSymbolicLink(),
+          false,
+          "created wav must not be the planted symlink",
         );
-        assert.equal(fs.readFileSync(victim, "utf-8"), "victim-owned secret");
-        // The helper's failure cleanup removed the hostile dir itself
-        // (it believes it created it) — that is fine; what matters is
-        // the victim was never opened through the symlink.
+        // Realpath of the result stays inside the private dir.
+        assert.ok(
+          fs.realpathSync(wavPath).startsWith(fs.realpathSync(dir) + path.sep),
+        );
       } finally {
-        cleanup(sandbox);
+        cleanup(dir);
       }
-    },
-  );
+      assert.equal(fs.readFileSync(victim, "utf-8"), "victim-owned secret");
+      assert.equal(fs.readlinkSync(predictable), victim);
+    } finally {
+      cleanup(sandbox);
+    }
+  });
+
+  test("refuses to open a planted leaf in a hostile dir (O_EXCL, victim untouched)", {
+    skip: isWin,
+  }, () => {
+    // Defence in depth: even if an attacker could get a leaf planted
+    // inside the would-be private dir, O_EXCL|O_NOFOLLOW must refuse
+    // it rather than truncate through it. mkdtemp always returns a
+    // fresh dir, so force the branch via the injected fsImpl seam:
+    // mkdtempSync is shadowed to return a dir we control with a
+    // symlink planted at the fixed leaf name. The helper must throw
+    // EEXIST and leave the victim untouched (the pre-existing
+    // "happy path" assertion only proved the returned leaf is ours,
+    // never that the open refuses).
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan-voice-hostile-"),
+    );
+    try {
+      const victim = path.join(sandbox, "victim.txt");
+      fs.writeFileSync(victim, "victim-owned secret");
+      const hostileDir = path.join(sandbox, "hostile");
+      fs.mkdirSync(hostileDir);
+      fs.symlinkSync(victim, path.join(hostileDir, "recording.wav"));
+
+      const hostileFs = {
+        ...fs,
+        mkdtempSync: () => hostileDir,
+      } as unknown as typeof fs;
+      // Keep the real openSync/closeSync/rmSync from the module.
+      hostileFs.openSync = fs.openSync.bind(fs);
+      hostileFs.closeSync = fs.closeSync.bind(fs);
+      hostileFs.rmSync = fs.rmSync.bind(fs);
+      assert.throws(
+        () => createPrivateVoiceWavPath(sandbox, hostileFs),
+        (err: unknown) => (err as NodeJS.ErrnoException).code === "EEXIST",
+        "O_EXCL must refuse the planted symlink leaf",
+      );
+      assert.equal(fs.readFileSync(victim, "utf-8"), "victim-owned secret");
+      // The helper's failure cleanup removed the hostile dir itself
+      // (it believes it created it) — that is fine; what matters is
+      // the victim was never opened through the symlink.
+    } finally {
+      cleanup(sandbox);
+    }
+  });
 
   test("does not leak the fresh private dir when the leaf open fails", () => {
     // Failure injection via the fsImpl seam: a throwing openSync

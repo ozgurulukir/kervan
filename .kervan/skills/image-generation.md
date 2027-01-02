@@ -1,4 +1,5 @@
 ---
+
 name: image-generation
 description: Generate and edit images using the native ImageGenTool or the CogView-4 API. Triggered when the user asks to create, draw, design, or edit pictures, illustrations, or posters.
 ---

@@ -113,82 +113,70 @@ test("startNewDaemon fails fast when the engine exits before its SOCKET line", a
   );
 });
 
-test(
-  "startNewDaemon stops its spinner when spawn emits an error",
-  {
-    skip:
-      process.platform === "win32"
-        ? "a non-executable file via spawn raises EACCES as an `error` event only on POSIX; win32 spawn of such a file fails differently"
-        : false,
-  },
-  async () => {
-    // A regular, owner-owned, non-group-writable file passes
-    // verifyCoreBinary but is not executable: spawn emits `error`
-    // (EACCES) instead of `exit`. That reject path must also stop the
-    // spinner (#1515).
-    const tempDir = mkdtempSync(
-      path.join(os.tmpdir(), "kervan-daemon-startup-"),
-    );
-    const notExecutable = path.join(tempDir, "engine");
-    writeFileSync(notExecutable, "not a binary\n");
-    chmodSync(notExecutable, 0o644);
+test("startNewDaemon stops its spinner when spawn emits an error", {
+  skip:
+    process.platform === "win32"
+      ? "a non-executable file via spawn raises EACCES as an `error` event only on POSIX; win32 spawn of such a file fails differently"
+      : false,
+}, async () => {
+  // A regular, owner-owned, non-group-writable file passes
+  // verifyCoreBinary but is not executable: spawn emits `error`
+  // (EACCES) instead of `exit`. That reject path must also stop the
+  // spinner (#1515).
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-startup-"));
+  const notExecutable = path.join(tempDir, "engine");
+  writeFileSync(notExecutable, "not a binary\n");
+  chmodSync(notExecutable, 0o644);
 
-    const capture = captureSpinnerFrames();
-    try {
-      await assert.rejects(startNewDaemon(notExecutable), (err: Error) => {
-        assert.match(err.message, /EACCES|permission denied/i);
-        return true;
-      });
-      await assertSpinnerStopped(
-        capture,
-        "spinner interval leaked after the spawn error",
-      );
-    } finally {
-      capture.restore();
-      stopSpinner();
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
-  "startNewDaemon stops its spinner when the startup timeout fires",
-  {
-    skip:
-      process.platform === "win32"
-        ? "shebang sleeper scripts are POSIX-only; win32 has no shebang exec"
-        : false,
-  },
-  async () => {
-    // A child that stays alive without printing SOCKET: must be killed by
-    // the startup timer, and that rejection must stop the spinner too
-    // (#1515). The sleeper is an executable node script via shebang; the
-    // short startupTimeoutMs seam keeps the 60s production ceiling from
-    // dominating the suite.
-    const tempDir = mkdtempSync(
-      path.join(os.tmpdir(), "kervan-daemon-startup-"),
+  const capture = captureSpinnerFrames();
+  try {
+    await assert.rejects(startNewDaemon(notExecutable), (err: Error) => {
+      assert.match(err.message, /EACCES|permission denied/i);
+      return true;
+    });
+    await assertSpinnerStopped(
+      capture,
+      "spinner interval leaked after the spawn error",
     );
-    const sleeper = path.join(tempDir, "engine");
-    writeFileSync(
-      sleeper,
-      `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`,
-    );
-    chmodSync(sleeper, 0o755);
+  } finally {
+    capture.restore();
+    stopSpinner();
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
 
-    const capture = captureSpinnerFrames();
-    try {
-      await assert.rejects(
-        startNewDaemon(sleeper, undefined, { startupTimeoutMs: 300 }),
-        /Timeout waiting for engine startup/,
-      );
-      await assertSpinnerStopped(
-        capture,
-        "spinner interval leaked after the startup timeout",
-      );
-    } finally {
-      capture.restore();
-      stopSpinner();
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  },
-);
+test("startNewDaemon stops its spinner when the startup timeout fires", {
+  skip:
+    process.platform === "win32"
+      ? "shebang sleeper scripts are POSIX-only; win32 has no shebang exec"
+      : false,
+}, async () => {
+  // A child that stays alive without printing SOCKET: must be killed by
+  // the startup timer, and that rejection must stop the spinner too
+  // (#1515). The sleeper is an executable node script via shebang; the
+  // short startupTimeoutMs seam keeps the 60s production ceiling from
+  // dominating the suite.
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-startup-"));
+  const sleeper = path.join(tempDir, "engine");
+  writeFileSync(
+    sleeper,
+    `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`,
+  );
+  chmodSync(sleeper, 0o755);
+
+  const capture = captureSpinnerFrames();
+  try {
+    await assert.rejects(
+      startNewDaemon(sleeper, undefined, { startupTimeoutMs: 300 }),
+      /Timeout waiting for engine startup/,
+    );
+    await assertSpinnerStopped(
+      capture,
+      "spinner interval leaked after the startup timeout",
+    );
+  } finally {
+    capture.restore();
+    stopSpinner();
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});

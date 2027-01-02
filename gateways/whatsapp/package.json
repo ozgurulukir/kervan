@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/gateway.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsgo --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "postinstall": "node scripts/apply-crypto-patch.cjs"
   },

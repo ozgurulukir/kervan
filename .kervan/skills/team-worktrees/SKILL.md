@@ -1,4 +1,5 @@
 ---
+
 name: team-worktrees
 description: Ephemeral Git worktree isolation for parallel sub-agents with in-memory conflict detection and merge strategies.
 ---

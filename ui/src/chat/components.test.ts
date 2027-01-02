@@ -14,8 +14,8 @@ import type {
 function fakeConnection() {
   const sent: Array<Record<string, unknown>> = [];
   let stateListener:
-    ((state: TransportState, detail?: TransportCloseInfo) => void) | null =
-    null;
+    | ((state: TransportState, detail?: TransportCloseInfo) => void)
+    | null = null;
   const transport: Transport = {
     connect() {
       stateListener?.("open");

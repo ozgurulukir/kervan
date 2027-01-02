@@ -30,6 +30,7 @@
    ```
 
 5. Verify:
+
    ```bash
    ls -la /tmp/kervan-sockets/kervan.sock
    tail -f ~/Library/Logs/kervan-daemon.err.log

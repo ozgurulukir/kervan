@@ -1,4 +1,5 @@
 ---
+
 name: fix-loop
 description: Shared contract for the two fix-loop skills — resolves a loop budget (until-all-solved or fixed N), asks via smartui when unspecified, and requires verified issue/PR identity. Pick issue-fix-loop for queue work, review-fix-loop for an existing PR.
 ---

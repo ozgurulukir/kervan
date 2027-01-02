@@ -1,4 +1,5 @@
 ---
+
 name: review-fix-loop
 description: Drive an existing PR through review rounds — read verdicts as files, fix BLOCKING findings in-PR, re-review, merge only on VERDICT=APPROVE + TEAM_APPROVED=true. For authoring-side PR babysitting; distinct from the user pr-review skill (evaluates other people's PRs) and from issue-fix-loop (starts from issues). Shares the fix-loop contract.
 ---

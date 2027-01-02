@@ -44,23 +44,21 @@ const host = ["pwsh", "powershell.exe"].find((name) => {
   return !probe.error && probe.status === 0;
 });
 
-test(
-  "the packager parses in PowerShell",
-  { skip: host ? false : "no PowerShell host (pwsh/powershell.exe) on PATH" },
-  () => {
-    const code = `
+test("the packager parses in PowerShell", {
+  skip: host ? false : "no PowerShell host (pwsh/powershell.exe) on PATH",
+}, () => {
+  const code = `
       $tokens = $null; $errors = $null
       [System.Management.Automation.Language.Parser]::ParseFile(
         '${SCRIPT.replaceAll("'", "''")}', [ref]$tokens, [ref]$errors) | Out-Null
       if ($errors.Count) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
     `;
-    const result = spawnSync(
-      host,
-      ["-NoProfile", "-NonInteractive", "-Command", code],
-      {
-        encoding: "utf8",
-      },
-    );
-    assert.equal(result.status, 0, result.stderr);
-  },
-);
+  const result = spawnSync(
+    host,
+    ["-NoProfile", "-NonInteractive", "-Command", code],
+    {
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});

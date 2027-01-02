@@ -1,4 +1,5 @@
 ---
+
 name: issue-fix-loop
 description: Work the GitHub issue queue — pick ready issues in dependency order (or create the issue for an ad-hoc report), resolve each on a fresh branch, open a PR, then hand off to review-fix-loop. Shares the loop-budget and stop-rule contract in the fix-loop skill.
 ---

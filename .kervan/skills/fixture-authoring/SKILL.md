@@ -1,4 +1,5 @@
 ---
+
 name: fixture-authoring
 description: Authoring guide for fleet-loop fixtures — when to reach for them, the spec fields (schedule, trigger, toolbelt, budget, output contract), chain-breaker governance, bootstrap behavior, and where to watch runs land.
 ---

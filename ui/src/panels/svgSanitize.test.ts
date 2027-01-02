@@ -85,9 +85,11 @@ describe("renderDiagramSvg", () => {
   it("loads mermaid lazily on first render and returns sanitizer output, never raw svg", async () => {
     const rawSvg = "<svg><script>alert(1)</script><text>x</text></svg>";
     const { sanitizer, seen } = recordingSanitizer("<svg><text>x</text></svg>");
-    const loadMermaid = vi.fn(async (): Promise<MermaidLike> => ({
-      render: async () => ({ svg: rawSvg }),
-    }));
+    const loadMermaid = vi.fn(
+      async (): Promise<MermaidLike> => ({
+        render: async () => ({ svg: rawSvg }),
+      }),
+    );
     const svg = await renderDiagramSvg("graph TD", loadMermaid, sanitizer);
     expect(loadMermaid).toHaveBeenCalledTimes(1);
     // The sanitizer was handed the raw mermaid output...

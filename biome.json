@@ -1,0 +1,65 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": [
+      "**",
+      "!node_modules",
+      "!.husky",
+      "!target",
+      "!kervan-core/target",
+      "!dist",
+      "!ui/dist",
+      "!ui/public/vendor",
+      "!ui/src/protocol/generated.ts",
+      "!.tmp-issues",
+      "!CHANGELOG.md",
+      "!docs/CONFIGURATION.md",
+      "!scripts/check-file-length.mjs",
+      "!ts-ipc/cli/completion.ts",
+      "!ts-ipc/cli/oneShotCommands.ts",
+      "!ts-ipc/completionCli.test.ts",
+      "!ts-ipc/oneShotCommands.test.ts",
+      "!ts-ipc/skillsCli.test.ts"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 80,
+    "lineEnding": "lf"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "a11y": "off",
+      "suspicious": {
+        "noExplicitAny": "off",
+        "noControlCharactersInRegex": "off",
+        "noAssignInExpressions": "off",
+        "useIterableCallbackReturn": "off",
+        "noShadowRestrictedNames": "off",
+        "noImplicitAnyLet": "off"
+      },
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noEmptyCharacterClassInRegex": "off",
+        "noUnsafeOptionalChaining": "off"
+      }
+    }
+  },
+  "assist": {
+    "enabled": false
+  }
+}

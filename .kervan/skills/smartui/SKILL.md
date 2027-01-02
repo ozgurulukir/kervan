@@ -1,4 +1,5 @@
 ---
+
 name: smartui
 description: Render rich UI — dashboard, report, status board, chart, form, live panel, CSV/MD export — ONLY in the Kervan web gateway (127.0.0.1:8080). On CLI, Telegram, Feishu, WhatsApp use plain markdown.
 ---

@@ -717,16 +717,16 @@ jobs:
       - name: Typecheck all workspaces
         run: npm run typecheck
 
-      - name: ESLint
-        run: npx eslint . --ext .ts,.tsx
+      - name: Biome lint
+        run: npx biome lint .
 
       - name: ShellCheck
         # Same runner as `npm run verify-all`; --require so a missing linter
         # fails here instead of passing as a gate that scanned nothing.
         run: node scripts/check-shell.mjs --require
 
-      - name: Prettier check
-        run: npx prettier --check .
+      - name: Biome format check
+        run: npx biome format .
 
       - name: Build UI and check emitted CSP
         run: npm run build:ui

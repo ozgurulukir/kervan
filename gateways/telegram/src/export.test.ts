@@ -23,8 +23,9 @@ describe("export module", () => {
 
 describe("private export temp dir (#423)", () => {
   test("withPrivateExportDir writes 0600 files and removes the whole directory", async () => {
-    const { withPrivateExportDir, defaultExportFilename } =
-      await import("./export.js");
+    const { withPrivateExportDir, defaultExportFilename } = await import(
+      "./export.js"
+    );
     const os = await import("os");
     const fs = await import("fs");
     const path = await import("path");

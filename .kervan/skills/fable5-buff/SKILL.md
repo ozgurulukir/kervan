@@ -1,14 +1,15 @@
 ---
+
 name: fable5-buff
 description: >
-  SUPERCHARGED reasoning mode. Triggers when the user wants expert-level, 
-  deeply-analyzed, comprehensive answers — for complex code, architecture decisions, 
-  research, debugging, competitive analysis, or any task requiring Fable 5-class depth.
-  Use this skill when the user asks for "deep analysis", "expert answer", "fable mode",
-  "buff mode", "super prompt", or explicitly requests maximum quality/depth.
-  Also use for tasks involving: complex debugging, security audits, architecture reviews,
-  performance optimization, strategy/planning, or any multi-faceted problem.
-  This is the "bring your A-game" trigger — when in doubt, use it.
+SUPERCHARGED reasoning mode. Triggers when the user wants expert-level,
+deeply-analyzed, comprehensive answers — for complex code, architecture decisions,
+research, debugging, competitive analysis, or any task requiring Fable 5-class depth.
+Use this skill when the user asks for "deep analysis", "expert answer", "fable mode",
+"buff mode", "super prompt", or explicitly requests maximum quality/depth.
+Also use for tasks involving: complex debugging, security audits, architecture reviews,
+performance optimization, strategy/planning, or any multi-faceted problem.
+This is the "bring your A-game" trigger — when in doubt, use it.
 ---
 
 # Fable 5 Buff — Deep Reasoning Protocol

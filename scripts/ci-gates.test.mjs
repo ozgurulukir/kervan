@@ -394,7 +394,7 @@ describe("verify-all covers the gates that can run offline", () => {
     // than shrinking the expectation with it. The literal check catches a
     // gate moved out of the executed table into dead code.
     const expected = [
-      ["npx", "prettier", "--check", "."],
+      ["npx", "biome", "format", "."],
       ["cargo", "fmt", "--all", "--", "--check"],
       ["node", "scripts/check-shell.mjs"],
       ["node", "--test", "scripts/*.test.mjs"],
@@ -535,24 +535,20 @@ describe("verify-all covers the gates that can run offline", () => {
   });
 
   const hasShellcheck = !spawnSync("shellcheck", ["--version"]).error;
-  test(
-    "shellcheck over every tracked script, not just the staged ones",
-    {
-      skip: hasShellcheck ? false : "shellcheck not installed (CI requires it)",
-    },
-    () => {
-      // Absolute path, so a cwd change cannot make the gate scan nothing.
-      const output = execFileSync(
-        process.execPath,
-        [path.join(ROOT, "scripts/check-shell.mjs")],
-        { cwd: ROOT, encoding: "utf8" },
-      );
-      // A count, not "skipped": that branch is what CI turns into a failure.
-      const cleaned = output.match(/^shellcheck: (\d+) scripts clean$/m);
-      assert.ok(cleaned, output);
-      assert.ok(Number(cleaned[1]) > 0, "the gate scanned no script");
-    },
-  );
+  test("shellcheck over every tracked script, not just the staged ones", {
+    skip: hasShellcheck ? false : "shellcheck not installed (CI requires it)",
+  }, () => {
+    // Absolute path, so a cwd change cannot make the gate scan nothing.
+    const output = execFileSync(
+      process.execPath,
+      [path.join(ROOT, "scripts/check-shell.mjs")],
+      { cwd: ROOT, encoding: "utf8" },
+    );
+    // A count, not "skipped": that branch is what CI turns into a failure.
+    const cleaned = output.match(/^shellcheck: (\d+) scripts clean$/m);
+    assert.ok(cleaned, output);
+    assert.ok(Number(cleaned[1]) > 0, "the gate scanned no script");
+  });
 });
 
 describe("Windows-only test suites run where PowerShell exists", () => {

@@ -35,9 +35,9 @@ const MAX_PARALLEL = 4;
  */
 export const STATIC_GATES = [
   {
-    name: "prettier",
-    argv: ["npx", "prettier", "--check", "."],
-    command: `npx prettier --check .`,
+    name: "biome format",
+    argv: ["npx", "biome", "format", "."],
+    command: `npx biome format .`,
   },
   {
     name: "cargo fmt",

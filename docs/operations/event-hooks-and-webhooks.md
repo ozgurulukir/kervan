@@ -29,8 +29,8 @@ parameter, replacing the poll-status loop:
 // ~/.kervan/config.json
 {
   "wake": {
-    "webhook_bind": "127.0.0.1:8199",
-  },
+    "webhook_bind": "127.0.0.1:8199"
+  }
 }
 ```
 

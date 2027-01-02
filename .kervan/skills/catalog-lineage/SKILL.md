@@ -1,4 +1,5 @@
 ---
+
 name: catalog-lineage
 description: Event-sourced asset catalog, deliverable freshness gates, W3C PROV root-cause staleness diagnosis, and episodic incidents.
 ---

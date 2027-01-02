@@ -1,4 +1,5 @@
 ---
+
 name: mailbox-doctrine
 description: Doctrine for the mesh mailbox tool — when to send mail vs dispatch work, envelope semantics, payload-is-data discipline, epistemic TTL, and tier/attestation provenance.
 ---

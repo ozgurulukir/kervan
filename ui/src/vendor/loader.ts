@@ -53,7 +53,8 @@ export function createVendorLoader(
 
   const initMermaid = () => {
     const mermaid = globals.mermaid as
-      { initialize?: (settings: Record<string, unknown>) => void } | undefined;
+      | { initialize?: (settings: Record<string, unknown>) => void }
+      | undefined;
     if (!mermaid || typeof mermaid.initialize !== "function") return;
     try {
       // securityLevel "strict" re-enables mermaid's sanitizer for

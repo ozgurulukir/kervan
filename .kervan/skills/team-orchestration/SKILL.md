@@ -1,4 +1,5 @@
 ---
+
 name: team-orchestration
 description: Design, validate, and execute multi-agent DAG teams using TeamTool and the kervan-team workbench.
 ---

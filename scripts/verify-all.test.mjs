@@ -28,7 +28,7 @@ import {
 const ROOT = path.resolve(import.meta.dirname, "..");
 const tmpDirs = [];
 const STATIC_NAMES = [
-  "prettier",
+  "biome format",
   "cargo fmt",
   "check-shell",
   "self-tests",
@@ -165,7 +165,9 @@ describe("execution", () => {
   });
 
   test("a signal-killed gate reports a signal-style exit status", async () => {
-    const fake = fakeSpawn({ prettier: { code: null, signal: "SIGKILL" } });
+    const fake = fakeSpawn({
+      "biome format": { code: null, signal: "SIGKILL" },
+    });
     const lines = [];
     const code = await runAll({
       platform: "linux",
@@ -174,7 +176,7 @@ describe("execution", () => {
     });
     assert.equal(code, 128 + os.constants.signals.SIGKILL);
     assert.ok(
-      lines.some((line) => line.includes("FAILED prettier")),
+      lines.some((line) => line.includes("FAILED biome format")),
       lines,
     );
     assert.ok(!fake.calls.includes("npm test"));
@@ -257,9 +259,9 @@ describe("execution", () => {
   });
 
   test("win32 uses shell: true only for fixed npm/npx literals", () => {
-    const prettier = gateInvocation(STATIC_GATES[0], "win32");
-    assert.deepEqual(prettier, {
-      file: "npx prettier --check .",
+    const biome = gateInvocation(STATIC_GATES[0], "win32");
+    assert.deepEqual(biome, {
+      file: "npx biome format .",
       args: [],
       shell: true,
     });
@@ -413,87 +415,83 @@ describe("signal forwarding", () => {
     );
   });
 
-  test(
-    "isDead treats unreaped zombies as dead on Linux",
-    { skip: process.platform !== "linux" },
-    () => {
-      // process.kill(pid, 0) succeeds on zombies, so /proc state is the reliable signal.
-      assert.equal(
-        isDead(process.pid, () => "42 (fixture) Z 1 2 3"),
-        true,
-      );
-      assert.equal(
-        isDead(process.pid, () => "42 (fixture) S 1 2 3"),
-        false,
-      );
-    },
-  );
+  test("isDead treats unreaped zombies as dead on Linux", {
+    skip: process.platform !== "linux",
+  }, () => {
+    // process.kill(pid, 0) succeeds on zombies, so /proc state is the reliable signal.
+    assert.equal(
+      isDead(process.pid, () => "42 (fixture) Z 1 2 3"),
+      true,
+    );
+    assert.equal(
+      isDead(process.pid, () => "42 (fixture) S 1 2 3"),
+      false,
+    );
+  });
 
-  test(
-    "SIGTERM to only the runner PID kills children and their descendants",
-    { skip: process.platform === "win32" },
-    async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-verify-all-"));
-      tmpDirs.push(dir);
-      const fixture = path.join(dir, "fixture.mjs");
-      fs.writeFileSync(fixture, SIGNAL_FIXTURE);
-      const childPidFile = path.join(dir, "child.pid");
-      const gcPidFile = path.join(dir, "grandchild.pid");
-      const beatFile = path.join(dir, "heartbeat");
-      const runner = spawn(
-        process.execPath,
-        [
-          fixture,
-          "runner",
-          pathToFileURL(path.join(ROOT, "scripts/verify-all.mjs")).href,
-        ],
-        { stdio: "ignore" },
-      );
-      const runnerExit = new Promise((resolve) =>
-        runner.once("exit", (code, signal) => resolve({ code, signal })),
-      );
-      const cleanup = () => {
-        for (const file of [childPidFile, gcPidFile]) {
-          if (!fs.existsSync(file)) continue;
-          const pid = Number(fs.readFileSync(file, "utf8"));
-          if (Number.isInteger(pid) && pid > 0 && !isDead(pid)) {
-            try {
-              process.kill(pid, "SIGKILL");
-            } catch {
-              // Already exited.
-            }
+  test("SIGTERM to only the runner PID kills children and their descendants", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-verify-all-"));
+    tmpDirs.push(dir);
+    const fixture = path.join(dir, "fixture.mjs");
+    fs.writeFileSync(fixture, SIGNAL_FIXTURE);
+    const childPidFile = path.join(dir, "child.pid");
+    const gcPidFile = path.join(dir, "grandchild.pid");
+    const beatFile = path.join(dir, "heartbeat");
+    const runner = spawn(
+      process.execPath,
+      [
+        fixture,
+        "runner",
+        pathToFileURL(path.join(ROOT, "scripts/verify-all.mjs")).href,
+      ],
+      { stdio: "ignore" },
+    );
+    const runnerExit = new Promise((resolve) =>
+      runner.once("exit", (code, signal) => resolve({ code, signal })),
+    );
+    const cleanup = () => {
+      for (const file of [childPidFile, gcPidFile]) {
+        if (!fs.existsSync(file)) continue;
+        const pid = Number(fs.readFileSync(file, "utf8"));
+        if (Number.isInteger(pid) && pid > 0 && !isDead(pid)) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Already exited.
           }
         }
-        if (runner.exitCode === null && runner.signalCode === null) {
-          runner.kill("SIGKILL");
-        }
-      };
-      try {
-        assert.ok(
-          await waitFor(
-            () => fs.existsSync(childPidFile) && fs.existsSync(gcPidFile),
-          ),
-          "fixture child and grandchild started",
-        );
-        const childPid = Number(fs.readFileSync(childPidFile, "utf8"));
-        const gcPid = Number(fs.readFileSync(gcPidFile, "utf8"));
-        // Signal only the runner PID, not its process group.
-        process.kill(runner.pid, "SIGTERM");
-        const exit = await runnerExit;
-        assert.equal(exit.code, 128 + os.constants.signals.SIGTERM);
-        assert.ok(
-          await waitFor(() => isDead(childPid) && isDead(gcPid), 3000),
-          `surviving processes: child=${childPid}, grandchild=${gcPid}`,
-        );
-        const before = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        const after = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
-        assert.equal(after, before, "grandchild heartbeat stopped");
-      } finally {
-        cleanup();
       }
-    },
-  );
+      if (runner.exitCode === null && runner.signalCode === null) {
+        runner.kill("SIGKILL");
+      }
+    };
+    try {
+      assert.ok(
+        await waitFor(
+          () => fs.existsSync(childPidFile) && fs.existsSync(gcPidFile),
+        ),
+        "fixture child and grandchild started",
+      );
+      const childPid = Number(fs.readFileSync(childPidFile, "utf8"));
+      const gcPid = Number(fs.readFileSync(gcPidFile, "utf8"));
+      // Signal only the runner PID, not its process group.
+      process.kill(runner.pid, "SIGTERM");
+      const exit = await runnerExit;
+      assert.equal(exit.code, 128 + os.constants.signals.SIGTERM);
+      assert.ok(
+        await waitFor(() => isDead(childPid) && isDead(gcPid), 3000),
+        `surviving processes: child=${childPid}, grandchild=${gcPid}`,
+      );
+      const before = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const after = fs.existsSync(beatFile) ? fs.statSync(beatFile).size : 0;
+      assert.equal(after, before, "grandchild heartbeat stopped");
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 describe("verify-all receipt (#1553)", () => {

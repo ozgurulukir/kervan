@@ -14,8 +14,8 @@
     "default_min_interval_secs": 60, // rate limit when a subscription sets none
     "max_payload_chars": 4000, // event payload chars injected into the prompt
     "history_limit": 50, // status-surface history rows
-    "webhook_bind": null, // opt-in, e.g. "127.0.0.1:8199"
-  },
+    "webhook_bind": null // opt-in, e.g. "127.0.0.1:8199"
+  }
 }
 ```
 

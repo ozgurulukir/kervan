@@ -78,10 +78,12 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 ### B. Tool Development Contract
 
 - **Lookup Tool Concurrency**: Tools performing read-only queries or lookups MUST override:
+
   ```rust
   fn is_read_only(&self, _input: &Value) -> bool { true }
   fn is_concurrency_safe(&self, _input: &Value) -> bool { true }
   ```
+
   If authors omit the overrides, the tool defaults to a mutating action that requires operator approval. Headless engines (sub-agents, cron, teams) fail closed on that ask.
 - **Locality Preservation**: Tools taking `ToolContext` must propagate execution locality (`ExecutionLocality::Local` vs `Remote { node_urn, node_alias, owner_pubkey_hex }`).
 - **Cognitive Teachings**: Provide comprehensive `prompt(&self)` explaining latency, parameter boundaries, and remote locality to guide LLM tool use. The orchestrator envelope facts (snippet caps, rate limits, refusal behavior) are pinned against their constants by the ratchet in `kervan-core/src/tools/builtins/prompt_teaching_tests.rs` (#1103) — a constant change updates the teaching in the same commit.

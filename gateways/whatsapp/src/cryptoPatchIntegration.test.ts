@@ -28,8 +28,9 @@ console.log("cryptoPatch integration test\n");
 
 // Test 1: Baileys' aesEncrypt/aesDecrypt
 try {
-  const baileysCrypto: any =
-    await import("@whiskeysockets/baileys/lib/Utils/crypto.js");
+  const baileysCrypto: any = await import(
+    "@whiskeysockets/baileys/lib/Utils/crypto.js"
+  );
   if (baileysCrypto.aesEncrypt && baileysCrypto.aesDecrypt) {
     const key = Buffer.alloc(32, 0x33);
     const plain = Buffer.from("Baileys round-trip test");
@@ -49,8 +50,9 @@ try {
 
 // Test 2: Baileys' aesEncrypWithIV (typo in upstream) and aesDecryptWithIV
 try {
-  const baileysCrypto: any =
-    await import("@whiskeysockets/baileys/lib/Utils/crypto.js");
+  const baileysCrypto: any = await import(
+    "@whiskeysockets/baileys/lib/Utils/crypto.js"
+  );
   if (baileysCrypto.aesEncrypWithIV && baileysCrypto.aesDecryptWithIV) {
     const key = Buffer.alloc(32, 0x44);
     const iv = Buffer.alloc(16, 0x55);

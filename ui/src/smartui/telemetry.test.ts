@@ -250,8 +250,9 @@ describe("fixture totals + export rows", () => {
     ]);
     const uncapped = teleExportRows([rollup, fx], 10);
     expect(uncapped.map((r) => r[2])).toEqual(["rollup", "agent", "fixture"]);
-    const many = Array.from({ length: 5 }, (_, i) =>
-      teleRow(ev({ kind: "task.completed", agent: "w" + i }))!,
+    const many = Array.from(
+      { length: 5 },
+      (_, i) => teleRow(ev({ kind: "task.completed", agent: "w" + i }))!,
     );
     const withMarker = teleExportRows(many, 2);
     expect(withMarker[withMarker.length - 1][2]).toBe("hidden");

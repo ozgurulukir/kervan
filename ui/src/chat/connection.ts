@@ -19,10 +19,8 @@ export interface LocationParts {
   host: string;
 }
 
-export interface WebSocketConnectionOptions extends Omit<
-  WebSocketTransportOptions,
-  "url" | "onClose"
-> {
+export interface WebSocketConnectionOptions
+  extends Omit<WebSocketTransportOptions, "url" | "onClose"> {
   url?: string | (() => string);
   location?: LocationParts;
   onClose?: (info: TransportCloseInfo) => void;

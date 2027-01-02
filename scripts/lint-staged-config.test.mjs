@@ -149,8 +149,8 @@ describe("per-package typecheck routing", () => {
       assert.ok(fs.existsSync(manifest), `${name}/package.json is missing`);
       assert.match(
         JSON.parse(fs.readFileSync(manifest, "utf8")).scripts?.typecheck ?? "",
-        /\btsc\b/,
-        `${name} has no tsc typecheck script`,
+        /\btsgo\b/,
+        `${name} has no tsgo typecheck script`,
       );
     }
   });
@@ -208,8 +208,7 @@ describe("the non-Rust entries keep their shape", () => {
       staged("ui/src/app.tsx"),
     ]);
     assert.deepEqual(commands, [
-      "prettier --write",
-      "eslint --fix",
+      "biome check --write --no-errors-on-unmatched",
       "npm run typecheck -w ui",
     ]);
   });
