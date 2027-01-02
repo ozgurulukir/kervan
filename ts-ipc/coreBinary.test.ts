@@ -8,7 +8,9 @@
  */
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -257,7 +259,7 @@ describe("requireCoreBinary throws the refusal, not a bare name (#712)", () => {
   });
 });
 
-describe("scriptDirFromModuleUrl (#1524)", () => {
+describe("scriptDirFromModuleUrl (#1524, #1504)", () => {
   it("decodes percent-encoded characters in the module path", () => {
     // URL.pathname keeps %20/%23/%25, so an install under such a directory
     // resolved a scriptDir that never exists on disk.
@@ -267,6 +269,32 @@ describe("scriptDirFromModuleUrl (#1524)", () => {
     assert.equal(scriptDirFromModuleUrl(moduleUrl.href), installDir);
   });
 
+  it("strips the leading slash off a Windows drive letter (#1504)", (t) => {
+    // URL.pathname of a file: URL is "/C:/...", which path.resolve turns into
+    // a bogus "\C:\..." on win32. fileURLToPath strips it — but only the
+    // win32 build does; POSIX Node returns the "/C:/..." shape unchanged, so
+    // this shape is asserted on win32 hosts and only decode-pinned elsewhere.
+    const winModuleUrl = new URL(
+      "file:///C:/Users/My%20Projects/kervan/ts-ipc/coreBinary.ts",
+    );
+    if (process.platform !== "win32") {
+      assert.equal(
+        fileURLToPath(winModuleUrl),
+        "/C:/Users/My Projects/kervan/ts-ipc/coreBinary.ts",
+      );
+      t.skip("win32 drive-letter stripping is only observable on win32 hosts");
+      return;
+    }
+    assert.equal(
+      scriptDirFromModuleUrl(winModuleUrl),
+      path.resolve("C:\\Users\\My Projects\\kervan\\ts-ipc"),
+    );
+    assert.equal(
+      scriptDirFromModuleUrl(winModuleUrl.href),
+      path.resolve("C:\\Users\\My Projects\\kervan\\ts-ipc"),
+    );
+  });
+
   it("wires scriptDirOfThisPackage through the decoded helper", () => {
     const source = fs.readFileSync(
       fileURLToPath(new URL("./coreBinary.ts", import.meta.url)),
@@ -274,6 +302,80 @@ describe("scriptDirFromModuleUrl (#1524)", () => {
     );
     assert.match(source, /scriptDirFromModuleUrl\(import\.meta\.url\)/);
     assert.doesNotMatch(source, /\.pathname/);
+    // resolveCoreBinary must fall back to that helper when no scriptDir is
+    // injected (#1504: the default path was untested, so a regression to
+    // URL.pathname in the default would pass every injected-scriptDir test).
+    assert.match(source, /options\.scriptDir \?\? scriptDirOfThisPackage\(\)/);
+  });
+
+  it("reaches the package-sibling candidate via the default scriptDir (#1504)", () => {
+    // No scriptDir injected: the default must derive from this module's own
+    // location, so a valid binary next to the package is reachable even when
+    // both installed locations are absent.
+    const packageDir = fileURLToPath(new URL(".", import.meta.url));
+    const sibling = path.resolve(packageDir, "kervan-core");
+    const result = resolveCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      uid: UID,
+      platform: "linux",
+      stat: statOnly({ [sibling]: regularFile() }),
+    });
+    assert.equal(result.path, sibling);
+    assert.equal(result.source, "package sibling");
+    assert.equal(result.found, true);
+  });
+
+  it("derives the default scriptDir from percent-encoded install paths (#1504)", (t) => {
+    // Behavioural twin of the source pins above: copy this module verbatim
+    // into a temp install path carrying a space, `#` and `%`, import the
+    // copy in a child process, and assert its DEFAULT scriptDir is the
+    // decoded directory. A regression to URL.pathname in
+    // scriptDirOfThisPackage fails here even on a clean checkout path,
+    // where the same regression is invisible to the tests above.
+    if (process.platform === "win32") {
+      t.skip("temp-path copy import is exercised on POSIX hosts");
+      return;
+    }
+    const sourceDir = fileURLToPath(new URL(".", import.meta.url));
+    const installRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan core test#100% "),
+    );
+    try {
+      fs.copyFileSync(
+        path.join(sourceDir, "coreBinary.ts"),
+        path.join(installRoot, "coreBinary.ts"),
+      );
+      const probe = `
+        import { resolveCoreBinary } from ${JSON.stringify(
+          pathToFileURL(path.join(installRoot, "coreBinary.ts")).href,
+        )};
+        const sibling = resolveCoreBinary({
+          env: {}, cwd: ${JSON.stringify(CWD)}, homeDir: ${JSON.stringify(HOME)},
+          uid: ${UID}, platform: "linux",
+          stat: (p) => p === ${JSON.stringify(path.join(installRoot, "kervan-core"))}
+            ? { isFile: () => true, isSymbolicLink: () => false, uid: ${UID}, mode: 0o755 } : null,
+        });
+        console.log(JSON.stringify(sibling));
+      `;
+      const out = execFileSync("npx", ["tsx", "--eval", probe], {
+        cwd: sourceDir,
+        // Pin the parent env explicitly so the child's hermeticity is
+        // self-evident: the probe injects every input resolveCoreBinary
+        // reads, but an inherited KERVAN_CORE_BIN etc. would still be a
+        // host-dependent reachability surprise if that ever changed.
+        env: { ...process.env },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      const result = JSON.parse(out.trim().split("\n").at(-1) ?? "{}");
+      assert.equal(result.path, path.join(installRoot, "kervan-core"));
+      assert.equal(result.source, "package sibling");
+      assert.equal(result.found, true);
+    } finally {
+      fs.rmSync(installRoot, { recursive: true, force: true });
+    }
   });
 });
 
