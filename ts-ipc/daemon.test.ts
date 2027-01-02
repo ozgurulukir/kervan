@@ -450,9 +450,11 @@ unixSocketTest(
 
 function stubConnectorSeams(connector: DaemonConnector): {
   attemptedSockets: string[];
+  discoverCalls: number[];
   setDiscover: (daemons: DaemonInfo[]) => void;
 } {
   const attemptedSockets: string[] = [];
+  const discoverCalls: number[] = [];
   const seams = connector as unknown as {
     connect: (info: DaemonInfo) => Promise<unknown>;
     discover: () => DaemonInfo[];
@@ -463,19 +465,25 @@ function stubConnectorSeams(connector: DaemonConnector): {
     seams.lastClientIdValue = 42;
     return { fakeClient: true };
   };
-  seams.discover = () => [];
+  seams.discover = () => {
+    discoverCalls.push(attemptedSockets.length);
+    return [];
+  };
   return {
     attemptedSockets,
+    discoverCalls,
     setDiscover: (daemons) => {
-      seams.discover = () => daemons;
+      seams.discover = () => {
+        discoverCalls.push(attemptedSockets.length);
+        return daemons;
+      };
     },
   };
 }
 
 test("discoverAndConnect: win32 attempts the fixed named pipe when discovery finds nothing (#1506)", async () => {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-discover-"));
+  stubPlatform("win32");
   try {
-    stubPlatform("win32");
     const connector = new DaemonConnector();
     const { attemptedSockets } = stubConnectorSeams(connector);
     const result = await connector.discoverAndConnect(1_000, 1);
@@ -484,16 +492,14 @@ test("discoverAndConnect: win32 attempts the fixed named pipe when discovery fin
     assert.equal(result.clientId, 42);
   } finally {
     restorePlatform();
-    rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
 test("discoverAndConnect: win32 absent pipe reads as 'not found', not a connect error (#1506)", async () => {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-discover-"));
+  stubPlatform("win32");
   try {
-    stubPlatform("win32");
     const connector = new DaemonConnector();
-    const { attemptedSockets } = stubConnectorSeams(connector);
+    const { attemptedSockets, discoverCalls } = stubConnectorSeams(connector);
     const seams = connector as unknown as {
       connect: (info: DaemonInfo) => Promise<unknown>;
     };
@@ -514,9 +520,59 @@ test("discoverAndConnect: win32 absent pipe reads as 'not found', not a connect 
         (socket) => socket === "\\\\.\\pipe\\kervan-kervan.sock",
       ),
     );
+    // An absent fixed pipe must fall through to the discovery pass on the
+    // same iteration (and sleep before retrying) — not `continue` past
+    // both, which would busy-loop and never reach a discoverable daemon.
+    assert.equal(
+      discoverCalls.length,
+      attemptedSockets.length,
+      "discovery runs once per failed fixed-pipe attempt",
+    );
+    assert.deepEqual(
+      discoverCalls.slice(0, attemptedSockets.length),
+      [...attemptedSockets.keys()].map((i) => i + 1),
+    );
   } finally {
     restorePlatform();
-    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("discoverAndConnect: win32 falls back to discovery when the fixed pipe is absent (#1506)", async () => {
+  stubPlatform("win32");
+  try {
+    const connector = new DaemonConnector();
+    const { attemptedSockets, setDiscover } = stubConnectorSeams(connector);
+    const discovered: DaemonInfo = {
+      pid: 7,
+      cwd: process.cwd(),
+      session_id: "s1",
+      socket: "\\\\.\\pipe\\kervan-discovered.sock",
+      started_at: new Date().toISOString(),
+    };
+    setDiscover([discovered]);
+    const seams = connector as unknown as {
+      connect: (info: DaemonInfo) => Promise<unknown>;
+      lastClientIdValue: number | null;
+    };
+    seams.connect = async (info: DaemonInfo) => {
+      attemptedSockets.push(info.socket);
+      if (info.socket === discovered.socket) {
+        seams.lastClientIdValue = 42;
+        return { fakeClient: true };
+      }
+      throw Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+      });
+    };
+    const result = await connector.discoverAndConnect(1_000, 1);
+    assert.deepEqual(attemptedSockets, [
+      "\\\\.\\pipe\\kervan-kervan.sock",
+      discovered.socket,
+    ]);
+    assert.equal(result.info.socket, discovered.socket);
+    assert.equal(result.clientId, 42);
+  } finally {
+    restorePlatform();
   }
 });
 
