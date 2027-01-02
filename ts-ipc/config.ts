@@ -680,8 +680,6 @@ export function resolveApiKey(
   return (
     nonEmpty(profile?.api_key) ??
     nonEmpty(config.api_key) ??
-    nonEmpty(primaryEnv) ??
-    nonEmpty(process.env.ANTHROPIC_API_KEY) ??
-    nonEmpty(process.env.OPENAI_API_KEY)
+    nonEmpty(primaryEnv)
   );
 }
