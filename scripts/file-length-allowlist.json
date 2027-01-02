@@ -712,8 +712,8 @@
     "reason": "combined turn-loop redaction (#582) and CLI contract fixes (#579)"
   },
   "ts-ipc/daemon.ts": {
-    "max": 403,
-    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
+    "max": 417,
+    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760); win32 fixed-pipe attempt in discoverAndConnect (#1506)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
     "max": 876,

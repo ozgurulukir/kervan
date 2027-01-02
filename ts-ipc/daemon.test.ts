@@ -439,6 +439,175 @@ unixSocketTest(
   },
 );
 
+// ── #1506: discoverAndConnect must attempt the fixed rendezvous ──
+// On win32 there is no stat-able fixed socket file (pipes cannot be
+// stat'ed), so the fixed rendezvous is the well-known named pipe
+// `resolveDaemonConnectPath()` returns — the daemon always binds it
+// there. Gating the attempt on `resolveFixedSocket()` (null on win32)
+// meant a daemon whose meta JSON was absent or under another temp root
+// was never dialed. The connect/discover seams are stubbed, so the
+// cases are hermetic on every host: no real pipe, meta dir, or daemon.
+
+function stubConnectorSeams(connector: DaemonConnector): {
+  attemptedSockets: string[];
+  discoverCalls: number[];
+  setDiscover: (daemons: DaemonInfo[]) => void;
+} {
+  const attemptedSockets: string[] = [];
+  const discoverCalls: number[] = [];
+  const seams = connector as unknown as {
+    connect: (info: DaemonInfo) => Promise<unknown>;
+    discover: () => DaemonInfo[];
+    lastClientIdValue: number | null;
+  };
+  seams.connect = async (info: DaemonInfo) => {
+    attemptedSockets.push(info.socket);
+    seams.lastClientIdValue = 42;
+    return { fakeClient: true };
+  };
+  seams.discover = () => {
+    discoverCalls.push(attemptedSockets.length);
+    return [];
+  };
+  return {
+    attemptedSockets,
+    discoverCalls,
+    setDiscover: (daemons) => {
+      seams.discover = () => {
+        discoverCalls.push(attemptedSockets.length);
+        return daemons;
+      };
+    },
+  };
+}
+
+test("discoverAndConnect: win32 attempts the fixed named pipe when discovery finds nothing (#1506)", async () => {
+  stubPlatform("win32");
+  try {
+    const connector = new DaemonConnector();
+    const { attemptedSockets } = stubConnectorSeams(connector);
+    const result = await connector.discoverAndConnect(1_000, 1);
+    assert.deepEqual(attemptedSockets, ["\\\\.\\pipe\\kervan-kervan.sock"]);
+    assert.equal(result.info.socket, "\\\\.\\pipe\\kervan-kervan.sock");
+    assert.equal(result.clientId, 42);
+  } finally {
+    restorePlatform();
+  }
+});
+
+test("discoverAndConnect: win32 absent pipe reads as 'not found', not a connect error (#1506)", async () => {
+  stubPlatform("win32");
+  try {
+    const connector = new DaemonConnector();
+    const { attemptedSockets, discoverCalls } = stubConnectorSeams(connector);
+    const seams = connector as unknown as {
+      connect: (info: DaemonInfo) => Promise<unknown>;
+    };
+    seams.connect = async (info: DaemonInfo) => {
+      attemptedSockets.push(info.socket);
+      throw Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+      });
+    };
+    await assert.rejects(
+      connector.discoverAndConnect(25, 1),
+      /No Kervan daemon found after 0\.025s\. Start one with: kervan\.$/,
+      "an absent pipe must fall through to the plain not-found timeout, with no stale 'Last error' tail",
+    );
+    assert.ok(attemptedSockets.length >= 1, "the fixed pipe was attempted");
+    assert.ok(
+      attemptedSockets.every(
+        (socket) => socket === "\\\\.\\pipe\\kervan-kervan.sock",
+      ),
+    );
+    // An absent fixed pipe must fall through to the discovery pass on the
+    // same iteration (and sleep before retrying) — not `continue` past
+    // both, which would busy-loop and never reach a discoverable daemon.
+    assert.equal(
+      discoverCalls.length,
+      attemptedSockets.length,
+      "discovery runs once per failed fixed-pipe attempt",
+    );
+    assert.deepEqual(
+      discoverCalls.slice(0, attemptedSockets.length),
+      [...attemptedSockets.keys()].map((i) => i + 1),
+    );
+  } finally {
+    restorePlatform();
+  }
+});
+
+test("discoverAndConnect: win32 falls back to discovery when the fixed pipe is absent (#1506)", async () => {
+  stubPlatform("win32");
+  try {
+    const connector = new DaemonConnector();
+    const { attemptedSockets, setDiscover } = stubConnectorSeams(connector);
+    const discovered: DaemonInfo = {
+      pid: 7,
+      cwd: process.cwd(),
+      session_id: "s1",
+      socket: "\\\\.\\pipe\\kervan-discovered.sock",
+      started_at: new Date().toISOString(),
+    };
+    setDiscover([discovered]);
+    const seams = connector as unknown as {
+      connect: (info: DaemonInfo) => Promise<unknown>;
+      lastClientIdValue: number | null;
+    };
+    seams.connect = async (info: DaemonInfo) => {
+      attemptedSockets.push(info.socket);
+      if (info.socket === discovered.socket) {
+        seams.lastClientIdValue = 42;
+        return { fakeClient: true };
+      }
+      throw Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+      });
+    };
+    const result = await connector.discoverAndConnect(1_000, 1);
+    assert.deepEqual(attemptedSockets, [
+      "\\\\.\\pipe\\kervan-kervan.sock",
+      discovered.socket,
+    ]);
+    assert.equal(result.info.socket, discovered.socket);
+    assert.equal(result.clientId, 42);
+  } finally {
+    restorePlatform();
+  }
+});
+
+test("discoverAndConnect: POSIX still gates the fixed rendezvous on the socket file existing (#1506)", async () => {
+  if (process.platform === "win32") return;
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-discover-"));
+  const originalXdg = process.env.XDG_RUNTIME_DIR;
+  try {
+    stubPlatform("linux");
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    const connector = new DaemonConnector();
+    const { attemptedSockets } = stubConnectorSeams(connector);
+    const fixedPath = path.join(tempDir, "kervan.sock");
+
+    // No socket file yet: the fixed rendezvous is not dialed (the stale-
+    // socket guard), so an empty discovery times out without a connect.
+    await assert.rejects(
+      connector.discoverAndConnect(25, 1),
+      /No Kervan daemon found/,
+    );
+    assert.deepEqual(attemptedSockets, []);
+
+    // Socket file present: the fixed rendezvous is attempted first.
+    writeFileSync(fixedPath, "");
+    const result = await connector.discoverAndConnect(1_000, 1);
+    assert.deepEqual(attemptedSockets, [fixedPath]);
+    assert.equal(result.info.socket, fixedPath);
+  } finally {
+    restorePlatform();
+    if (originalXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = originalXdg;
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 unixSocketTest(
   "DaemonConnector.connect disconnects the socket when initialize returns an error (#752)",
   async () => {

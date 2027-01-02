@@ -21,6 +21,8 @@ import * as path from "path";
 import {
   fixedSocketPath as platformFixedSocketPath,
   fsProbeSupported,
+  isDaemonAbsentError,
+  isWindows,
   getSocketDir as platformGetSocketDir,
   probeSocketAnswer,
   resolveDaemonConnectPath,
@@ -350,8 +352,16 @@ export class DaemonConnector {
     let lastError: Error | null = null;
 
     while (Date.now() < deadline) {
-      const fixedSocket = resolveFixedSocket();
-      if (fixedSocket && fs.existsSync(fixedSocket)) {
+      // Fixed rendezvous first. POSIX stats the socket file (the stale-
+      // socket guard); win32 has no stat-able fixed socket file —
+      // `resolveFixedSocket()` is null there — so the well-known named
+      // pipe from `resolveDaemonConnectPath()` is attempted directly and
+      // absence surfaces from the connect itself (#1506).
+      const windows = isWindows();
+      const fixedSocket = windows
+        ? resolveDaemonConnectPath(process.cwd())
+        : resolveFixedSocket();
+      if (fixedSocket && (windows || fs.existsSync(fixedSocket))) {
         const fixedInfo: DaemonInfo = {
           pid: 0,
           cwd: process.cwd(),
@@ -367,10 +377,14 @@ export class DaemonConnector {
           // refuses every retry, and retrying would bury the remediation
           // under retry noise. Messaging surfaces never auto-approve.
           if (isWorkspaceUntrustedError(err)) throw err;
-          lastError = err instanceof Error ? err : new Error(String(err));
-          logger.warn(
-            `Fixed daemon connect failed (socket=${fixedSocket}): ${lastError.message}`,
-          );
+          // win32: an absent fixed pipe is "not found" — suppress the
+          // warning and `lastError`, but fall through to discovery + sleep.
+          if (!(windows && isDaemonAbsentError(err))) {
+            lastError = err instanceof Error ? err : new Error(String(err));
+            logger.warn(
+              `Fixed daemon connect failed (socket=${fixedSocket}): ${lastError.message}`,
+            );
+          }
         }
       }
       const daemons = this.discover();
