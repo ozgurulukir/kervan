@@ -35,6 +35,7 @@ pub(crate) mod permissions;
 pub(crate) mod permissions_mode;
 pub(crate) mod projects;
 pub(crate) mod rpc_errors;
+pub(crate) mod search_history;
 pub(crate) mod session;
 pub(crate) mod session_info;
 pub(crate) mod sessions;

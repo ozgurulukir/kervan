@@ -527,10 +527,6 @@
     "max": 786,
     "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
-  "kervan-core/src/shared_client/history.rs": {
-    "max": 374,
-    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
-  },
   "kervan-core/src/shared_client/memory.rs": {
     "max": 335,
     "reason": "surface archive write errors through IPC replies (#1189); bi-temporal validity fields and gated read filtering (#1361); memoryAdd topic_key passthrough (#1362)"
