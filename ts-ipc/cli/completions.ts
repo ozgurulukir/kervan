@@ -30,8 +30,16 @@ export function registerInlineCompletions(names: string[]): void {
  */
 export function getFileCompletions(partial: string): string[] {
   try {
-    const dir = partial.includes("/") ? path.dirname(partial) : ".";
-    const prefix = partial.includes("/") ? path.basename(partial) : partial;
+    // Windows users type `\` separators; neither path.dirname nor a `/`-only
+    // check splits on them there, so split on either separator and look the
+    // directory up through the platform path module. Returned completions use
+    // `/` separators, which Windows accepts and readline handles uniformly.
+    const slashAt = Math.max(
+      partial.lastIndexOf("/"),
+      partial.lastIndexOf("\\"),
+    );
+    const dir = slashAt >= 0 ? partial.slice(0, slashAt) || path.sep : ".";
+    const prefix = slashAt >= 0 ? partial.slice(slashAt + 1) : partial;
 
     const dirPath = path.resolve(process.cwd(), dir);
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
@@ -39,7 +47,7 @@ export function getFileCompletions(partial: string): string[] {
 
     for (const entry of entries) {
       if (entry.name.startsWith(prefix)) {
-        const full = dir === "." ? entry.name : path.join(dir, entry.name);
+        const full = dir === "." ? entry.name : `${dir}/${entry.name}`;
         matches.push(entry.isDirectory() ? full + "/" : full);
       }
     }
@@ -70,7 +78,7 @@ export function completer(line: string): [string[], string] {
     return [matches.length > 0 ? matches : [last], last];
   }
 
-  if (last.includes("/") || last.includes(".")) {
+  if (last.includes("/") || last.includes("\\") || last.includes(".")) {
     const matches = getFileCompletions(last);
     return [matches.length > 0 ? matches : [last], last];
   }
